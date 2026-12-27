@@ -19,8 +19,8 @@ import { Effect } from 'effect'
 
 import { choose, isDeploymentFile, layout } from '../deploy/selection.mjs'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
-import { templateBaseline } from '../dev/verluma.ts'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
+import { templateBaseline } from '../upgrade/verluma.ts'
 import {
   adminComponentManifest,
   adminLocaleFiles,
@@ -80,13 +80,13 @@ function sourceFiles() {
       /^apps\/admin\/e2e\/(?:user-email|detail-navigation|editor-dialog|list-navigation)\.spec\.ts$/.test(
         file,
       ) ||
-      /^scripts\/(?:ai-eval(?:-dialogues)?|check-secrets|doctor|effect-script|setup)\.ts$/.test(
-        file,
-      ) ||
-      /^scripts\/ai-eval-(?:dialogues\.test|probe)\.mjs$/.test(file) ||
+      /^scripts\/(?:check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
+      /^scripts\/ai\/ai-eval(?:-dialogues)?(?:\.test\.mjs|\.ts)$/.test(file) ||
+      file === 'scripts/ai/ai-eval-cases.json' ||
+      file === 'scripts/ai/ai-eval-probe.mjs' ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
-      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:dev|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
+      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:dev|verify|upgrade|experiments|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
         file,
       ),
   )

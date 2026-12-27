@@ -5,7 +5,7 @@ import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fa
 import { type AuthServiceShape } from '#infra/auth.layer'
 import { DbService } from '#infra/db.layer'
 import { parseSessionExpiry } from '#infra/session-expiry'
-import { loadSseAccountState } from '#shared/principal-loader'
+import { loadAccountAccessState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import {
   wideEventContext,
@@ -89,7 +89,14 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
       code === 'SERVICE_UNAVAILABLE'
         ? sendHttpError(reply, { code, message: '身份校验服务暂不可用', traceId })
         : sendHttpError(reply, { code, traceId })
-    const session = await run(options.auth.getSession(headers), { signal: request.signal })
+    const initial = await run(Effect.result(options.auth.getSession(headers)), {
+      signal: request.signal,
+    })
+    if (initial._tag === 'Failure') {
+      wideEvent?.recordError({ errorTag: initial.failure._tag, errorCode: 'SERVICE_UNAVAILABLE' })
+      return reject('SERVICE_UNAVAILABLE')
+    }
+    const session = initial.success
     if (!session) {
       return reject('UNAUTHORIZED')
     }
@@ -123,7 +130,7 @@ export async function ssePlugin(app: FastifyInstance, options: SsePluginOptions)
         return 'UNAUTHORIZED' as const
       }
       expiresAtMs = expiry
-      const account = yield* loadSseAccountState(session.userId).pipe(
+      const account = yield* loadAccountAccessState(session.userId).pipe(
         Effect.provideService(DbService, maybeDb.value),
       )
       if (!account || expiresAtMs <= (yield* Clock.currentTimeMillis)) {

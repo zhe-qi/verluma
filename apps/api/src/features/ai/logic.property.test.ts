@@ -664,8 +664,11 @@ describe('AI 数据投影与上下文', () => {
         expect(metrics.includes('audit_by_action')).toBe(allowed.has('audit:read'))
       }),
     )
+    const installed = Object.hasOwn(adminContract, 'exports')
+    expect(Boolean(registry.getWriteTool('createExportJob'))).toBe(installed)
+    // 未安装时无法解析读权，不能把缺少工具当成不需要任何读权限。
     expect(registry.writeToolReadPermissions('createExportJob', { jobType: 'audit_logs' })).toEqual(
-      Object.hasOwn(adminContract, 'exports') ? ['export:read', 'audit:read'] : [],
+      installed ? ['export:read', 'audit:read'] : null,
     )
     expect(registry.writeToolReadPermissions('setUserStatus')).toEqual(['user:read'])
   })

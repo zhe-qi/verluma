@@ -7,19 +7,29 @@ import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-hand
 import { orpc } from '@/lib/orpc'
 import { preloadRouteChunk } from '@/lib/route-chunks'
 import { performSignOut } from '@/lib/sign-out'
-import { useAuthStore } from '@/stores/auth-store'
+import { type AdminAuthProfile, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'
-import { useQueryClient } from '@tanstack/react-query'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, createFileRoute, redirect } from '@tanstack/react-router'
 
-function AuthenticatedRouteComponent() {
-  const user = useAuthStore((state) => state.auth.user)
-  const queryClient = useQueryClient()
-  const navigate = useNavigate()
+function requiredSetup(user: AdminAuthProfile | null) {
   if (user?.mustChangePassword) {
-    return <ForceChangePasswordDialog />
+    return 'password'
   }
   if (user?.twoFactorRequired && !user.twoFactorEnabled) {
+    return 'twoFactor'
+  }
+  return undefined
+}
+
+function AuthenticatedRouteComponent() {
+  const setup = useAuthStore((state) => requiredSetup(state.auth.user))
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  if (setup === 'password') {
+    return <ForceChangePasswordDialog />
+  }
+  if (setup === 'twoFactor') {
     return (
       <LayoutProvider>
         <TwoFactorEnableDialog
@@ -47,15 +57,22 @@ function AuthenticatedRouteComponent() {
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ context, location }) => {
+    // 子路由 loader 在弹窗挂载前执行，凭据未就绪时只预加载脚本。
+    const prefetch = (load: (client: QueryClient, search: unknown) => Promise<unknown>) => {
+      const user = useAuthStore.getState().auth.user
+      if (user && !requiredSetup(user)) {
+        void load(context.queryClient, location.search)
+      }
+    }
     const { auth } = useAuthStore.getState()
     if (auth.user) {
-      return
+      return { prefetch }
     }
     // 并行预加载当前目标路由的 JS chunk（仅脚本，不发业务请求），避免等 auth.me 返回后再串行拉取页面代码。
     preloadRouteChunk(location.pathname)
     try {
       // 首屏认证依赖这次读取，离线时也尝试请求，让路由能显示连接错误。
-      const me = await context.queryClient.fetchQuery(
+      const me = await context.queryClient.query(
         orpc.auth.me.queryOptions({
           networkMode: 'always',
           retry: (failureCount, error) =>
@@ -70,6 +87,7 @@ export const Route = createFileRoute('/_authenticated')({
       )
       auth.setProfile(me)
       useTabsStore.getState().restore(location.pathname)
+      return { prefetch }
     } catch (error) {
       if (getRequestErrorStatus(error) === 401) {
         throw redirect({

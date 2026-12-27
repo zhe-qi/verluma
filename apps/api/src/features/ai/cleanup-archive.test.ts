@@ -3,6 +3,7 @@ import { promisify } from 'node:util'
 import { gunzip } from 'node:zlib'
 
 import { assert, it } from '@effect/vitest'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { beforeAll, beforeEach } from 'vitest'
@@ -27,6 +28,7 @@ import {
 import { createFeatureAiCapabilities } from '../../composition/ai-capabilities.gen.ts'
 import { moduleRegistry } from '../../composition/modules.gen.ts'
 import { cleanupExpiredLogs } from '../audit-logs/service.ts'
+import { AI_CONVERSATION_RETENTION_DAYS_KEY } from '../params/logic.ts'
 import { cleanupExpiredAiConversations } from './service.ts'
 
 const decompress = promisify(gunzip)
@@ -38,7 +40,7 @@ beforeAll(async () => {
 })
 beforeEach(() => harness.truncateAllTables())
 
-it.effect('任务按证据保留期清理，不依赖会话，也不按页面回执期限删除', () =>
+it.effect('保留期非法时暂停任务清理，缺失时按 180 天保留证据，不按页面回执期限删除', () =>
   Effect.gen(function* () {
     const db = drizzle({ client: harness.pg })
     const actorId = randomUUID()
@@ -47,9 +49,9 @@ it.effect('任务按证据保留期清理，不依赖会话，也不按页面回
     const cutoff = now.subtract({ hours: 180 * 24 })
     yield* Effect.promise(async () => {
       await db.insert(params).values({
-        key: 'sys.ai_conversation_retention_days',
+        key: AI_CONVERSATION_RETENTION_DAYS_KEY,
         name: 'AI 会话保留天数',
-        value: '180',
+        value: '6',
         valueType: 'number',
       })
       await db.insert(users).values({ id: actorId, name: '试点', username: 'ai-run-test' })
@@ -67,7 +69,17 @@ it.effect('任务按证据保留期清理，不依赖会话，也不按页面回
         { ...input, id: kept, createdAt: cutoff },
       ])
     })
-    assert.strictEqual((yield* cleanupExpiredAiConversations()).deletedCount, 1)
+    assert.deepEqual(yield* cleanupExpiredAiConversations(), {
+      retentionDays: null,
+      deletedCount: 0,
+    })
+    yield* Effect.promise(() =>
+      db.delete(params).where(eq(params.key, AI_CONVERSATION_RETENTION_DAYS_KEY)),
+    )
+    assert.deepEqual(yield* cleanupExpiredAiConversations(), {
+      retentionDays: 180,
+      deletedCount: 1,
+    })
     assert.strictEqual((yield* cleanupExpiredAiConversations()).deletedCount, 0)
     assert.deepEqual(yield* Effect.promise(() => db.select({ id: aiRuns.id }).from(aiRuns)), [
       { id: kept },
@@ -102,15 +114,17 @@ it.effect.each([false, true])(
       const db = drizzle({ client: harness.pg })
       yield* Effect.promise(async () => {
         await db.insert(params).values({
-          key: 'sys.ai_conversation_retention_days',
+          key: AI_CONVERSATION_RETENTION_DAYS_KEY,
           name: 'AI 会话保留天数',
           value: '180',
-          valueType: 'number',
+          valueType: 'string',
         })
         await db
           .insert(users)
           .values({ id: ownerId, name: 'AI 测试用户', username: 'ai-test-user' })
-        await db.insert(auditLogs).values([audit, { ...audit, id: activeAuditId }])
+        await db
+          .insert(auditLogs)
+          .values([audit, { ...audit, id: activeAuditId }, { ...audit, id: randomUUID() }])
         const conversation = {
           userId: ownerId,
           title: '测试',
@@ -157,6 +171,15 @@ it.effect.each([false, true])(
           ])
       })
 
+      // 类型错误时不采用数字外观的值，仍可清理未关联 AI 的审计。
+      assert.strictEqual((yield* cleanupExpiredLogs()).auditDeletedCount, 1)
+      assert.strictEqual((yield* cleanupExpiredAiConversations()).deletedCount, 0)
+      yield* Effect.promise(() =>
+        db
+          .update(params)
+          .set({ valueType: 'number' })
+          .where(eq(params.key, AI_CONVERSATION_RETENTION_DAYS_KEY)),
+      )
       if (cleanupAiFirst) {
         const result = yield* cleanupExpiredAiConversations()
         assert.strictEqual(result.deletedCount, 1)

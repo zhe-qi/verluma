@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { type AiEnv, AiEnvService } from '#infra/ai-env'
 import { AiService } from '#infra/ai.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry, type AiCapabilityRegistryShape } from '#shared/ai-capabilities'
 import {
   type AiCreateFieldProjection,
   projectAiCreateCard,
@@ -21,7 +21,9 @@ import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createRowAccessCheck, resolveDataScope, canAccessRow } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
+  AI_PAGE_READ_TOOL,
   ALL_PERMISSIONS,
+  AiPageReadTargetSchema,
   AiStoredToolPartSchema,
   buildCursorPage,
   buildOffsetPage,
@@ -30,11 +32,11 @@ import {
   type ListAiConversationsInput,
   type ListAiMessagesInput,
   AiExecutionSnapshotSchema,
-  AiScopeSnapshotSchema,
   AiWriteProposalSchema,
   type Permission,
 } from '@verluma/contract'
 
+import { editLayout, listComponents, readLayout } from './ai.logic.ts'
 import {
   canShowAuditMessage,
   hasAuditProposalReadScope,
@@ -51,7 +53,6 @@ import {
   toAuditMessage,
   toConversation,
   canAccessExecutionSnapshot,
-  isScopeSubsumedBy,
   projectReplayHistory,
   toScopeSnapshot,
   type AiReplayDecision,
@@ -212,22 +213,41 @@ function canReplayBindings(
   return visible(row.snapshotJson?.cardResult) && visible(row.snapshotJson?.modelOutput)
 }
 
-/** 旧版工具没保存实际采用的筛选项，须逐项确认所有可能用到的权限仍覆盖当时范围。 */
-function filterAccess(
-  actor: AuthenticatedUser,
-  allowed: ReadonlySet<Permission>,
-  execution: ToolExecution,
-  audit: boolean,
-) {
-  return {
-    has(permission: Permission) {
-      const captured = AiScopeSnapshotSchema.safeParse(execution.scopeSnapshot).data
+// 当前有权访问也无法补齐旧快照生成时未记录的读取范围。
+function capturedReads(row: Pick<ToolExecution, 'snapshotJson'>, required: readonly Permission[]) {
+  const reads = snapshotReads.safeParse(row.snapshotJson).data?.requiredReadPermissions
+  return required.every((permission) => reads?.includes(permission))
+}
+
+// 工作台与页面凭证由对话服务直接生成，其他查询必须仍有当前模块提供的回放规则。
+function canReplayRead(
+  registry: AiCapabilityRegistryShape,
+  row: Pick<ToolExecution, 'toolName' | 'argsJson' | 'snapshotJson'>,
+): boolean {
+  switch (row.toolName) {
+    case readLayout:
+    case listComponents:
+    case editLayout:
+      return true
+    case AI_PAGE_READ_TOOL: {
+      const target = AiPageReadTargetSchema.safeParse(row.argsJson).data
+      const page = target?.pathname && registry.getPage(target.pathname)
+      const reads = snapshotReads.safeParse(row.snapshotJson).data?.requiredReadPermissions
+      if (!page || !reads?.includes(page.permission)) {
+        return false
+      }
       return (
-        !!captured &&
-        allowed.has(permission) &&
-        isScopeSubsumedBy(captured, replayScope(actor, execution, audit, [permission]))
+        target.field !== 'selection' ||
+        (page.selectionPermission !== undefined && reads.includes(page.selectionPermission))
       )
-    },
+    }
+    default: {
+      const tool = registry.getReadTool(row.toolName)
+      if (!tool || tool.currentTurnOnly || tool.canReplayFilters?.(row.argsJson) === false) {
+        return false
+      }
+      return !tool.fixedReadPermissions || capturedReads(row, tool.fixedReadPermissions)
+    }
   }
 }
 
@@ -343,6 +363,7 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
       if (
         !parsedProposal.success ||
         readPermissions === null ||
+        !capturedReads(execution, readPermissions) ||
         !readPermissions.every((permission) => allowed.has(permission)) ||
         !targetVisible
       ) {
@@ -352,12 +373,7 @@ const replayExecutionEntries = Effect.fnUntraced(function* (
     if (
       !write &&
       (!canReplayBindings(actor, allowed, execution, mode.kind === 'audit') ||
-        registry
-          .getReadTool(execution.toolName)
-          ?.canReplayFilters?.(
-            execution.argsJson,
-            filterAccess(actor, allowed, execution, mode.kind === 'audit'),
-          ) === false)
+        !canReplayRead(registry, execution))
     ) {
       replayStats.permDenied++
       continue
@@ -760,9 +776,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
           visibleIds.has(row.id) &&
           hasAuditReadPayloadScope(row, allowed, replayScope(actor, row, true, [])) &&
           canReplayBindings(actor, allowed, row, true) &&
-          registry
-            .getReadTool(row.toolName)
-            ?.canReplayFilters?.(row.argsJson, filterAccess(actor, allowed, row, true)) !== false &&
+          canReplayRead(registry, row) &&
           (row.toolName !== AI_SKILL_READ_TOOL ||
             registry.isCurrentSkill(row.resultSummary, allowed)),
       )
@@ -776,6 +790,7 @@ export const listAuditToolExecutions = Effect.fn('ai.listAuditToolExecutions')(f
     const reads = tool && registry.writeToolReadPermissions(tool.name, row.argsJson)
     return tool &&
       reads &&
+      capturedReads(row, reads) &&
       hasAuditProposalReadScope(row, allowed, replayScope(actor, row, true, reads), reads)
       ? [{ row, tool }]
       : []

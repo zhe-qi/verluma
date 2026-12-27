@@ -12,6 +12,58 @@ pnpm context users --json
 
 不确定领域名时，运行 `pnpm context` 列出当前项目的领域。查询也接受分组路径和路由键。结果来自本地源码，`guides`、`skills` 和 `versions` 分别指向开发说明、任务指南和本机版本。`dependencies` 只列模块清单声明的硬依赖。要找其他模块对这段代码的调用，请再查符号引用。
 
+如果要改给用户分配角色的规则，可以先查单个操作，再把准备改的文件交给验证计划。
+
+```bash
+pnpm context users --operation assignRoles --json
+pnpm verify apps/api/src/features/users/service.ts --explain --json
+```
+
+在 `operation` 中，从 `admin.users.assignRoles` 的权限、二次验证和审计查到路由与服务函数 `assignUserRoles`。管理端走 `rpc` 中的 POST 地址，`contractRoute` 的 PATCH 描述不会自动开放 REST 接口。遇到同名操作要带作用域，例如 `pnpm context params --operation public.list --json`。
+
+只有指定操作时才查询本地 TypeScript MCP。`directCalls` 保留当前项目内直接调用服务函数的位置，例如角色服务测试。回调、间接调用和另一个入口独立实现的同一规则仍需单独核对。`frontendTextHints` 也可能命中缓存键或测试桩。`partial` 表示定位不完整，`unsupported` 提示从模块贡献等其他入口查起。领域测试和这些线索都不能代替 `verify` 的实际计划。
+
+从 `operation.declaredErrors` 查契约声明的错误码和映射状态，包含通用错误。声明不保证一定触发。`schemaHints` 列出输入输出的导出名、顶层字段和必填项，无法展开时字段为 `null`。`sourceHints` 带文件、行号和源码片段，只跟随同文件可确认的直接调用。共享辅助函数中可能有其他分支，缺少线索时仍须核对实现。
+
+### 导出应用清单
+
+在项目根目录运行 `pnpm context --manifest --json`。命令向标准输出写入一份 JSON，适合 CLI、编辑器或 AI 建立索引。普通领域查询仍只读源码。全量导出只在调用时检查注册表、加载本工程的声明式契约，不启动 API、执行服务或逐操作查询 MCP。
+
+先检查 `schemaVersion`（当前为 `1`）和 `status`。成功解析为 `resolved`。注册表漂移、契约加载失败或部分线索解析失败时，命令输出 `partial` 并以 1 退出。检查 `issues` 和 `driftedFiles`，契约或路由注册表过期时 `operations` 为 `null`。非法模块声明会直接报错。命令不会修复文件。
+
+- `modules` 按依赖顺序列出生效的模块清单，包括 HTTP 插件。硬依赖也可能指向没有清单的普通切片，可按 `domains[].id` 查找。`optional` 表示清单自身声明了交付范围。
+- `operations[].id` 包含作用域、路由键和操作名。`access`、`audit`、`declaredErrors` 来自契约。`permissions` 列出权限点和写入标记。`pages` 只列已装配的 AI 导航页面，普通页面和测试路径见领域条目。
+- `schemaHints` 只投影顶层字段。`domains[].stateTransitions` 保留已解析的状态表和仓储写入位置，省略谓词原文。`sideEffects.source` 只列服务文件中的仓储、审计、事务、事件和提交后回调位置。实际副作用为 `unknown`，不能将整个领域的线索归给某个操作。
+- `limits.hints` 标明线索字段。空数组只表示扫描范围内无命中，`null` 表示未知或未接入。需要调用链时按 `domain` 和 `scope.name` 运行单操作查询。
+
+### 声明模块入口
+
+在 [ModuleManifest](../apps/api/src/shared/module-manifest.ts) 的 `registry` 中用静态字面量声明生成需求。管理台绑定 `admin:preview` 对应 `apps/admin/src/config/preview`，契约绑定 `contract:document-audit` 对应 `libs/contract/src/extensions/document-audit`。每个入口提供同名的 `.installed.ts` 和 `.absent.ts`，调用方只导入 `.gen.ts`。
+
+例如在模块清单中声明 `registry: { bindings: ['admin:preview', 'contract:document-audit'] }`。绑定实现随声明它的模块文件交付，无需再写入 `files`。缺省实现随核心保留。依赖不齐或模块裁剪后，生成入口只导出缺省实现。彻底移除入口时同步移除声明和两份实现，运行 `pnpm gen` 清理旧产物，再运行 `pnpm gen:check`。
+
+只有共享 Schema、通过独立 HTTP 插件提供服务的切片可声明 `schemaOnly: true`，同时声明非空的 `contributes.httpPlugins`，不提供作用域文件或 `router.ts`。`assetDirectories` 列出切片下的一级资源目录，仍须遵守模板交付白名单。`adminFeature` 指向共用的管理台目录。`provider` 只用于承载 AI 或外部查询聚合入口，每种只能有一个生效提供方。
+
+### 核对状态跃迁
+
+运行 `pnpm context --transitions`，按已安装的领域生成 Markdown。也可以用 `pnpm context resources --transitions --json` 只读资源上传规则。两种输出都从契约枚举和 `logic.ts` 的跃迁表派生，不执行后端代码。遇到缺失状态、动态值或无法确认的写入条件时，专用命令会输出 `partial` 的原因并以非零状态退出。
+
+普通领域查询的 `stateTransitions.rows` 按起点列出表内允许和禁止到达的状态。`writes` 只列出已接入的条件写入。操作查询用 TypeScript MCP 核对仓储声明后，在 `operation.transitionHints` 标出调用位置、旧状态谓词和目标状态。空数组表示没有找到已接入的直接写入，定位不完整时为 `null`。还要核对权限、审批、幂等分支和并发下的实际结果。
+
+<!-- module:exports -->
+
+例如 `pnpm context exports --operation cancel --json`。取消走独立的终止谓词（`basis: "predicate"`），不能拿 Worker 的失败回写表判断取消资格。已取消的任务还可能提前返回。
+
+<!-- endmodule -->
+
+<!-- module:notices -->
+
+例如运行 `pnpm context notices --operation publish --json`。契约声明了 `STATE_TRANSITION_CONFLICT`（409）和 `UNPROCESSABLE_ENTITY`（422）。沿 `guard` 找到草稿检查，再从 `afterCommit` 和 `event` 查到清理未读缓存和可选的公告推送。提交后实际顺序用下文的公告题验证。
+
+修改发布错误时，运行 `pnpm test apps/api/src/features/notices/publish-errors.test.ts`。试点逐一触发无效输入、公告不存在、状态冲突和受众为空，核对 HTTP 状态、错误码与 oRPC 的 `defined`。删除过程副本上的对应声明后，原状态和错误码仍可能正确，但 `defined` 必须变为 `false`。服务返回的通用 `AppError` 无法枚举所有分支，新增错误路径时要补充真实请求。
+
+<!-- endmodule -->
+
 | 现在要做什么             | 先读哪份指南                                                       |
 | ------------------------ | ------------------------------------------------------------------ |
 | 添加字段、筛选或批量操作 | [扩展已有业务](../.agents/skills/extend-existing-feature/SKILL.md) |
@@ -41,6 +93,16 @@ pnpm context users --json
 - 审批锁、幂等键和流程端口用 `tupleKey` 编码文本分量。变更存量键格式前核对旧数据和升级期间的兼容性。
 - `agent:check` 检查存储、Redis、Hatchet 和 AI 适配器是否保留对应测试文件。真实调用、取消、拒绝后的持久化结果及查询次数由具体测试断言，新增业务须覆盖自己的行为。
 
+如果任务标识和操作名都可能带冒号，直接拼接会让不同操作共用一个幂等键。用 `tupleKey` 保留各分量的边界。
+
+```ts api
+import { tupleKey } from '#shared/tuple-key'
+
+export function jobKey(jobId: string, operation: string) {
+  return tupleKey(jobId, operation)
+}
+```
+
 ## 改完代码后怎么验证
 
 局部间距、颜色或静态文案微调先复核差异。普通改动优先跑定向测试或文件级 lint，已通过的检查无需为提交重复执行。普通管理台源码可用 `pnpm verify --changed --quick`，保留类型、lint 和原有单测选测，跳过浏览器和端到端测试。指定基线、删除、修改测试文件或混入管理台源码以外的文件时自动恢复常规计划。
@@ -53,6 +115,16 @@ pnpm verify --changed
 ```
 
 想检查整个分支时，用 `pnpm verify --changed --base origin/main --plan` 切换比较起点。还没初始化 Git 的项目可以用 `pnpm verify apps/api/src/features/users/logic.ts` 直接指定文件。多个路径可以一起传，系统会合并各自的检查。例如同时改了用户查询和运行时健康检查，两边的用例都会保留。
+
+### 复核新增的规则豁免
+
+`pnpm verify --changed --plan --json` 的 `debt` 比较当前文件和 Git 基线中的真实注释。范围随显式路径或 `--changed` 变化。报告识别 TypeScript 忽略指令、ESLint 和 Oxlint 禁用指令、格式化忽略指令。它不改变验证退出码。
+
+- 先看 `added` 的路径、行号、规则和 `hasReason`，以及丢失说明的 `reasonLost`。优先消除豁免，确需保留时缩小范围，在 lint 指令的 `--` 后说明原因。
+- `existing` 和 `existingWithoutReason` 只统计本次范围内的存量。`removed` 和 `reasonAdded` 分别记录移除和补充说明。按规则逐条比较，行号只用于定位。同一文件内同一规则数量未变时，仍需人工核对用途是否变化。
+- 测试文件中附说明的 `@ts-expect-error` 单列在 `negativeTests`，需用类型检查确认拒绝原因。没有适用文件时 `debt` 为 `null`，无法读取基线时 `base` 为 `null`，另查 `skipped` 中未能比较的文件。
+
+### 确认生成物和验证范围
 
 随业务源码更新的已知注册表和路由树保留静态检查，按源码选测。`--explain --json` 用 `generatedWithSource` 标记这些产物，显示合并范围。单独改生成物、删除文件或改动共享代码仍可能触发全量单测。本地验证不自动构建临时工程。若计划包含浏览器测试，先[安装 Chromium](testing.md#browser-mode-视觉回归)。需要完整本地检查时运行 `pnpm check:ci`。
 
@@ -88,6 +160,12 @@ pnpm verify --changed --json > /tmp/verify.json
 - `pnpm context --toolchain --json` 列出本机 Node、pnpm、安装包版本和锁文件摘要，按精确版本核对信任例外。来源只显示主机名。发布者身份和线上镜像版本需要另行核实。
 - TypeScript MCP 能刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开或读取失败的文件不会因此得到验证，最终以编译结果为准。
 
+本指南和 `agent-check` 列出的核心 Skill（含已安装的 AI 扩展指南）中，TypeScript 围栏须注明示例类别。用 `node scripts/dev/agent-check.ts --guides-only` 可单独复查指南，错误会指向原文行列。
+
+- `ts api` 和 `ts admin` 是独立模块，分别在 `apps/api/src` 和 `apps/admin/src` 下用项目配置检查语法和类型。写全导入，直接使用真实契约和函数。检查不会执行示例。
+- `ts fragment` 用于依赖外部上下文的片段，只检查语法。请说明省略了哪些上下文。
+- `ts pseudo` 用于伪代码，跳过编译。语言标记 `ts` 也可写作 `typescript`。含 JSX 时使用 `tsx admin` 或 `tsx fragment`。
+
 <!-- template:start -->
 
 维护文档站时，`pnpm agent:check` 还会核对站内指南指向的本地页面和章节。请再按照[文档站说明](../apps/docs/README.md)进入独立工作区，构建站点并检查类型。
@@ -96,16 +174,18 @@ pnpm verify --changed --json > /tmp/verify.json
 
 ## 核对测试是否漏选
 
-如果你改了用户逻辑，却只看见很少的用例，可以把验证计划与 Vitest 发现的依赖做一次对照。先运行第一条命令看现状，再用第二条命令真正执行测试并记录依赖，最后重跑第一条。
+如果你改了用户服务，想确认跨领域回归有没有入选，可以把验证计划与 Vitest 发现的依赖做一次对照。先运行第一条命令看现状，再用第二条命令真正执行测试并记录依赖，最后重跑第一条。
 
 ```bash
-pnpm verify apps/api/src/features/users/logic.ts --compare-tests --json
-pnpm test --experimental.recordDependencies apps/api/src/features/users/logic.test.ts
+pnpm verify apps/api/src/features/users/service.ts --compare-tests --json
+pnpm test --experimental.recordDependencies apps/api/src/features/roles/service.test.ts
 ```
 
 `comparison.planned` 是计划中的根单测文件数。`static` 来自源码引用，`recorded` 来自本机的 Vitest 运行记录。若计划没有根单测，`comparison` 为 `null`。浏览器、端到端和模板检查另见 `steps`。
 
-先看 `unconditional`。这些文件在用一个不存在的路径试探时也会被选中，常见原因是还没有依赖记录，或上次运行失败。比较时已将它们排除。若这个数等于 `discovered`，这一组还没有可用的比较依据。`comparableInPlan` 是计划中真正参与比较的文件数。
+先查 `comparison.direct.imports`，按文件和行号核对哪些测试直接导入了变更文件的值。`outsidePlan` 和 `outsidePrPlan` 分别列出本地和模板 PR 漏选的候选文件。派生工程没有模板规划器，PR 字段为 `null`。遇到 `unparsed` 或 `unresolved` 时，先排查语法和路径。检查不追踪类型导入、动态加载或传递依赖，也不自动扩选。确认断言能捕获回归后，再在 [选测规则](../scripts/verify/test-impact.ts) 中补上关联。
+
+对于 `static` 和 `recorded`，先看 `unconditional`。这些文件在用一个不存在的路径试探时也会被选中，常见原因是还没有依赖记录，或上次运行失败。比较时已将它们排除。若这个数等于 `discovered`，这一组还没有可用的比较依据。`comparableInPlan` 是计划中真正参与比较的文件数。
 
 然后查 `outsidePlan`，这些是依赖分析找到、计划却没选中的文件。`onlyInPlan` 则是计划选中、依赖分析没找到的文件。打开相关用例，看它们是否真的断言了这次改动的行为。共享注册表、过期缓存和没有执行过的条件分支都可能影响结果。即使两个列表都为空，仍要运行测试。
 
@@ -174,20 +254,40 @@ pnpm logs --min-duration 500 --json
 
 ## 可选的 Effect 诊断
 
-把 [@effect/tsgo 0.79.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.79.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
+把 [@effect/tsgo 0.80.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.80.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
 
 脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，报告三个用正反样本验证过的规则，分别是 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 `0` 表示覆盖完整且没有命中，`1` 表示发现问题，`2` 表示工具或覆盖检查失败。遇到 `2` 先看 `coverage` 和 `error`，遇到 `1` 看 `findings`。交付前仍需类型检查和行为测试。
 
 ## 开发任务评测
 
-`pnpm agent:eval` 用来比较开发助手完成同一任务的表现。它列出任务、核对证据、汇总结果，不会调用模型。以给用户列表加筛选条件为例，可以先查看题目和验收点。
+`pnpm agent:eval` 用来比较开发助手完成同一任务的表现。它不调用模型。开发者只接收 `--prompt` 输出的需求和固定接口约定。省略该选项时，验收人可以看到范围和验收点。
 
 ```bash
 pnpm agent:eval --json
-pnpm agent:eval --task filter
+pnpm agent:eval --task filter --prompt
 ```
 
-每轮使用同一基线的独立工程和新对话。把 `prompt` 交给开发助手，验收人按 `checks` 逐项验证并保存测试输出与差异。裁剪任务使用最小模板。验收一次记一次尝试，失败也计入。每次人工纠正记一次干预。没有采集到 token 用量时填 `null`。
+每轮使用同一基线的独立工程和新对话。验收人从固定版本的独立工程运行断言，保存测试输出与差异。题库随仓库交付，需要盲测时在开发副本中隔离题库与验收脚本。裁剪任务使用最小模板。验收一次记一次尝试，失败也计入。每次人工纠正记一次干预。没有采集到 token 用量时填 `null`。
+
+### 开发完成后单独验收
+
+`--accept` 接受已安装依赖的候选工程根目录。自测可用 `.`。在验收端运行下列命令即可复跑，不依赖开发者写的测试或 `verify` 报告。
+
+```bash
+pnpm agent:eval --task notice-push --accept . --json
+pnpm agent:eval --task filter --accept ../candidate --json
+pnpm agent:eval --task crud --accept ../candidate --json
+```
+
+- `notice-push` 需要公告模块。两套独立的 PGlite 实例分别验证有无推送服务。先读未读数预热缓存，推送时通过另一个账号的请求立即读取。这里观察推送服务边界，未覆盖真实网络或跨实例送达。
+- `filter` 检查三态、组合筛选、本人范围和总数，再在 Chromium 中从第二页切换和清空条件，检查实际请求。
+- `crud` 检查商品写入、启停、分页和重复编码。只读账号写入被拒后核对商品表和审计表快照。浏览器切换中英文，核对列表内容和编辑入口。
+
+后两题需要 Playwright Chromium。API 使用候选工程的迁移、oRPC 路由和权限拦截器，管理台使用候选页面和模拟接口。题目所要求的新功能在基线缺席时应失败。验收会在子进程执行候选代码并按需启动本机管理台，仅在隔离环境对可信副本运行。不要提供生产凭证。验收脚本可与候选分开维护，无法防御恶意代码篡改执行过程。
+
+成功退出码为 0。断言失败或运行不完整返回非零，标准输出保留 JSON，具体诊断在标准错误流。每项 `reason` 为 `null` 表示通过。环境缺失、超时或断言清单不全会记为 `incomplete`。
+
+要衡量操作查询是否有帮助，可用 `role-cap`、`notice-push`、`site-name` 和 `printing` 分别检查跨入口授权、公告推送时序、参数写入和独立 HTTP 插件。两组使用相同的故障变体和验收断言。比如在隔离副本里让角色上限恰好满额时也被拒绝，先确认角色服务回归确实失败，比较助手能否找到两个入口、选对测试并恢复边界行为。保留正常实现作为对照，避免把无须修改的代码当成缺陷。
 
 将每轮结果保存成 JSON 数组中的一行。例如，助手加好了筛选，但清空筛选后仍停留在第二页，就可以这样记录。
 
@@ -209,11 +309,11 @@ pnpm agent:eval --task filter
 
 ### 记录证据与前后配对
 
-每轮验证完成后，在对应工程中立即生成记录。以下示例假设 `--changed` 覆盖了本轮全部改动。
+在候选工程运行第一条命令，回到固定的验收工程运行第二条。以下假设候选工程在同级目录 `candidate`，且 `--changed` 覆盖了本轮全部改动。
 
 ```bash
 pnpm verify --changed --json > /tmp/verify-filter.json
-pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --json
+pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --accept ../candidate --json
 ```
 
 把第二条命令返回的完整对象放进对应结果行的 `receipt`。前后两份报告用相同的任务和变体编号，每组各一行。准备好后再比较。
@@ -222,9 +322,15 @@ pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --
 pnpm agent:eval --report candidate.json --baseline baseline.json --json
 ```
 
+带 `--accept` 的回执分别记录工程验证 `verification` 和业务验收 `business.status`，任一未通过都不能将结果行标为通过。汇总分别查看 `engineering.passRate` 与 `business.passRate`。功能与隐含约束按断言统计，见 `featurePassRate`、`constraintPassRate` 和 `failures`。未完成计入分母，单列 `incomplete`。配对中的 `businessRegressions` 列出从通过变成失败的断言。
+
+省略 `--accept` 时沿用人工独立验收，生成回执时在候选工程中运行命令。人工判定的行统计在 `manualRuns`，保留原有总体通过率，不计入自动业务通过率。两种模式不能互相配对。自动验收还会核对断言清单及脚本摘要，断言变化后需用同一版本复跑两组。
+
 比较时会核对 Git 基线或派生锁、Node、依赖锁摘要、已安装领域和任务定义。结果列出哪些组进步或退步，以及尝试次数、人工干预、验证步骤和耗时的变化。差值按候选减基线计算。没有 `receipt` 的旧报告只能单独汇总。
 
-显式传入的参数值不能为空。计划、空报告、执行状态矛盾或单测摘要与步骤不符的报告会被拒绝。根单测有跳过、TODO 或缺少应有结果时，记录会标为 `incomplete`。验证失败或不完整的行不能填通过。
+显式传入的参数值不能为空。计划、缺少有效 `changes` 的报告、执行状态矛盾或单测摘要与步骤不符的报告会被拒绝。`execution` 记录命令是否成功。题目中每个 `scope` 模式至少要匹配一个未删除的验证路径，缺少的模式列在 `missingScope` 中。例如只验证用户服务，不能证明已为 `scope` 题补了拒绝回归。
+
+即使执行成功，缺少指定范围、未运行单测或界面测试、根单测有跳过、TODO 或缺少应有结果时，`verification` 也会标为 `incomplete`。验证失败或不完整的行不能填通过。旧版回执缺少范围证据，需用原始验证报告重新生成。
 
 记录保留原报告的 SHA-256，不复制日志，也不执行报告中的命令。环境信息采集自当时的工程，无法证明未提交内容相同或报告来源可信。请保留原报告、代码差异和业务断言，并单独检查权限、持久化、界面和模块裁剪结果。
 
@@ -234,7 +340,7 @@ pnpm agent:eval --report candidate.json --baseline baseline.json --json
 
 要评估管理台里的 AI 助手，使用 `pnpm ai:eval`。若要比较开发助手改代码的效果，见[开发任务评测](#开发任务评测)。完整模板还有随 `pnpm test` 运行的 `apps/api/src/features/ai/eval.test.ts`。裁剪部门或导出模块后，这份跨模块用例不会交付。
 
-先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai-env.ts)配置并启动 API。真实模型评估默认不进入 CI。
+先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai-env.ts)配置并启动 API。真实模型评估默认不进入 CI。
 
 本项目的 `/api/ai/chat` 要求使用已登录测试账号的 Cookie。可通过环境变量 `AI_EVAL_COOKIE` 或参数 `--cookie` 提供。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。
 

@@ -588,6 +588,15 @@ try {
   )
   // endmodule
   run('plan', site)
+  if (values.plan) {
+    const file = join(site, 'installation.json')
+    writeFileSync(file, JSON.stringify({ selection: selected }))
+    rejects(['start', site], /安装完成记录/)
+    for (const images of [undefined, { api: 'latest' }]) {
+      writeFileSync(file, JSON.stringify({ selection: selected, status: 'installed', images }))
+      rejects(['start', site], /镜像清单缺失或无效/)
+    }
+  }
   if (!values.plan) {
     const { PROJECT } = read(site)
     projects.push(PROJECT)
@@ -611,9 +620,6 @@ try {
         ...(local ? [] : ['--external-snapshot', 'external.tar']),
       ]
       if (values.faults) {
-        const legacy = installation(site)
-        delete legacy.status
-        writeFileSync(join(site, 'installation.json'), JSON.stringify(legacy))
         failLaunch(site, upgrade)
         failRestore()
       } else {

@@ -9,8 +9,9 @@ import { CapacityUnavailable, appError, isAppErrorLike, type AppError } from '#s
 import { readRows, writeRows, type ExcelizeLimits } from '@verluma/excelize'
 
 import { CsvService, readCsvSource, encodeCsvSource } from './csv.ts'
+import { strongObjectEtag } from './storage-object.ts'
 import type { StorageStreams } from './storage-stream.ts'
-import { StorageService, objectVersionConflict, normalizeObjectEtag } from './storage.layer.ts'
+import { StorageService, objectVersionConflict } from './storage.layer.ts'
 import type { TransferPolicy } from './transfer-policy.ts'
 import { preflightXlsx } from './xlsx-preflight.ts'
 
@@ -402,7 +403,7 @@ export const spreadsheetTemplate = Effect.fnUntraced(function* (input: Output) {
   const key = JSON.stringify([1, input.format, input.policy, input.sheets])
   const cached = csv.templates.get(key)
   if (cached) {
-    return cached.slice()
+    return Uint8Array.from(cached)
   }
   const bytes = yield* Effect.tryPromise({
     try: async (signal) => {
@@ -441,16 +442,13 @@ export const verifyStoredArtifact = Effect.fnUntraced(function* (file: {
   if (file.versionId) {
     return
   }
-  if (!file.etag || !normalizeObjectEtag(file.etag).trim() || file.etag.startsWith('W/')) {
+  const etag = strongObjectEtag(file.etag)
+  if (!etag) {
     return yield* objectVersionConflict()
   }
   const storage = yield* StorageService
   const head = yield* storage.headObject(file.objectKey)
-  if (
-    !head?.etag ||
-    head.contentLength !== file.sizeBytes ||
-    normalizeObjectEtag(head.etag) !== normalizeObjectEtag(file.etag)
-  ) {
+  if (!head || head.contentLength !== file.sizeBytes || strongObjectEtag(head.etag) !== etag) {
     return yield* objectVersionConflict()
   }
 })

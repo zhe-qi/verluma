@@ -2,7 +2,12 @@ import { resolve, sep } from 'node:path'
 
 import { type Logger, type Plugin } from 'vite'
 
-import { RegistryValidationError, registrySourcePaths, syncRegistries } from './generate.ts'
+import {
+  bindingRoots,
+  RegistryValidationError,
+  registrySourcePaths,
+  syncRegistries,
+} from './generate.ts'
 
 /** 在构建和切片结构变化时更新工作区注册表。 */
 export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): Plugin {
@@ -13,6 +18,7 @@ export function verlumaRegistryPlugin(options?: { readonly rootDir?: string }): 
     registrySourcePaths.features,
     registrySourcePaths.plugins,
     registrySourcePaths.schema,
+    ...Object.values(bindingRoots),
   ].map((path) => resolve(rootDir, path))
   let logger: Logger | undefined
   let isServe = false

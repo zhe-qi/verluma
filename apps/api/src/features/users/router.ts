@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -24,7 +24,7 @@ const admUsers = implement(adminContract.users)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admUsers.router({
+export const adminRouter = {
   diagnoseAccess: admUsers.diagnoseAccess.handler(
     handlerGen(function* ({ input }) {
       return yield* diagnoseAccess(input)
@@ -90,4 +90,4 @@ export const adminRouter = admUsers.router({
       return yield* revokeAllUserSessions(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.users, AppRouterContext>

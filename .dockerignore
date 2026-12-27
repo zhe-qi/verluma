@@ -19,6 +19,7 @@ apps/admin/.paraglide-build
 apps/admin/project.inlang/*
 !apps/admin/project.inlang/paraglide.config.ts
 !apps/admin/project.inlang/settings.json
+!apps/admin/project.inlang/cache/plugins/xf4mth017lm1
 coverage
 test-results
 playwright-report
@@ -42,4 +43,4 @@ libs/csv/*.md
 !libs/csv/LICENSES.md
 # endmodule
 
-tools/dev-console/target/
+libs/dev-console/

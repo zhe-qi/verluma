@@ -473,7 +473,10 @@ describe('可裁剪的员工授权入口', () => {
         await ctx.app.inject({
           method: 'POST',
           url: '/api/admin/mcp',
-          headers: { authorization: 'Bearer ' + token },
+          headers: {
+            authorization: 'Bearer ' + token,
+            accept: 'application/json, text/event-stream',
+          },
           payload: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} },
         })
       ).statusCode
@@ -563,7 +566,11 @@ describe('可裁剪的员工授权入口', () => {
         ctx.app.inject({
           method: 'POST',
           url: '/api/admin/mcp',
-          headers: { cookie: foreignCookie, ...(token && { authorization: 'Bearer ' + token }) },
+          headers: {
+            cookie: foreignCookie,
+            accept: 'application/json, text/event-stream',
+            ...(token && { authorization: 'Bearer ' + token }),
+          },
           payload: {
             jsonrpc: '2.0',
             id: 1,

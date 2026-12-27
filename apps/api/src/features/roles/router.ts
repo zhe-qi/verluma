@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -19,7 +19,7 @@ const admRoles = implement(adminContract.roles)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admRoles.router({
+export const adminRouter = {
   list: admRoles.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listRoles(input)
@@ -60,4 +60,4 @@ export const adminRouter = admRoles.router({
       return yield* removeRoleMembers(input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.roles, AppRouterContext>

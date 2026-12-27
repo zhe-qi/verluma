@@ -39,9 +39,8 @@ it('角色筛选要求双读权，单权仍可按状态查用户，旧版脱敏�
   ]) {
     assert.deepEqual(tool.parse(input).requiredReadPermissions, ['user:read', 'role:read'])
   }
-  assert.isFalse(tool.canReplayFilters?.({ toolVersion: 2, input: {} }, single))
-  assert.isTrue(tool.canReplayFilters({ toolVersion: 2, input: {} }, both))
-  assert.isTrue(tool.canReplayFilters({ toolVersion: 3, input: {} }, single))
+  assert.isFalse(tool.canReplayFilters?.({ toolVersion: 2, input: {} }))
+  assert.isTrue(tool.canReplayFilters({ toolVersion: 3, input: {} }))
   if (!hasDepartmentScope) {
     assert.notMatch(JSON.stringify(tool.inputSchema(both)), /departmentId|departmentName/i)
     assert.throws(() => tool.parse({ departmentName: '研发' }))
@@ -85,9 +84,9 @@ describe('目标成员菜单访问诊断', () => {
 
   it('仅允许两个已登记的菜单，目录和调用均要求用户与角色读权', () => {
     const tool = registry.getReadTool('diagnoseMenuAccess')!
+    assert.isNotNull(tool.inputSchema(new Set(['user:read', 'role:read'])))
     assert.isNull(tool.inputSchema(new Set(['user:read'])))
     assert.isNull(tool.inputSchema(new Set(['role:read'])))
-    assert.isNotNull(tool.inputSchema(new Set(['user:read', 'role:read'])))
     assert.throws(() => tool.parse({ id: userMember, pathname: '/system/dicts' }))
     const plan = tool.parse({ id: userMember, pathname: '/system/users' })
     assert.deepEqual(plan.requiredReadPermissions, ['user:read', 'role:read'])

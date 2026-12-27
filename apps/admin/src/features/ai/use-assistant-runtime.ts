@@ -293,6 +293,8 @@ export function useAssistantRuntime({
           ) {
             store.acceptSession(threadKey, parsed.data.conversationId)
             setSession(parsed.data)
+            // 服务端接收本轮后再重置，发送失败恢复草稿时重试仍然只回答。
+            setAnswerOnly(false)
           }
         }
       } else if (part.type === 'data-proposal') {
@@ -770,7 +772,6 @@ export function useAssistantRuntime({
       ...captureAiPageContext(pathname),
     }
     setUndoTask(undefined)
-    setAnswerOnly(false)
     if (model.supportsTools && !answerOnly) {
       formRun.current = captureFormRun(threadKey, pathname)
     }

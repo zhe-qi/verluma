@@ -2,6 +2,7 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import {
+  DEFAULT_AI_RETENTION_DAYS,
   aiKeywordSchema,
   aiPaginationShape,
   aiTargetChangedError,
@@ -13,6 +14,7 @@ import {
 } from '#shared/ai-capability-types'
 import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
 import { appError, type AppError } from '#shared/errors'
+import { parseConfiguredRetentionDays } from '#shared/log-retention'
 import { CurrentActor } from '#shared/request-context'
 import {
   AI_MUTABLE_PARAM_KEYS,
@@ -27,7 +29,6 @@ import {
 import {
   AI_CONVERSATION_RETENTION_DAYS_KEY,
   isValidParamValue,
-  parseAiConversationRetentionDays,
   sanitizeParamSnapshot,
 } from './logic.ts'
 import { findParamRepo } from './repo.ts'
@@ -233,14 +234,12 @@ export function createAiCapabilities(): AiCapabilityContribution {
         execute: (input) => parseUpdateParam(input).pipe(Effect.flatMap(updateParam)),
       }),
     ],
-    resolveRetentionDays: () =>
-      Effect.gen(function* () {
-        const param = yield* getParamByKey(AI_CONVERSATION_RETENTION_DAYS_KEY).pipe(
-          Effect.catch((error) =>
-            error.code === 'NOT_FOUND' ? Effect.succeed(null) : Effect.fail(error),
-          ),
-        )
-        return parseAiConversationRetentionDays(param?.value)
-      }),
+    resolveRetentionDays: Effect.fnUntraced(function* () {
+      // 删除前直接读取当前配置，避免缓存未失效时沿用较短的保留期。
+      const param = yield* findParamRepo({ key: AI_CONVERSATION_RETENTION_DAYS_KEY })
+      return param === null
+        ? DEFAULT_AI_RETENTION_DAYS
+        : parseConfiguredRetentionDays(param.value, param.valueType)
+    }),
   }
 }

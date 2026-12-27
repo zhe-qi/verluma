@@ -131,23 +131,17 @@ function makeSource(
 
   const recentAuditRows: AuditOperationRow[] = auditSpecs.slice(0, 10).map((spec, index) => ({
     id: `audit-${index}`,
-    actorId: 'actor-1',
     actorName: '管理员',
     action: 'user:update',
     resourceType: spec.resourceType,
-    resourceId: null,
     occurredAt: toInstant(window, (index + 1) / 100),
   }))
   const recentFailedLoginRows: LoginActivityRow[] = loginSpecs.slice(0, 10).map((_, index) => ({
     id: `login-${index}`,
-    userId: `user-${index}`,
     username: `user${index}`,
     userName: '测试用户',
-    eventType: 'login_failed',
-    status: 'failed',
     failureReason: '密码错误',
     ipAddress: '127.0.0.1',
-    userAgent: 'Mozilla/5.0 Chrome/120',
     occurredAt: toInstant(window, (index + 1) / 100),
   }))
   const recentNotices: PublishedNoticeRow[] = noticeSpecs.map((spec, index) => ({

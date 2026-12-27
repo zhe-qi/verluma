@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import {
   syncDisableSelection,
@@ -27,7 +27,7 @@ import {
 
 const ai = implement(adminContract.ai).$context<AppRouterContext>().use(requireAuthMiddleware)
 
-export const adminRouter = ai.router({
+export const adminRouter = {
   finishFormRun: ai.finishFormRun.handler(
     handlerGen(function* ({ input }) {
       return yield* finishFormRun(input)
@@ -123,4 +123,4 @@ export const adminRouter = ai.router({
       return yield* listAuditToolExecutions(input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.ai, AppRouterContext>

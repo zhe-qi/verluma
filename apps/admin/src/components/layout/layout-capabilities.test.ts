@@ -46,18 +46,12 @@ const layoutCases = [
     sidebarKind: 'header-mixed-double',
     headerNavKind: 'top-level',
   },
-  {
-    mode: 'full-content',
-    shellKind: 'full-content',
-    sidebarKind: 'none',
-    headerNavKind: 'none',
-  },
 ] satisfies (Pick<LayoutCapabilities, 'shellKind' | 'sidebarKind' | 'headerNavKind'> & {
   mode: LayoutMode
 })[]
 
 describe('布局模式与区域主题校验', () => {
-  it('列出全部七种布局模式', () => {
+  it('列出全部六种布局模式', () => {
     expect(LAYOUT_MODES).toEqual(layoutCases.map(({ mode }) => mode))
   })
 
@@ -68,6 +62,7 @@ describe('布局模式与区域主题校验', () => {
   it.each([
     { label: '缺失值', value: undefined },
     { label: '空字符串', value: '' },
+    { label: '已停用的内容全屏', value: 'full-content' },
     { label: '未知模式', value: 'header-only' },
     { label: '大小写变体', value: 'SIDEBAR-NAV' },
     { label: '带空格的模式', value: 'sidebar-nav ' },
@@ -94,7 +89,6 @@ describe('布局能力矩阵', () => {
   it.each(layoutCases)(
     '$mode 的外框、菜单、侧栏控件与配色符合布局规则',
     ({ mode, shellKind, sidebarKind, headerNavKind }) => {
-      const hasHeader = shellKind !== 'full-content'
       const hasSidebar = sidebarKind !== 'none'
       const hasStandardSidebar = sidebarKind === 'full' || sidebarKind === 'sub'
       const isMixedDoubleSidebar =
@@ -102,20 +96,17 @@ describe('布局能力矩阵', () => {
 
       expect(getLayoutCapabilities(mode)).toEqual({
         shellKind,
-        hasHeader,
         showHeaderBrand: shellKind === 'header-first',
-        hasTabBar: hasHeader,
         hasSidebar,
         sidebarKind,
         headerNavKind,
-        showBreadcrumb: hasHeader && headerNavKind === 'none',
+        showBreadcrumb: headerNavKind === 'none',
         showSidebarTrigger: hasStandardSidebar,
         supportsSidebarVariant: hasStandardSidebar,
         supportsSidebarCollapse: hasStandardSidebar,
         supportsSidebarWidth: hasSidebar,
         supportsNavGroupExpand: sidebarKind === 'full',
         supportsSidebarTheme: hasSidebar,
-        supportsHeaderTheme: hasHeader,
         isMixedDoubleSidebar,
       })
     },

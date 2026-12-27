@@ -212,7 +212,7 @@ const id = z
   .string()
   .regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/)
   .refine((value) => value !== 'board' && !Object.hasOwn(Object.prototype, value))
-const visibleId = id.refine((value) => !value.startsWith('hidden-'))
+export const WorkbenchCardIdSchema = id.refine((value) => !value.startsWith('hidden-'))
 const hiddenId = z.string().regex(/^hidden-(?:[0-9]|1[0-9]|2[0-3]|[a-f0-9]{24})$/)
 const board = z.strictObject({
   type: z.literal('Board'),
@@ -257,7 +257,7 @@ function definitionSchema<T extends z.ZodType<Leaf>>(leaf: T) {
           return (
             node &&
             node.type !== 'Board' &&
-            (node.type === 'Hidden' ? hiddenId : visibleId).safeParse(key).success
+            (node.type === 'Hidden' ? hiddenId : WorkbenchCardIdSchema).validate(key)
           )
         })
       )
@@ -422,13 +422,13 @@ const index = z
   .int()
   .min(0)
   .max(maxCards - 1)
-const item = { id: visibleId, card: WorkbenchCardSchema }
+const item = { id: WorkbenchCardIdSchema, card: WorkbenchCardSchema }
 export const WorkbenchEditSchema = z.discriminatedUnion('op', [
   z.strictObject({ op: z.literal('add'), ...item, index: index.optional() }),
-  z.strictObject({ op: z.literal('remove'), id: visibleId }),
+  z.strictObject({ op: z.literal('remove'), id: WorkbenchCardIdSchema }),
   z.strictObject({ op: z.literal('removeHidden'), id: hiddenId }),
-  z.strictObject({ op: z.literal('move'), id: visibleId, index }),
-  z.strictObject({ op: z.literal('resize'), id: visibleId, width }),
+  z.strictObject({ op: z.literal('move'), id: WorkbenchCardIdSchema, index }),
+  z.strictObject({ op: z.literal('resize'), id: WorkbenchCardIdSchema, width }),
   z.strictObject({ op: z.literal('replace'), ...item }),
   z.strictObject({ op: z.literal('rebuild'), cards: z.array(z.strictObject(item)).max(maxCards) }),
   z.strictObject({ op: z.literal('range'), range }),

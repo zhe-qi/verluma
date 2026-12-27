@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -17,7 +17,7 @@ const admExports = implement(adminContract.exports)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admExports.router({
+export const adminRouter = {
   list: admExports.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listExportJobs(input)
@@ -48,4 +48,4 @@ export const adminRouter = admExports.router({
       return yield* presignExportDownload(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.exports, AppRouterContext>

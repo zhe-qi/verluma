@@ -1,115 +1,45 @@
 import * as z from 'zod'
 
+import {
+  ApprovalConfigSchema,
+  ApprovalGraphSchema,
+  UuidSchema,
+  type ApprovalGraph,
+} from '@verluma/contract'
+
 import { findReviewer, findRole, membersForRole, type ReviewerId } from './workflow-directory'
 
 export const MAX_STEPS = 30
 export const MAX_AMOUNT = 100_000_000
 export const HIGH_VALUE_AMOUNT = 10_000
 
-const oldRoles = ['manager', 'finance', 'procurement'] as const
-const oldReviewerIds = ['a', 'b', 'c', 'd', 'e'] as const
-const oldDefaultReviewers = { manager: 'a', finance: 'b', procurement: 'e' } as const
-
 export const directoryIdSchema = z.string().min(1).max(100)
 export const results = ['approved', 'rejected'] as const
-export const outcomes = ['next', 'approve', 'reject', 'atLeast', 'below'] as const
+export const outcomes = ApprovalGraphSchema.shape.transitions.element.shape.outcome.options
 
-const nonApprovalConfigs = [
-  z.object({ kind: z.literal('start') }),
-  z.object({
-    kind: z.literal('condition'),
-    field: z
-      .string()
-      .regex(/^[a-zA-Z][a-zA-Z0-9_]{0,99}$/)
-      .optional(),
-    threshold: z.number(),
+// 采购示例使用本地人员编号，其余流程格式与服务端契约一致。
+const stepSchema = ApprovalGraphSchema.shape.steps.element
+const demoApproval = ApprovalConfigSchema.extend({
+  assignment: z.object({
+    kind: z.literal('people'),
+    ids: z.array(directoryIdSchema).min(1).max(250),
   }),
-  z.object({ kind: z.literal('end'), result: z.enum(results) }),
-] as const
-
-const oldApproval = z.object({ kind: z.literal('approval'), role: z.enum(oldRoles) })
-const previousApproval = oldApproval
-  .extend({
-    reviewers: z.array(z.enum(oldReviewerIds)).min(1),
-    quorum: z.number().int().min(1),
-  })
-  .refine(
-    ({ reviewers, quorum }) =>
-      new Set(reviewers).size === reviewers.length && quorum <= reviewers.length,
-  )
-const approvalConfig = z
-  .object({
-    kind: z.literal('approval'),
-    role: z.string().max(100),
-    assignment: z.discriminatedUnion('kind', [
-      z.object({ kind: z.literal('role') }),
-      z.object({ kind: z.literal('people'), ids: z.array(directoryIdSchema).min(1).max(250) }),
-      z.object({ kind: z.literal('organizationLeader') }),
-    ]),
-    quorum: z.number().int().min(1).max(250),
-    timeoutMinutes: z.number().int().min(1).max(43200).optional(),
-  })
-  .refine(
-    ({ assignment, quorum }) =>
-      assignment.kind !== 'people' ||
-      (new Set(assignment.ids).size === assignment.ids.length && quorum <= assignment.ids.length),
-  )
-const stepConfig = z.discriminatedUnion('kind', [...nonApprovalConfigs, approvalConfig])
-
-const stepSchema = z.object({
-  id: z.string().min(1).max(100),
-  title: z.string().trim().max(60),
-  config: stepConfig,
-  position: z.object({ x: z.number(), y: z.number() }),
 })
-
-const transitionSchema = z.object({
-  source: z.string(),
-  target: z.string(),
-  outcome: z.enum(outcomes),
-})
-
-const workflowSchema = z.object({
-  version: z.literal(3),
-  steps: z.array(stepSchema).max(MAX_STEPS),
-  transitions: z.array(transitionSchema).max(MAX_STEPS * 2),
-})
-
-const legacyWorkflowSchema = workflowSchema.extend({
-  version: z.literal(1),
+const exampleSchema = ApprovalGraphSchema.extend({
   steps: z
-    .array(
-      stepSchema.extend({
-        config: z.discriminatedUnion('kind', [...nonApprovalConfigs, oldApproval]),
-      }),
-    )
+    .array(stepSchema.extend({ config: z.union([stepSchema.shape.config, demoApproval]) }))
+    .min(1)
     .max(MAX_STEPS),
 })
 
-const previousWorkflowSchema = workflowSchema.extend({
-  version: z.literal(2),
-  steps: z
-    .array(
-      stepSchema.extend({
-        config: z.discriminatedUnion('kind', [...nonApprovalConfigs, previousApproval]),
-      }),
-    )
-    .max(MAX_STEPS),
-})
-const supportedWorkflowSchema = z.discriminatedUnion('version', [
-  workflowSchema,
-  previousWorkflowSchema,
-  legacyWorkflowSchema,
-])
-
-export type Workflow = z.infer<typeof workflowSchema>
-export type Step = z.infer<typeof stepSchema>
-export type StepConfig = z.infer<typeof stepConfig>
+export type Workflow = ApprovalGraph
+export type Step = Workflow['steps'][number]
+export type StepConfig = Step['config']
 type Role = string
-export type ApprovalConfig = z.infer<typeof approvalConfig>
+export type ApprovalConfig = z.infer<typeof ApprovalConfigSchema>
 export type StepKind = StepConfig['kind']
-export type Outcome = (typeof outcomes)[number]
-export type Transition = z.infer<typeof transitionSchema>
+export type Transition = Workflow['transitions'][number]
+export type Outcome = Transition['outcome']
 
 export function createApproval(role: Role): ApprovalConfig {
   return { kind: 'approval', role, assignment: { kind: 'role' }, quorum: 1 }
@@ -138,9 +68,9 @@ export function approvalAssignmentIssue(config: ApprovalConfig, live?: WorkflowC
       return live.organizationLeader && quorum === 1 ? undefined : 'invalidOrganizationLeader'
     }
     if (assignment.kind === 'role') {
-      return z.uuid().safeParse(role).success ? undefined : 'unknownRole'
+      return UuidSchema.validate(role) ? undefined : 'unknownRole'
     }
-    if (!assignment.ids.every((id) => z.uuid().safeParse(id).success)) {
+    if (!assignment.ids.every((id) => UuidSchema.validate(id))) {
       return 'unknownReviewer'
     }
     return new Set(assignment.ids).size < quorum ? 'notEnoughReviewers' : undefined
@@ -238,44 +168,8 @@ export function removeStep(workflow: Workflow, id: string): Workflow {
   }
 }
 
-function parseWorkflow(value: unknown): Workflow | undefined {
-  const parsed = supportedWorkflowSchema.safeParse(value)
-  if (!parsed.success) {
-    return undefined
-  }
-  const workflow = parsed.data
-  if (workflow.version === 3) {
-    return workflow
-  }
-
-  return {
-    version: 3,
-    steps: workflow.steps.map((step): Step => {
-      const config = step.config
-      if (config.kind !== 'approval') {
-        return { ...step, config }
-      }
-      // 旧草稿明确选定的人继续按人员指派，保留原有审批范围与票数。
-      const previous = 'reviewers' in config
-      return {
-        ...step,
-        config: {
-          kind: 'approval',
-          role: config.role,
-          assignment: {
-            kind: 'people',
-            ids: previous ? config.reviewers : [oldDefaultReviewers[config.role]],
-          },
-          quorum: previous ? config.quorum : 1,
-        },
-      }
-    }),
-    transitions: workflow.transitions,
-  }
-}
-
 export function readWorkflow(value: unknown, live = false) {
-  const workflow = parseWorkflow(value)
+  const workflow = (live ? ApprovalGraphSchema : exampleSchema).safeParse(value).data
   if (!workflow) {
     return undefined
   }
@@ -286,19 +180,26 @@ export function readWorkflow(value: unknown, live = false) {
   ) {
     return undefined
   }
-  if (
-    !live &&
-    steps.some(
-      ({ config }) =>
-        (config.kind === 'condition' &&
-          (!Number.isInteger(config.threshold) ||
-            config.threshold < 1 ||
-            config.threshold > MAX_AMOUNT)) ||
-        (config.kind === 'approval' &&
-          (!config.role || config.assignment.kind === 'organizationLeader')),
-    )
-  ) {
-    return undefined
+  for (const { config } of steps) {
+    if (config.kind === 'approval') {
+      const { assignment, quorum } = config
+      if (
+        assignment.kind === 'people' &&
+        (new Set(assignment.ids).size !== assignment.ids.length || quorum > assignment.ids.length)
+      ) {
+        return undefined
+      }
+      if (!live && (!config.role || assignment.kind === 'organizationLeader')) {
+        return undefined
+      }
+    }
+    if (
+      !live &&
+      config.kind === 'condition' &&
+      (!Number.isInteger(config.threshold) || config.threshold < 1 || config.threshold > MAX_AMOUNT)
+    ) {
+      return undefined
+    }
   }
   const accepted: Transition[] = []
   for (const edge of transitions) {

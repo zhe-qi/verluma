@@ -229,32 +229,31 @@ export const getVisibleNoticeContentRepo = Effect.fnUntraced(function* (
 })
 
 /**
- * 幂等记录公告已读回执：先确认公告可见，再 `ON CONFLICT DO NOTHING` 插入；
- * 冲突命中时回读既有回执时间，不可见 / 草稿 / 已撤回 / 不存在一律返回 `null`。
+ * 以当前可见公告为插入来源，共享锁保证并发撤回先提交时会重新检查可见性。
+ * 冲突或不可见均不会插入，回读已有回执时也必须核对受众。
  */
 export const markNoticeReadRepo = Effect.fnUntraced(function* (
   ctx: NoticeVisibilityContext,
   noticeId: string,
 ) {
   const db = yield* DbService
-
-  const visibleRows = yield* db.use((d) =>
-    d
-      .select({ id: notices.id })
-      .from(notices)
-      .where(and(eq(notices.id, noticeId), buildVisibleNoticeWhere(ctx)))
-      .limit(1),
-  )
-  if (!visibleRows[0]) {
-    return null
-  }
-
+  const visible = and(eq(notices.id, noticeId), buildVisibleNoticeWhere(ctx))
   const now = yield* currentInstant
 
   const inserted = yield* db.use((d) =>
     d
       .insert(noticeReads)
-      .values({ noticeId, userId: ctx.userId, readAt: now })
+      .select(
+        d
+          .select({
+            noticeId: notices.id,
+            userId: sql`${ctx.userId}::uuid`.as('user_id'),
+            readAt: sql`${now.toString()}::timestamptz`.as('read_at'),
+          })
+          .from(notices)
+          .where(visible)
+          .for('share'),
+      )
       .onConflictDoNothing()
       .returning({ readAt: noticeReads.readAt }),
   )
@@ -267,8 +266,8 @@ export const markNoticeReadRepo = Effect.fnUntraced(function* (
     d
       .select({ readAt: noticeReads.readAt })
       .from(noticeReads)
-      .where(and(eq(noticeReads.noticeId, noticeId), eq(noticeReads.userId, ctx.userId)))
-      .limit(1),
+      .innerJoin(notices, eq(noticeReads.noticeId, notices.id))
+      .where(and(visible, eq(noticeReads.userId, ctx.userId))),
   )
   const existing = existingRows[0]
   if (!existing) {

@@ -1,4 +1,5 @@
 import { type Context, Effect } from 'effect'
+import { memoize } from 'effect/Function'
 import { z } from 'zod'
 
 import type { DbService } from '#infra/db.layer'
@@ -75,6 +76,7 @@ export interface AiPageCapability {
 
 interface AiReadToolPlan {
   readonly args: AiJson
+  readonly cardArgs: AiJson
   readonly permission: Permission
   readonly requiredReadPermissions: readonly [Permission, ...Permission[]]
   readonly execute: () => Effect.Effect<unknown, AppError, AiToolServices>
@@ -90,10 +92,7 @@ export interface AiReadToolCapability {
   readonly fixedReadPermissions?: ReadPermissions
   /** 目标可见性不能仅靠主体范围快照复核时，只保留本次调用的状态。 */
   readonly currentTurnOnly?: boolean
-  readonly canReplayFilters?: (
-    stored: AiJson,
-    allowed: Pick<ReadonlySet<Permission>, 'has'>,
-  ) => boolean
+  readonly canReplayFilters?: (stored: AiJson) => boolean
   /** 对须严格区分已核实和未知项的判定，用脱敏投影直接结束本轮。 */
   readonly finalAnswer?: (result: AiJson, args: AiJson) => string
   readonly inputSchema: (allowed: ReadonlySet<Permission>) => Record<string, unknown> | null
@@ -109,7 +108,6 @@ export interface AiReadToolCapability {
     value: AiJson,
     redactFields: ReadonlySet<string>,
   ) => { readonly value: AiJson; readonly hits: number }
-  readonly projectCardArgs?: (args: AiJson) => AiJson
   readonly failureReadPermissions?: (input: unknown) => readonly Permission[]
 }
 
@@ -152,6 +150,8 @@ export interface AiBusinessSkill {
   readonly body: string
 }
 
+export const DEFAULT_AI_RETENTION_DAYS = 180
+
 export interface AiCapabilityContribution {
   readonly pages?: readonly AiPageCapability[]
   readonly skills?: readonly AiBusinessSkill[]
@@ -160,7 +160,8 @@ export interface AiCapabilityContribution {
   readonly verifyAuditLogAccess?: (
     auditLogId: string,
   ) => Effect.Effect<void, AppError, AiToolServices>
-  readonly resolveRetentionDays?: () => Effect.Effect<number, AppError, DbService>
+  /** 已配置但无效时返回 null，避免据此删除会话和关联审计。 */
+  readonly resolveRetentionDays?: () => Effect.Effect<number | null, AppError, DbService>
 }
 
 function pickModelFields(value: AiJson, keys: readonly string[]): AiJson {
@@ -211,6 +212,10 @@ export function projectModelFields(
 }
 
 const JsonSchema = z.json()
+export const AI_READ_TOOL_VERSION = 3
+const readToolArgs = z.object({ toolVersion: z.literal(AI_READ_TOOL_VERSION) })
+// 只复用不随权限变化的参数结构。工具可见性和筛选字段仍按本次请求计算。
+const staticInputSchema = memoize((schema: z.ZodType) => z.toJSONSchema(schema, { io: 'input' }))
 
 export function defineReadTool<S extends z.ZodRawShape>(config: {
   name: string
@@ -237,7 +242,8 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
   modelFields?: readonly string[]
   sanitizeResult?: (value: AiJson) => AiJson
   projectForModel?: AiReadToolCapability['projectForModel']
-  projectCardArgs?: AiReadToolCapability['projectCardArgs']
+  /** 只将展示或导航所需的参数传给卡片，默认不展示查询输入。 */
+  projectCardArgs?: (input: z.output<z.ZodObject<S>>) => AiJson
   failureReadPermissions?: AiReadToolCapability['failureReadPermissions']
   execute: (input: z.output<z.ZodObject<S>>) => Effect.Effect<unknown, AppError, AiToolServices>
 }): AiReadToolCapability {
@@ -289,17 +295,10 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
         }
         return z.toJSONSchema(z.strictObject(visible), { io: 'input' })
       }
-      return z.toJSONSchema(schema, { io: 'input' })
+      return staticInputSchema(schema)
     },
-    // 旧版快照没有保存筛选项的附加读权，且脱敏可能已删掉输入字段。
-    canReplayFilters: filters.length
-      ? (stored, allowed) =>
-          (stored !== null &&
-            typeof stored === 'object' &&
-            !Array.isArray(stored) &&
-            stored.toolVersion === 3) ||
-          filters.every(([, permission]) => !permission || allowed.has(permission))
-      : undefined,
+    // 筛选字段可能已被脱敏，须确认生成快照时记录了实际使用的附加读权。
+    canReplayFilters: filters.length ? (stored) => readToolArgs.validate(stored) : undefined,
     parse(input) {
       const parsed = schema.parse(input)
       const args = JsonSchema.parse(parsed)
@@ -308,6 +307,7 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
       const requiredReadPermissions: ReadPermissions = [...base, ...new Set(additional(parsed))]
       return {
         args,
+        cardArgs: config.projectCardArgs?.(parsed) ?? null,
         permission: requiredReadPermissions[0],
         requiredReadPermissions,
         execute: () => config.execute(parsed),
@@ -330,7 +330,6 @@ export function defineReadTool<S extends z.ZodRawShape>(config: {
     projectForModel: sanitizeResult
       ? (value, fields) => project(sanitizeResult(value), fields)
       : project,
-    projectCardArgs: config.projectCardArgs,
     failureReadPermissions: filters.length
       ? (input) => [...additional(input), ...(config.failureReadPermissions?.(input) ?? [])]
       : config.failureReadPermissions,

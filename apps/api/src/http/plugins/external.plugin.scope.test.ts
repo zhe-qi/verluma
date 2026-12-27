@@ -170,7 +170,10 @@ it.skipIf(!hasDepartmentScope)(
       const response = await app.inject({
         method: 'POST',
         url: '/api/admin/mcp',
-        headers: { authorization: 'Bearer ' + token },
+        headers: {
+          authorization: 'Bearer ' + token,
+          accept: 'application/json, text/event-stream',
+        },
         payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
       })
       expect(response.statusCode).toBe(200)

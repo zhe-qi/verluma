@@ -9,6 +9,7 @@ import { delegationCheckLayer } from './service.ts'
 
 export const moduleManifest = {
   id: 'external',
+  registry: { bindings: ['admin:oauth', 'contract:external-audit'], provider: 'external' },
   files: [
     'apps/api/src/features/external/**',
     'apps/api/src/features/external-dicts/**',
@@ -21,12 +22,8 @@ export const moduleManifest = {
     'libs/db/src/external.test.ts',
     'libs/contract/src/domains/external-dicts/**',
     'libs/contract/src/domains/external-notices/**',
-    'libs/contract/src/extensions/external-audit.installed.ts',
-    'apps/admin/src/config/external.installed.ts',
-    'apps/admin/src/config/external-notices.installed.ts',
     'apps/admin/src/features/system/dicts/external-handoff.ts',
     'apps/admin/src/features/system/notices/external-handoff.ts',
-    'apps/admin/src/config/oauth.installed.ts',
     'apps/admin/src/features/auth/oauth/**',
     'apps/admin/src/routes/(auth)/oauth/**',
     'apps/admin/e2e/external-*.spec.ts',

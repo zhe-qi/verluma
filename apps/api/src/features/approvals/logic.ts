@@ -28,7 +28,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
     if (assignment.kind === 'organizationLeader' && (!organization || quorum !== 1)) {
       return '组织负责人不可用或票数超过一票'
     }
-    if (assignment.kind === 'role' && !UuidSchema.safeParse(config.role).success) {
+    if (assignment.kind === 'role' && !UuidSchema.validate(config.role)) {
       return '角色指派需要有效的角色 ID'
     }
     if (

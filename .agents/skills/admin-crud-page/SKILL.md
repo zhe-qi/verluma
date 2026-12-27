@@ -7,7 +7,7 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 
 ## 先读
 
-1. [管理台规范](../../../apps/admin/AGENTS.md)。
+1. [管理台规范](../../../apps/admin/AGENTS.md#技术栈与核心约束)。
 2. [CRUD 样板页](../../../apps/admin/src/features/_example/index.tsx)与[用户管理页](../../../apps/admin/src/features/system/users/index.tsx)，后者包含路由预取、响应式工具栏和跨页多选。
 
 ## 工作流
@@ -20,7 +20,6 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
    - 复用 `ListPageShell` 和 `getListQueryState`，使用契约的分页参数。偏移分页用 `toPaginationState(...)` 映射服务端元数据，游标分页按契约传递游标。
    - 用 [`useListTable`](../../../apps/admin/src/hooks/use-list-table.ts)创建表格，将返回的 `display` 传给 `ListPageShell.tableDisplay`。在 [`table-display.ts`](../../../apps/admin/src/lib/table-display.ts)登记稳定的视图键与主列。
    - 搜索复用 `TableSearchInput`，关键词改动需要重置分页时接 `useKeywordPagination`。带搜索和次要操作的响应式工具栏使用 `responsiveToolbar`。跨页勾选复用 `updateSelectedIds`，批量操作使用 `selectionActions`。
-   - 时间用 `date-fns` v4 + `@date-fns/tz` 与 `formatDateTime`；ID/金额/时间统一 `tabular-nums`。
    - 状态/枚举展示映射必须标注 `Record<EnumType, ...>`，确保编译期完备。
    - 权限按钮/菜单一律包 `<Can permission="...">`，权限来自 `@verluma/contract/permissions`。
 4. 表单
@@ -30,8 +29,23 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
    - PATCH 表单优先只提交用户实际改动的字段（或使用契约 `pickProvidedPatch` 语义），遵守 `undefined`（不动）与 `null`（清空）语义；当前已有系统页表单多为完整提交已校验字段，新增页保持清晰一致即可。
    - 提交失败统一 `applyServerError(err, form)`；Toast 带 `traceId`，方便 `pnpm logs --trace <id>`。
 5. 详情使用 `DetailDrawerShell`。删除确认后按契约返回值更新相关列表和详情缓存。
-6. 样式用主题语义变量。静态文案用 Paraglide `m.*`，同步 `messages/zh-CN.json` 和 `messages/en.json` 的键与插值参数。
+6. 静态文案用 Paraglide `m.*`。改动路由或双语消息后，按[模块边界](../../../AGENTS.md#模块边界)中的命令生成路由或编译文案。
 7. 页面明确需要供 AI 助手导航或读取筛选、选中项时，按 [`extend-ai-capability`](../extend-ai-capability/SKILL.md) 接入。
+
+## 让首屏预取与列表共用查询参数
+
+以用户列表为例，页面与预取都把解析后的筛选条件交给 `usersPageInput`。部门模块被裁掉时，生成的入口仍会提供安装状态。
+
+```ts admin
+import { installed as departmentsInstalled } from '@/config/departments.gen'
+import { readListSearch, usersPageInput } from '@/lib/list-search'
+import { orpc } from '@/lib/orpc'
+
+export function usersQuery(filters: ReturnType<typeof readListSearch>) {
+  const input = usersPageInput(filters, departmentsInstalled)
+  return orpc.users.list.queryOptions({ input })
+}
+```
 
 <!-- module:ai -->
 
@@ -41,7 +55,9 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 
 新增表单从 `@/components/editor-dialog` 导入 `useAiEditor`。在页面调用 `const ai = useAiEditor(pathname, CreateOrderInputSchema, setOpen)`，向原 `EditorDialog` 传 `ai={ai}`，保留人工打开和关闭逻辑。只在原有提交回调中传回实际请求值和成功响应。
 
-```ts
+以下片段假设项目已接入订单契约，`value` 来自表单提交回调。
+
+```ts fragment
 const values = CreateOrderInputSchema.parse(value)
 ai.saved(values, await orpcClient.orders.create(values))
 ```
@@ -52,8 +68,6 @@ ai.saved(values, await orpcClient.orders.create(values))
 
 ## 验收
 
-按根指引根据实际改动选择验证范围。单独排查类型问题可用 `pnpm --filter @verluma/admin typecheck`。涉及登录或关键路径时补跑计划未覆盖的专项 E2E，构建问题再运行管理台 build。
+按[验证约定](../../../AGENTS.md#验证)选择检查范围。单独排查类型问题可用 `pnpm --filter @verluma/admin typecheck`。涉及登录或关键路径时补跑计划未覆盖的专项 E2E，构建问题再运行管理台 build。
 
-- 不要引入 Effect / Axios / Radix UI；不要手写 fetch（S3 预签名直传除外）。
-- 不要因为 React Compiler 而机械加 `useMemo` / `useCallback`。
 - 验收入口权限、首屏请求、搜索与分页联动。涉及列表布局时，核对宽窄窗口下加载态与真实页面的对齐，以及相关控件的键盘操作。涉及显示设置或多选时，参考 [表格显示](../../../apps/admin/e2e/table-display.spec.ts)与[表格操作](../../../apps/admin/e2e/table-actions.spec.ts)的用例。

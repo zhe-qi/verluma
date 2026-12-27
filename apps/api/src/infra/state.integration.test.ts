@@ -5,6 +5,9 @@ import { assert, describe, it } from '@effect/vitest'
 import fastifyRateLimit from '@fastify/rate-limit'
 import { Context, Deferred, Effect, Fiber, Layer } from 'effect'
 import Fastify from 'fastify'
+import { z } from 'zod'
+
+import { cachedJson, invalidateCacheKeys, invalidateCachePrefix } from '#shared/cache'
 
 import { stateRateStore } from '../http/state-rate-limit.ts'
 import { postgresStateLayer, cleanExpiredState } from './postgres-state.ts'
@@ -24,6 +27,48 @@ for (const [backend, connection] of [
           ? postgresStateLayer(connection!)
           : RedisService.layerLive(connection!),
       ).pipe(Effect.map((context) => Context.get(context, RedisService)))
+    it.live('跨实例失效后，先开始的旧查询不能回填，也不能覆盖新的缓存', () =>
+      Effect.gen(function* () {
+        const a = yield* build()
+        const b = yield* build()
+        const prefix = `cache:test:${randomUUID()}:`
+        const key = prefix + 'entry'
+        const read = (state: RedisService['Service'], load: Effect.Effect<string | null>) =>
+          cachedJson(key, z.string(), { ttlSeconds: 60 }, load).pipe(
+            Effect.provideService(RedisService, state),
+          )
+        for (const byPrefix of [false, true]) {
+          const started = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const old = yield* Effect.forkChild(
+            read(
+              a,
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(byPrefix ? null : 'old'),
+              ),
+            ),
+          )
+          yield* Deferred.await(started)
+          yield* (byPrefix ? invalidateCachePrefix(prefix) : invalidateCacheKeys(key)).pipe(
+            Effect.provideService(RedisService, b),
+          )
+          if (byPrefix) {
+            yield* read(b, Effect.succeed('new'))
+          }
+          const joined = yield* Effect.forkChild(read(a, Effect.succeed('miss')), {
+            startImmediately: true,
+          })
+          yield* Deferred.succeed(release, undefined)
+          yield* Fiber.join(old)
+          const expected = byPrefix ? 'new' : 'miss'
+          assert.strictEqual(yield* Fiber.join(joined), expected)
+          assert.strictEqual(yield* read(b, Effect.succeed('unexpected')), expected)
+          yield* b.del(key)
+        }
+      }).pipe(Effect.scoped),
+    )
+
     it.live('并发计数、单次消费、过期读取与分作用域撤权', () =>
       Effect.gen(function* () {
         const a = yield* build()

@@ -21,6 +21,12 @@ pnpm verify --changed
 | 管理台页面            | 从登录到实际操作，含失败提示和 403 页面   | Playwright                                 |
 | 已有纯函数的测试      | 把判断条件改错后，测试能否发现            | Stryker、`@stryker-mutator/vitest-runner`  |
 
+### 公开入口的类型回归
+
+[使用者类型测试](../apps/api/src/composition/type-boundaries.test.ts)从路由客户端、处理器和生成注册表检查类型。运行 `pnpm exec tsc --noEmit` 核对推导和拒绝，再运行 `pnpm test apps/api/src/composition/type-boundaries.test.ts` 核对当前安装的模块。单独运行 Vitest 不会检查类型断言。
+
+负例用同一个真实入口，每次只改变一个条件。例如先断言用户详情处理器接受带主体的上下文，再验证缺少主体时无法接入。权限拼写、缺失输入和过宽输出分别断言，避免无关的编译错误让用例误通过。可选模块用公开导出判断类型是否应出现，并与运行时安装情况对照。
+
 ### 提交前检查
 
 - `pnpm test` 跑根目录 Vitest 配置收集的全部单测。管理台浏览器和端到端测试需要[单独运行](#browser-mode-视觉回归)。
@@ -45,6 +51,8 @@ CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 
 
 ### 维护模板和派生工程
 
+改动跃迁表或状态谓词后，用 `pnpm template:check scripts/template/state-transitions.test.mjs scripts/template/operation-context.test.mjs` 对照真实判定函数和操作证据。修改开发指引时，技能保留任务步骤，通用规则链接到根指引的对应章节。`pnpm agent:check` 会检查约定、命令和章节引用，`pnpm template:check scripts/template/agent-check.test.mjs` 另测规则漂移和裁剪场景。
+
 模板仓可以按模块选测。下面第三条命令只列出计划里的测试文件。
 
 ```bash
@@ -66,7 +74,7 @@ node scripts/template/verify-matrix.ts
 
 PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑或无法确定影响范围时验证完整矩阵。文件引擎的原生单测和 PDF 样例验收由主 CI 按影响范围执行。派生工程独立构建并验证引擎能实际读写或打印。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
 
-若要单独做 [PostgreSQL 18 试验](../scripts/template/experiments/pg-trials.ts)，运行 `pnpm trial:pg`。这项试验只接受显式指定的本机独立空库 `vl_phase3_trials`，无需先运行迁移。
+若要单独做 [PostgreSQL 18 试验](../scripts/experiments/pg-trials.ts)，运行 `pnpm trial:pg`。这项试验只接受显式指定的本机独立空库 `vl_phase3_trials`，无需先运行迁移。
 
 <!-- template:end -->
 
@@ -80,9 +88,11 @@ PR 的装配检查按改动缩小范围。改核心功能时验证最小工程�
 DATABASE_MIGRATE_URL="${VERLUMA_TEST_POSTGRES_URL:?请先指定独立测试库}" pnpm --filter @verluma/db db:migrate
 ```
 
-测试变量可设置在进程环境或根目录的 `.env.test.local` 中。上面的命令读取终端变量。若使用单独的迁移账号，请把 `DATABASE_MIGRATE_URL` 设置为该账号连接同一测试库的地址。[变量前缀清单](../scripts/dev/test-env.ts)供 Vitest 加载环境、任务缓存和跳过提示共同使用。
+根目录的 Vitest 只接受进程环境和根目录 `.env.test.local` 里的[测试变量](../scripts/dev/test-env.ts)。进程优先，显式空值可关闭对应选项。文件按字面值读取，不展开变量。`pnpm test`、`pnpm verify` 和 `pnpm check` 都不会从 `.env`、`.env.local` 或 `.env.test` 启用真实服务。建议按命令临时指定测试地址，避免后续验证一直运行真实服务测试。
 
-注意 Vitest 还会读取根目录已有的 `.env`。即使当前终端没有导出测试变量，`pnpm test`、`pnpm verify --changed` 和 `pnpm check:ci` 也可能运行真实服务测试。先核对所有测试地址的主机、端口、数据库和 Redis 逻辑库。若旧配置指向日常开发服务，在当前进程显式指定隔离地址。不要为通过测试给日常开发库迁移或清库。
+Vitest 在收集用例前核对 PostgreSQL 和 Redis 的主机、端口及库名或逻辑库编号。若与进程或开发环境文件中的 `DATABASE_URL`、`DATABASE_MIGRATE_URL`、`DATABASE_PUSH_URL` 或 `REDIS_URL` 冲突，或地址无法唯一确定目标，测试会停止。更换账号或在 `localhost` 与本机回环地址间切换都不能隔离数据。
+
+上面的迁移命令直接读取终端变量，独立于 Vitest 检查。若使用单独的迁移账号，请将 `DATABASE_MIGRATE_URL` 指向同一测试库。执行前核实实际实例，尤其是使用 DNS 别名、代理或端口转发时。不要为通过测试给开发库迁移或清库。
 
 - **事务和缓存**用 `VERLUMA_TEST_POSTGRES_URL` 验证事务、行锁和并发。通用缓存与认证用例分别用 `VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AUTH_TEST_REDIS_URL` 连接 Valkey。
 
@@ -179,8 +189,8 @@ pnpm mutation:all
 如果多份服务测试都花了很长时间初始化 PGlite，可以用同一组文件比较两次运行。第一条命令记录原始开销，第二条尝试复用迁移后的空库快照。
 
 ```bash
-node scripts/dev/pglite-trial.ts --baseline apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
-node scripts/dev/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
+node scripts/experiments/pglite-trial.ts --baseline apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
+node scripts/experiments/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
 ```
 
 至少两份文件直接调用标准 PGlite 夹具时才会生成快照。每份测试仍恢复到独立数据库，退出时清理快照。要单独比较管理台消息编译开销，保持其他参数不变，再加 `--lazy-messages`，让 Vite 在第一次解析消息导入时才编译。这个试验不改变常规测试的初始化方式。

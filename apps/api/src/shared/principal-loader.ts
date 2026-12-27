@@ -303,6 +303,14 @@ export const reauthorizeLockedActor = Effect.fn('authz.reauthorizeLockedActor')(
       why: '复核写操作权限必须在持有操作者行锁的事务内执行',
     })
   }
+  return yield* reauthorizeActor(userId, action)
+})
+
+/** 签发下载链接或代用户执行任务前，直接复核账号状态与权限，避免沿用旧会话权限。 */
+export const reauthorizeActor = Effect.fn('authz.reauthorizeActor')(function* (
+  userId: string,
+  action: Permission,
+) {
   const db = yield* DbService
   const actor = yield* fetchPrincipalFromDb(db, userId)
   if (!actor) {
@@ -329,8 +337,8 @@ export const reauthorizeLockedActor = Effect.fn('authz.reauthorizeLockedActor')(
   return actor
 })
 
-/** 长连接只复核账号能否继续收取事件，避免周期性展开角色和部门树。 */
-export const loadSseAccountState = Effect.fn('authz.loadSseAccountState')(function* (
+/** 长连接和个人资料更新只需复核账号状态及双因素认证要求，无需展开角色和部门树。 */
+export const loadAccountAccessState = Effect.fn('authz.loadAccountAccessState')(function* (
   userId: string,
 ) {
   const db = yield* DbService

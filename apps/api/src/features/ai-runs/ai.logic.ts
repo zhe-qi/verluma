@@ -6,7 +6,7 @@ import {
   AiPathnameSchema,
   AiRunViewSchema,
   UuidSchema,
-  WorkbenchEditSchema,
+  WorkbenchCardIdSchema,
   WorkbenchViewSchema,
 } from '@verluma/contract'
 
@@ -23,9 +23,6 @@ export const clarificationBinding = AiRunViewSchema.extend({
   messageCount: z.int().nonnegative().optional(),
 })
 
-const cardId = z
-  .string()
-  .refine((id) => WorkbenchEditSchema.safeParse({ op: 'remove', id }).success)
 export const clarificationGoal = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('scope'),
@@ -41,7 +38,7 @@ export const clarificationGoal = z.discriminatedUnion('type', [
     type: z.literal('layout'),
     revision: WorkbenchViewSchema.shape.revision,
     ids: z
-      .array(cardId)
+      .array(WorkbenchCardIdSchema)
       .min(2)
       .max(24)
       .refine((ids) => new Set(ids).size === ids.length),

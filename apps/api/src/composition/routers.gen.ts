@@ -1,6 +1,6 @@
 // 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
 
-import { implement, type AnyRouter } from '@orpc/server'
+import { implement, type Router } from '@orpc/server'
 
 import { adminRouter as ai_adminRouter } from '#features/ai/router'
 import { adminRouter as approvals_adminRouter } from '#features/approvals/router'
@@ -80,5 +80,5 @@ export function createAppRouters() {
       dicts: dicts_publicRouter,
       params: params_publicRouter,
     }),
-  } satisfies Record<ContractScope, AnyRouter>
+  } satisfies Record<ContractScope, Router<AppRouterContext>>
 }

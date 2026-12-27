@@ -31,7 +31,7 @@ import {
 } from '@verluma/contract'
 import { noticeReads, notices, roles, userRoles, users } from '@verluma/db/schema'
 
-import { NOTICE_TRANSITIONS, type NoticeRow } from './logic.ts'
+import { NOTICE_TRANSITIONS } from './logic.ts'
 
 const NOTICE_PUBLISH_SOURCES = NoticeStatusSchema.options.filter((status) =>
   NOTICE_TRANSITIONS[status].includes('published'),
@@ -76,28 +76,16 @@ const loadReadCountsRepo = Effect.fnUntraced(function* (noticeIds: readonly stri
 })
 
 /** 单条未删公告装配读模型（含发布人姓名与已读人数），不存在返回 `null`。 */
-const loadNoticeEntryRepo = Effect.fnUntraced(function* (id: string, lock = false) {
+export const findNoticeByIdRepo = Effect.fnUntraced(function* (id: string, lock = false) {
   const db = yield* DbService
-  const rows = yield* db.use((d) => {
+  const [row] = yield* db.use((d) => {
     const query = d
-      .select({ row: notices, publisherName: users.name })
+      .select(noticeReturning(d))
       .from(notices)
-      .leftJoin(users, eq(users.id, notices.publisherId))
       .where(and(eq(notices.id, id), isNull(notices.deletedAt)))
-      .limit(1)
     return lock ? query.for('update', { of: notices }) : query
   })
-  const found = rows[0]
-  if (!found) {
-    return null
-  }
-  const readCounts = yield* loadReadCountsRepo([id])
-  const entry: NoticeRow = {
-    ...found.row,
-    publisherName: found.publisherName ?? null,
-    readCount: readCounts.get(id) ?? 0,
-  }
-  return entry
+  return row ?? null
 })
 
 export const listNoticesRepo = Effect.fnUntraced(function* (input: ListNoticesInput) {
@@ -143,9 +131,7 @@ export const listNoticesRepo = Effect.fnUntraced(function* (input: ListNoticesIn
   }
 })
 
-export const findNoticeByIdRepo = loadNoticeEntryRepo
-
-/** 状态变更后直接投影关联字段，读取与写入共享同一条语句的快照。 */
+/** 以关联子查询投影发布人，避免详情和变更回执单独读取用户。 */
 function publisherNameSql(d: DrizzleDb) {
   const publisher = d
     .select({ name: users.name })
@@ -155,14 +141,10 @@ function publisherNameSql(d: DrizzleDb) {
 }
 
 function noticeReturning(d: DrizzleDb) {
-  const reads = d
-    .select({ total: count() })
-    .from(noticeReads)
-    .where(eq(noticeReads.noticeId, notices.id))
   return {
     ...getColumns(notices),
     publisherName: publisherNameSql(d),
-    readCount: sql`(${reads})`.mapWith(Number),
+    readCount: d.$count(noticeReads, eq(noticeReads.noticeId, notices.id)),
   }
 }
 
@@ -319,7 +301,7 @@ export const revokeNoticeAtomicRepo = Effect.fnUntraced(function* (id: string, a
           inArray(notices.status, NOTICE_REVOKE_SOURCES),
         ),
       )
-      .returning(noticeReturning(d)),
+      .returning({ ...getColumns(notices), publisherName: publisherNameSql(d) }),
   )
 
   const row = updated[0]
@@ -337,7 +319,10 @@ export const revokeNoticeAtomicRepo = Effect.fnUntraced(function* (id: string, a
     return { ...outcome('conflict'), currentStatus: existing.status }
   }
 
-  return { ...outcome('revoked'), row }
+  // UPDATE 等待已读事务的共享锁时，RETURNING 子查询仍使用等待前的快照。
+  // 此时已持有公告写锁，用下一条语句统计等待期间提交的回执。
+  const readCount = yield* db.use((d) => d.$count(noticeReads, eq(noticeReads.noticeId, id)))
+  return { ...outcome('revoked'), row: { ...row, readCount } }
 })
 
 /** 条件原子软删除：仅 `draft | revoked` 可删，命中 0 行时区分不存在与已发布拦截。 */

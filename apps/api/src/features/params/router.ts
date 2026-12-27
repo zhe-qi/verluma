@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -37,15 +37,15 @@ export const publicRouter = pubParams.router({
   ),
 })
 
-export const clientRouter = cliParams.router({
+export const clientRouter = {
   getByKey: cliParams.getByKey.handler(
     handlerGen(function* ({ input }) {
       return yield* getClientParamByKey(input.key)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof clientContract.params, AppRouterContext>
 
-export const adminRouter = admParams.router({
+export const adminRouter = {
   list: admParams.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listParams(input)
@@ -76,4 +76,4 @@ export const adminRouter = admParams.router({
       return yield* removeParam(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.params, AppRouterContext>

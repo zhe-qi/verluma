@@ -1,19 +1,11 @@
 import { Can } from '@/components/can'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { StatusBadge } from '@/components/status-badge'
-import {
-  AlertDialog,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import { applyServerError } from '@/lib/error-handler'
+import { getRequestErrorStatus } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
@@ -77,6 +69,42 @@ function runAction(action: InstanceAction) {
     case 'resubmit':
       return orpcClient.approvals.start(action.input)
   }
+}
+
+// 确认状态和入口一起挂载，权限或节点状态变化导致入口消失时一并丢弃。
+function ConfirmAction({
+  action,
+  pending,
+  onConfirm,
+}: {
+  action: 'withdraw' | 'resubmit'
+  pending: boolean
+  onConfirm: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const label = actionLabels[action]()
+  return (
+    <>
+      <Button variant="outline" disabled={pending} onClick={() => setOpen(true)}>
+        {label}
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={label}
+        confirmText={label}
+        desc={
+          action === 'withdraw' ? m.approvals_withdraw_confirm() : m.approvals_resubmit_confirm()
+        }
+        destructive={action === 'withdraw'}
+        disabled={pending}
+        handleConfirm={() => {
+          setOpen(false)
+          onConfirm()
+        }}
+      />
+    </>
+  )
 }
 
 function InstanceHistory({ detail }: { detail: ApprovalDetail }) {
@@ -202,21 +230,22 @@ export function ApprovalDetailDrawer({
   const reasonId = useId()
   const [reason, setReason] = useState('')
   const [reasonError, setReasonError] = useState(false)
-  const [confirm, setConfirm] = useState<'withdraw' | 'resubmit' | null>(null)
+  const detailOptions = orpc.approvals.detail.queryOptions({ input: { id } })
   const query = useQuery({
-    ...orpc.approvals.detail.queryOptions({ input: { id } }),
+    ...detailOptions,
     refetchInterval: ({ state }) =>
-      state.data?.status === 'pending' || state.data?.executionStatus === 'pending'
+      state.status === 'success' &&
+      (state.data?.status === 'pending' || state.data?.executionStatus === 'pending')
         ? 10_000
         : false,
   })
-  const detail = query.data
+  // 重新读取失败时缓存仍可能保留旧详情和写权限，不能继续展示或提交。
+  const detail = query.isSuccess ? query.data : undefined
   const currentNodeId = detail?.currentNodeId
   const mutation = useMutation({
     mutationFn: runAction,
     onSuccess: ({ id: updatedId }, action) => {
       invalidateApprovalInstances(queryClient)
-      setConfirm(null)
       setReason('')
       setReasonError(false)
       toast.success(successLabels[action.kind]())
@@ -224,7 +253,13 @@ export function ApprovalDetailDrawer({
         onResubmit(updatedId)
       }
     },
-    onError: (error) => applyServerError(error),
+    onSettled: (_, error) => {
+      // 保留全局错误提示和 403 权限刷新，立即清掉该实例的旧操作。
+      const status = getRequestErrorStatus(error)
+      if (status === 403 || status === 404) {
+        void queryClient.resetQueries({ queryKey: detailOptions.queryKey, exact: true })
+      }
+    },
   })
 
   function vote(decision: 'approve' | 'reject') {
@@ -294,13 +329,12 @@ export function ApprovalDetailDrawer({
         )}
         {detail.canWithdraw && (
           <Can permission="approval:read">
-            <Button
-              variant="outline"
-              disabled={mutation.isPending}
-              onClick={() => setConfirm('withdraw')}
-            >
-              {actionLabels.withdraw()}
-            </Button>
+            <ConfirmAction
+              key={currentNodeId}
+              action="withdraw"
+              pending={mutation.isPending}
+              onConfirm={() => mutation.mutate({ kind: 'withdraw', input: { id } })}
+            />
           </Can>
         )}
         {detail.canRetry && (
@@ -316,13 +350,20 @@ export function ApprovalDetailDrawer({
         )}
         {detail.canResubmit && (
           <Can permission="approval:start">
-            <Button
-              variant="outline"
-              disabled={mutation.isPending}
-              onClick={() => setConfirm('resubmit')}
-            >
-              {actionLabels.resubmit()}
-            </Button>
+            <ConfirmAction
+              action="resubmit"
+              pending={mutation.isPending}
+              onConfirm={() =>
+                mutation.mutate({
+                  kind: 'resubmit',
+                  input: {
+                    businessType: detail.businessType,
+                    businessId: detail.businessId,
+                    resubmissionOf: id,
+                  },
+                })
+              }
+            />
           </Can>
         )}
       </div>
@@ -342,58 +383,12 @@ export function ApprovalDetailDrawer({
         detail &&
         `${detail.definitionName} · ${m.approvals_published_version({ version: detail.version })}`
       }
-      isLoading={query.isPending}
-      isError={query.isError && !detail}
+      isLoading={query.isPending || (query.isError && query.isFetching)}
+      isError={query.isError}
       onRetry={() => void query.refetch()}
       footer={footer}
     >
       {detail && <InstanceHistory detail={detail} />}
-      {detail && confirm && (
-        <AlertDialog
-          open
-          onOpenChange={(open) => {
-            if (!open && !mutation.isPending) {
-              setConfirm(null)
-            }
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{actionLabels[confirm]()}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirm === 'withdraw'
-                  ? m.approvals_withdraw_confirm()
-                  : m.approvals_resubmit_confirm()}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={mutation.isPending}>
-                {m.common_cancel()}
-              </AlertDialogCancel>
-              <Button
-                disabled={mutation.isPending || (confirm === 'resubmit' && !detail.canResubmit)}
-                variant={confirm === 'withdraw' ? 'destructive' : 'default'}
-                onClick={() => {
-                  if (confirm === 'withdraw') {
-                    mutation.mutate({ kind: 'withdraw', input: { id } })
-                  } else if (detail.canResubmit) {
-                    mutation.mutate({
-                      kind: 'resubmit',
-                      input: {
-                        businessType: detail.businessType,
-                        businessId: detail.businessId,
-                        resubmissionOf: id,
-                      },
-                    })
-                  }
-                }}
-              >
-                {actionLabels[confirm]()}
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
     </DetailDrawerShell>
   )
 }

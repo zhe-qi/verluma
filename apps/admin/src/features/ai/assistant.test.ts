@@ -599,6 +599,7 @@ it('跨页追加或更换截断样本之外的行后，旧提问不能读取新�
 })
 
 it.each([
+  { selectedIds: [messageId] },
   { selectedIds: [messageId, messageId.toUpperCase()], selectedCount: 2 },
   { selectedIds: [messageId], selectedCount: 80 },
   { selectedIds: [messageId], selectedCount: 0 },

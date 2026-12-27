@@ -6,7 +6,5 @@ import { createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/_authenticated/system/users')({
   validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('user:read'),
-  loader: ({ context, location }) => {
-    void prefetchUsersPage(context.queryClient, location.search)
-  },
+  loader: ({ context }) => context.prefetch(prefetchUsersPage),
 })

@@ -337,9 +337,9 @@ export const transition${Pascal} = Effect.fn('${camel}.transition')(function* (
 
 generatedFiles.set(
   routerFileName,
-  `import { handlerGen } from '#shared/orpc'
-import { implement } from '@orpc/server'
+  `import { implement, type ContractedRouter } from '@orpc/server'
 
+import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
 
@@ -349,13 +349,13 @@ const adm${Pascal} = implement(adminContract.${camel})
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = adm${Pascal}.router({
+export const adminRouter = {
   transition: adm${Pascal}.transition.handler(
     handlerGen(function* ({ input }) {
       return yield* transition${Pascal}(input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.${camel}, AppRouterContext>
 `,
 )
 

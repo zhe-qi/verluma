@@ -5,6 +5,7 @@ import {
   McpServer,
   ProtocolError,
   ProtocolErrorCode,
+  type StandardSchemaWithJSON,
 } from '@modelcontextprotocol/server'
 import { Clock, Context, Effect, Exit, Option } from 'effect'
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify'
@@ -244,12 +245,12 @@ async function serveMcp(
     if (!valid) {
       return
     }
-    const schema: z.ZodObject = inputSchema
+    const schema: StandardSchemaWithJSON<unknown, z.output<typeof inputSchema>> = inputSchema
     server.registerTool(
       name,
       { description, inputSchema: schema, ...(policy.output && { outputSchema: policy.output }) },
       async (args, ctx) => {
-        const result = await run(execute(inputSchema.parse(args)), {
+        const result = await run(execute(args), {
           signal: AbortSignal.any([signal, ctx.mcpReq.signal]),
         })
         if (Exit.isSuccess(result)) {
@@ -327,12 +328,8 @@ async function serveMcp(
   const handler = createMcpHandler(() => server)
   try {
     const reply = await handler.fetch(
-      new Request(config.resource, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal,
-      }),
+      new Request(config.resource, { method: 'POST', headers, signal }),
+      { parsedBody: body },
     )
     // SSE 在消费响应体期间才完成工具调用，须等回调写入最终审计结果。
     const buffer = await readResponse(reply)
@@ -473,8 +470,12 @@ export const externalPlugin: FastifyPluginAsync<{
   if (!config) {
     return
   }
-  // 旧版客户端可探测事件流。此入口只有无状态的单次请求。
-  app.get(endpoint, async (_request, reply) => reply.header('allow', 'POST').code(405).send())
+  // 无状态入口没有独立事件流或可终止的会话。
+  app.route({
+    method: ['GET', 'DELETE'],
+    url: endpoint,
+    handler: async (_request, reply) => reply.header('allow', 'POST').code(405).send(),
+  })
   app.post(endpoint, { bodyLimit: 8192 }, async (request, reply) => {
     reply.header('cache-control', 'no-store')
     const origin = request.headers.origin
@@ -490,12 +491,12 @@ export const externalPlugin: FastifyPluginAsync<{
     ) {
       return reply.code(400).send()
     }
-    const headers = new Headers({
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-    })
+    const headers = new Headers()
     for (const [key, value] of Object.entries(request.headers)) {
-      if (key.startsWith('mcp-') && typeof value === 'string') {
+      if (
+        (key.startsWith('mcp-') || key === 'content-type' || key === 'accept') &&
+        typeof value === 'string'
+      ) {
         headers.set(key, value)
       }
     }

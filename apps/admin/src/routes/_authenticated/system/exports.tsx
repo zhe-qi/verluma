@@ -19,18 +19,18 @@ export const Route = createFileRoute('/_authenticated/system/exports')({
     return requireRoutePermission(taskCenterPermissions)()
   },
   loaderDeps: ({ search }) => ({ tab: search.tab }),
-  loader: ({ context, deps }) => {
-    const user = useAuthStore.getState().auth.user
-    const tab = resolveTaskCenterTab(
-      deps.tab,
-      evaluateUserPermission(user, 'import:read'),
-      evaluateUserPermission(user, 'export:read'),
-    )
-    const input = { page: 1, pageSize: 20 }
-    if (tab === 'imports') {
-      void context.queryClient.query(orpc.imports.list.queryOptions({ input })).then(noop, noop)
-    } else {
-      void context.queryClient.query(orpc.exports.list.queryOptions({ input })).then(noop, noop)
-    }
-  },
+  loader: ({ context, deps }) =>
+    context.prefetch((queryClient) => {
+      const user = useAuthStore.getState().auth.user
+      const tab = resolveTaskCenterTab(
+        deps.tab,
+        evaluateUserPermission(user, 'import:read'),
+        evaluateUserPermission(user, 'export:read'),
+      )
+      const input = { page: 1, pageSize: 20 }
+      if (tab === 'imports') {
+        return queryClient.query(orpc.imports.list.queryOptions({ input })).then(noop, noop)
+      }
+      return queryClient.query(orpc.exports.list.queryOptions({ input })).then(noop, noop)
+    }),
 })

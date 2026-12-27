@@ -1,11 +1,10 @@
-import { createHash } from 'node:crypto'
-
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { strongObjectEtag } from '#infra/storage-object'
 import {
   DEFAULT_UPLOAD_TTL_SECONDS,
   normalizeObjectEtag,
@@ -209,24 +208,28 @@ const prepareConfirmation = Effect.fnUntraced(function* (
     })
   }
 
-  const etag = head.etag ? normalizeObjectEtag(head.etag) : null
-  if (input.etag && etag && normalizeObjectEtag(input.etag) !== etag) {
+  const etag = strongObjectEtag(head.etag)
+  if (!etag && !head.versionId) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '无法绑定上传文件的对象版本' })
+  }
+  if (input.etag && normalizeObjectEtag(input.etag) !== etag) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '对象存储文件 ETag 不匹配' })
   }
 
   if (existing.checksumSha256) {
     let checksum = head.checksumSha256
     if (!checksum) {
-      const content = yield* storage.getObject(existing.objectKey, {
+      // 存储未返回整文件摘要时，逐块校验，避免在 API 内存中拼接整个上传文件。
+      checksum = yield* storage.downloadTo({
+        objectKey: existing.objectKey,
+        sizeBytes: existing.sizeBytes,
         maxBytes: existing.sizeBytes,
-        expectedEtag: etag ?? undefined,
-        expectedVersionId: head.versionId ?? undefined,
+        etag,
+        versionId: head.versionId ?? null,
+        write: async () => {},
       })
-      if (content?.byteLength === existing.sizeBytes) {
-        checksum = createHash('sha256').update(content).digest('hex')
-      }
     }
-    if (checksum?.toLowerCase() !== existing.checksumSha256.toLowerCase()) {
+    if (checksum.toLowerCase() !== existing.checksumSha256.toLowerCase()) {
       return yield* appError('UNPROCESSABLE_ENTITY', {
         reason: '对象存储文件 SHA-256 校验和不匹配',
       })
@@ -323,12 +326,13 @@ export const presignResourceDownload = Effect.fn('resources.presignDownload')(fu
 
   const storage = yield* StorageService
   // 未启用对象版本控制时，下载前通过 HeadObject 核对已确认的 ETag，防止无版本对象被覆盖后静默下发篡改内容
-  if (!row.versionId && row.etag) {
+  if (!row.versionId) {
     const head = yield* storage.headObject(row.objectKey)
     if (!head) {
       return yield* appError('NOT_FOUND', { resource: '文件资源' })
     }
-    if (!head.etag || normalizeObjectEtag(head.etag) !== normalizeObjectEtag(row.etag)) {
+    const etag = strongObjectEtag(row.etag)
+    if (!etag || head.contentLength !== row.sizeBytes || strongObjectEtag(head.etag) !== etag) {
       return yield* appError('STATE_TRANSITION_CONFLICT', {
         resource: '文件资源',
         from: 'uploaded',

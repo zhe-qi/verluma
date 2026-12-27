@@ -146,11 +146,9 @@ export const listRecentAuditRowsRepo = Effect.fnUntraced(function* (
     d
       .select({
         id: auditLogs.id,
-        actorId: auditLogs.actorId,
         actorName: auditLogs.actorName,
         action: auditLogs.action,
         resourceType: auditLogs.resourceType,
-        resourceId: auditLogs.resourceId,
         occurredAt: auditLogs.createdAt,
       })
       .from(auditLogs)
@@ -206,19 +204,22 @@ export const getLoginClientDistributionRepo = Effect.fnUntraced(function* (
     gte(loginLogs.createdAt, currentStart),
     lt(loginLogs.createdAt, end),
   )
-  // OFFSET 0 阻止 PostgreSQL 展开子查询，避免每个关键词都重新计算 lower。
+  // 两层 OFFSET 0 保留子查询边界：lower 只算一次，重复 UA 多时 PG 还能用 Memoize 复用整个分类。
   const rows = yield* db.executeRows<ClientChannelCountRow>(sql`
-    select case
-      when ua is null then 'other'
-      when ${buildKeywordMatchSql(OPEN_API_KEYWORDS)} then 'open_api'
-      when ${buildKeywordMatchSql(MOBILE_KEYWORDS)} then 'mobile'
-      when ${buildKeywordMatchSql(DESKTOP_KEYWORDS)} then 'desktop_web'
-      else 'other'
-    end as channel, count(*)::int as count
-    from (
-      select lower(${loginLogs.userAgent}) as ua from ${loginLogs}
-      where ${where} offset 0
-    ) agents
+    select category.channel, count(*)::int as count
+    from ${loginLogs}
+    cross join lateral (
+      select case
+        when ua is null then 'other'
+        when ${buildKeywordMatchSql(OPEN_API_KEYWORDS)} then 'open_api'
+        when ${buildKeywordMatchSql(MOBILE_KEYWORDS)} then 'mobile'
+        when ${buildKeywordMatchSql(DESKTOP_KEYWORDS)} then 'desktop_web'
+        else 'other'
+      end as channel
+      from (select lower(${loginLogs.userAgent}) as ua offset 0) agent
+      offset 0
+    ) category
+    where ${where}
     group by 1
   `)
   return rows.map((row): ClientChannelCountRow => ({
@@ -238,14 +239,10 @@ export const listRecentFailedLoginRowsRepo = Effect.fnUntraced(function* (
     d
       .select({
         id: loginLogs.id,
-        userId: loginLogs.userId,
         username: loginLogs.username,
         userName: loginLogs.userName,
-        eventType: loginLogs.eventType,
-        status: loginLogs.status,
         failureReason: loginLogs.failureReason,
         ipAddress: loginLogs.ipAddress,
-        userAgent: loginLogs.userAgent,
         occurredAt: loginLogs.createdAt,
       })
       .from(loginLogs)

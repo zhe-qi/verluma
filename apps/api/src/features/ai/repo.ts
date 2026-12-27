@@ -780,7 +780,9 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
         set: {
           errorCode: input.errorCode,
           updatedAt: now,
-          ...(input.snapshotJson !== undefined ? { snapshotJson: input.snapshotJson } : {}),
+          ...(input.snapshotJson !== undefined
+            ? { snapshotJson: input.snapshotJson, argsJson: input.argsJson }
+            : {}),
         },
         setWhere: and(
           eq(aiToolExecutions.actorId, input.actorId),
@@ -793,8 +795,8 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
   return row?.id ?? null
 })
 
-/** 保护仍处于 AI 会话保留期内的业务审计证据，截止边界与会话清理一致。 */
-export function outsideAiRetention(cutoff: Temporal.Instant) {
+/** 保留期无效时保护所有关联会话的审计，其余审计仍可按自己的保留期清理。 */
+export function outsideAiRetention(cutoff: Temporal.Instant | null) {
   return (db: DrizzleDb) =>
     notExists(
       db
@@ -805,7 +807,7 @@ export function outsideAiRetention(cutoff: Temporal.Instant) {
         .where(
           and(
             eq(aiToolExecutionAuditLogs.auditLogId, auditLogs.id),
-            gte(aiConversations.createdAt, cutoff),
+            cutoff === null ? undefined : gte(aiConversations.createdAt, cutoff),
           ),
         ),
     )

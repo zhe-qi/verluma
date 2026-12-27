@@ -150,6 +150,14 @@ interface ResourceDownloader {
 export interface ModuleManifest<Services = never> {
   readonly id: string
   readonly deps?: readonly string[]
+  /** 生成器静态读取字面量。可裁剪模块的绑定实现自动计入交付文件。 */
+  readonly registry?: {
+    readonly bindings?: readonly (`admin:${string}` | `contract:${string}`)[]
+    readonly provider?: 'ai' | 'external'
+    readonly adminFeature?: string
+    readonly schemaOnly?: true
+    readonly assetDirectories?: readonly string[]
+  }
   /**
    * 模块独占的文件集合（glob，相对仓库根）。声明了 `files` 的模块才是可裁剪模块：
    * 派生工程按「包含时复制」交付，删除模块时整体移除这些文件。

@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 
 import { copyDeploymentFiles, seal, verify } from '../deploy/bundle.mjs'
 import { projectTemplateFile } from '../dev/template-project.ts'
-import { fixFiles } from '../dev/upgrade-patch.ts'
+import { fixFiles } from '../upgrade/upgrade-patch.ts'
 import { describeTemplateFile, isProjectFile, isTransferSource } from './delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 
@@ -64,6 +64,20 @@ it.each([
   expect(selectTemplateFiles(candidates, new Set(selected))).toEqual([...core, ...expected])
 })
 
+it('绑定缺省实现常驻，安装实现随模块交付，动态生成入口一律在目标工程重建', () => {
+  const admin = 'apps/admin/src/config/'
+  const extensions = 'libs/contract/src/extensions/'
+  const core = [admin + 'printing.absent.ts', extensions + 'printing-audit.absent.ts']
+  const installed = [admin + 'printing.installed.ts', extensions + 'printing-audit.installed.ts']
+  const outputs = [admin + 'probe.gen.ts', extensions + 'new-audit.gen.ts']
+  const files = [...core, ...installed, ...outputs]
+  expect(selectTemplateFiles(files, new Set())).toEqual(core)
+  expect(selectTemplateFiles(files, new Set(['printing']))).toEqual([...core, ...installed])
+  for (const file of outputs) {
+    expect(describeTemplateFile(file)).toEqual({ kind: 'registry', modules: [] })
+  }
+})
+
 it('仅 External 保留管理端发布、技能和交接，内置助手不携带外部授权入口', () => {
   const assets = [
     'apps/api/src/features/external/skills/dict-handoff/SKILL.md',
@@ -94,16 +108,14 @@ it('新工程使用标准会话表，不携带升级回退表', () => {
   expect(isProjectFile('libs/db/src/schema/legacy-sessions.comments.ts')).toBe(false)
 })
 
-it('设备台账隔离样本与引用它的验收记录不随产品交付', () => {
-  for (const path of [
-    'scripts/fixtures/ai-harness/devices.json',
-    'scripts/fixtures/ai-harness/devices.patch',
-    'scripts/fixtures/ai-harness/devices-crud.patch',
-    'scripts/fixtures/ai-harness/devices-manual.patch',
-    'docs/ai-harness-results.md',
-  ]) {
-    expect(isProjectFile(path)).toBe(false)
-  }
+it('开发终端的源码和安装测试不随产品交付', () => {
+  expect(isProjectFile('libs/dev-console/src/main.rs')).toBe(false)
+  expect(isProjectFile('libs/dev-console/tests/install.mjs')).toBe(false)
+})
+
+it('内部评测记录与独立数据库试验不随产品交付', () => {
+  expect(isProjectFile('scripts/ai/page-protocol-baseline.md')).toBe(false)
+  expect(isProjectFile('scripts/experiments/pg-trials.ts')).toBe(false)
 })
 
 it('独立任务、评测和业务技能随内置助手装配', () => {
@@ -362,7 +374,7 @@ it('规划 CLI 读取 Git 改名两端；缺失、空或不完整的状态清单
     '-qm',
     'move',
   )
-  const flags = execFileSync(process.execPath, ['scripts/dev/ci.mjs', file], {
+  const flags = execFileSync(process.execPath, ['scripts/verify/ci.mjs', file], {
     cwd: root,
     encoding: 'utf8',
     env: {
@@ -553,7 +565,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     'apps/api/src/features/dicts/skills/dict-maintenance/SKILL.md',
     'docs/third-party-notices.md',
     'scripts/splinter.sql',
-    'scripts/dev/ci.mjs',
+    'scripts/verify/ci.mjs',
     '.github/workflows/ci.yml',
     '.vite-hooks/pre-commit',
     'apps/api/vite.config.ts',
@@ -667,8 +679,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
         'apps/api/package.json',
         '.env.example',
         'scripts/deploy/README.md',
-        'scripts/dev/test-impact.ts',
-        'scripts/dev/verify.ts',
+        'scripts/verify/test-impact.ts',
+        'scripts/verify/verify.ts',
         'scripts/deploy/manage.mjs',
         'scripts/deploy/verify.mjs',
         'scripts/deploy/bundle.mjs',
@@ -900,6 +912,7 @@ it('共享查询、提案账本及管理台入口只随至少一个消费者交�
     'apps/api/src/features/notices/proposal.ts',
     'apps/api/src/shared/agent-query.ts',
     'apps/api/src/features/proposals/service.ts',
+    'apps/admin/src/config/proposals.installed.ts',
     'apps/admin/src/features/proposals/review.tsx',
     'libs/contract/src/domains/proposals/admin.ts',
     'libs/db/src/schema/proposals.ts',

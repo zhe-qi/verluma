@@ -25,6 +25,7 @@
     "db:check-ddl": "squawk check --config ../../.squawk.toml migrations"
   },
   "dependencies": {
+    "@better-auth/utils": "catalog:",
     "@verluma/contract": "workspace:*",
     "@verluma/db-comments": "workspace:*",
     "drizzle-orm": "catalog:",

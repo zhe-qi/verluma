@@ -4,11 +4,11 @@ import { getWebhookTaskBucketStatsRepo } from './repo.ts'
 
 export const moduleManifest = {
   id: 'ops',
+  registry: { bindings: ['admin:ops'] },
   files: [
     'apps/api/src/features/ops/**',
     'libs/contract/src/domains/ops/**',
     'libs/db/src/schema/ops*.ts',
-    'apps/admin/src/config/ops.installed.ts',
     'apps/admin/src/components/ui/card-sections.tsx',
     'apps/admin/src/features/system/ops-monitor/**',
     'apps/admin/src/features/system/webhooks/**',

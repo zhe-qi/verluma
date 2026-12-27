@@ -19,8 +19,9 @@ import { storageMultipartUploads } from '@verluma/db/schema'
 import { DbService, assertOutsideTransaction } from './db.layer.ts'
 import {
   assertSafeObjectKey,
-  normalizeObjectEtag,
+  normalizeVersionId,
   objectVersionConflict,
+  strongObjectEtag,
 } from './storage-object.ts'
 
 type Sink = (chunk: Uint8Array, signal: AbortSignal) => Promise<void>
@@ -98,7 +99,9 @@ export function storageStreams(client: S3Client, Bucket: string): StorageStreams
       Effect.gen(function* () {
         yield* assertOutsideTransaction('S3.downloadTo')
         yield* assertSafeObjectKey(req.objectKey)
-        if (!req.versionId && !req.etag) {
+        const versionId = normalizeVersionId(req.versionId)
+        const etag = strongObjectEtag(req.etag)
+        if (!versionId && !etag) {
           return yield* objectVersionConflict()
         }
         if (
@@ -113,8 +116,8 @@ export function storageStreams(client: S3Client, Bucket: string): StorageStreams
             new GetObjectCommand({
               Bucket,
               Key: req.objectKey,
-              VersionId: req.versionId ?? undefined,
-              ...(req.etag ? { IfMatch: '"' + normalizeObjectEtag(req.etag) + '"' } : {}),
+              VersionId: versionId ?? undefined,
+              ...(etag ? { IfMatch: '"' + etag + '"' } : {}),
             }),
             { abortSignal: signal },
           )
@@ -130,9 +133,8 @@ export function storageStreams(client: S3Client, Bucket: string): StorageStreams
             signal.throwIfAborted()
             if (
               response.ContentLength !== req.sizeBytes ||
-              (req.versionId && response.VersionId !== req.versionId) ||
-              (req.etag &&
-                normalizeObjectEtag(response.ETag ?? '') !== normalizeObjectEtag(req.etag))
+              (versionId && response.VersionId !== versionId) ||
+              (etag && strongObjectEtag(response.ETag ?? null) !== etag)
             ) {
               throw objectVersionConflict()
             }
@@ -293,16 +295,12 @@ export function storageStreams(client: S3Client, Bucket: string): StorageStreams
                   options,
                 )
             uploadId = undefined
-            if (!result.ETag && (!result.VersionId || result.VersionId === 'null')) {
+            const versionId = normalizeVersionId(result.VersionId)
+            const etag = strongObjectEtag(result.ETag ?? null)
+            if (!versionId && !etag) {
               throw objectVersionConflict()
             }
-            return {
-              objectKey: req.objectKey,
-              sizeBytes,
-              checksumSha256,
-              etag: result.ETag ? normalizeObjectEtag(result.ETag) : null,
-              versionId: result.VersionId && result.VersionId !== 'null' ? result.VersionId : null,
-            }
+            return { objectKey: req.objectKey, sizeBytes, checksumSha256, etag, versionId }
           } finally {
             interrupted.abort()
             await inFlight?.then(

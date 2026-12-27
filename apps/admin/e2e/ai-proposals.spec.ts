@@ -94,6 +94,83 @@ test.describe('管理台受控操作', () => {
     await expect(dialog.getByRole('button', { name: '确认执行' })).toHaveCount(0)
     expect(writes).toBe(1)
   })
+  test('同一轮连点确认只提交一次，其他客户端取消胜出时显示实际回执', async ({ page }) => {
+    await installMockApi(page)
+    const gate = Promise.withResolvers<void>()
+    const calls: unknown[] = []
+    let cancelled = false
+    const get = () =>
+      cancelled
+        ? {
+            ...card,
+            state: 'cancelled',
+            version: 2,
+            decidedBy: card.actorId,
+            decidedAt: '2026-12-18T00:15:00Z',
+          }
+        : card
+    await page.route('**/api/rpc/admin/proposals/get', (route) =>
+      route.fulfill({ json: { json: get() } }),
+    )
+    await page.route('**/api/rpc/admin/proposals/decide', async (route) => {
+      calls.push(route.request().postDataJSON().json.decision)
+      await gate.promise
+      cancelled = true
+      await route.fulfill({ json: { json: get() } })
+    })
+    await page.goto(link)
+    const dialog = page.getByRole('dialog', { name: '受控操作' })
+    const confirm = dialog.getByRole('button', { name: '确认执行' })
+    const cancel = dialog.getByRole('button', { name: '取消任务' })
+    try {
+      await expect(confirm).toBeEnabled()
+      // 同步派发，覆盖 React 尚未提交禁用状态的窗口。
+      await confirm.evaluate((button: HTMLButtonElement) => {
+        button.click()
+        button.click()
+      })
+      await expect(confirm).toBeDisabled()
+      await expect(cancel).toBeDisabled()
+      await page.keyboard.press('Escape')
+      await expect(dialog).toBeHidden()
+      await page.evaluate((id) => {
+        window.dispatchEvent(new CustomEvent('verluma:proposal', { detail: { id } }))
+      }, id)
+      await expect(dialog).toContainText('订单状态')
+      await expect(confirm).toBeDisabled()
+      await expect(cancel).toBeDisabled()
+    } finally {
+      gate.resolve()
+    }
+    await expect(dialog).toContainText('已取消')
+    await expect(dialog).not.toContainText('本人已确认')
+    await expect(confirm).toHaveCount(0)
+    await expect(cancel).toHaveCount(0)
+    expect(calls).toEqual([{ action: 'confirm' }])
+  })
+
+  test('决定提交时提案已过期，按冲突后的查询结果收起操作', async ({ page }) => {
+    await installMockApi(page)
+    let writes = 0
+    await page.route('**/api/rpc/admin/proposals/get', (route) =>
+      route.fulfill({ json: { json: writes ? { ...card, state: 'expired' } : card } }),
+    )
+    await page.route('**/api/rpc/admin/proposals/decide', (route) => {
+      writes++
+      return route.fulfill({
+        status: 409,
+        json: { json: { defined: true, status: 409, code: 'CONFLICT', message: '提案已过期' } },
+      })
+    })
+    await page.goto(link)
+    const dialog = page.getByRole('dialog', { name: '受控操作' })
+    await dialog.getByRole('button', { name: '确认执行' }).click()
+    await expect(dialog).toContainText('已过期')
+    await expect(dialog.getByRole('button', { name: /确认执行|拒绝|取消任务/ })).toHaveCount(0)
+    await expect(dialog).not.toContainText('未取得决定回执')
+    expect(writes).toBe(1)
+  })
+
   test('本人不能选择自己审批，未提交审批不显示批准操作', async ({ page }) => {
     await installMockApi(page)
     const diff = {

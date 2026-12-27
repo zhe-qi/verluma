@@ -69,7 +69,7 @@ pnpm verify apps/api/src/features/users/repo.ts --explain --json
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Locate the implementation | [context](scripts/dev/context.ts) links the [page](apps/admin/src/features/system/users), [contract](libs/contract/src/domains/users), permissions, tests and [agent skills](.agents/skills). The local TypeScript MCP server supports reference searches and rename previews. |
 | Enforce dependencies      | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`.                                                                                                          |
-| Select regression tests   | [verify](scripts/dev/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                                 |
+| Select regression tests   | [verify](scripts/verify/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                              |
 | Evaluate behavior         | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts.                                                                                                                               |
 
 `--explain` only plans checks. After editing, run `pnpm verify --changed --json` to inspect results, failures, skipped tests and rerun commands. New behavior still needs explicit assertions.
@@ -101,7 +101,7 @@ Verluma is designed around **AI-assisted development economics** rather than pre
 
 ## Quick start
 
-Use Node.js `>=26` (Active LTS) and pnpm `12.30.1`. Run the commands below from the repository root. Choose the lightweight setup for a first look without Docker or `.env`, or use Docker for separate API and worker processes or database concurrency tests.
+Use Node.js `>=26` (Active LTS) and pnpm `12.31.0`. Run the commands below from the repository root. Choose the lightweight setup for a first look without Docker or `.env`, or use Docker for separate API and worker processes or database concurrency tests.
 
 ### Try it without Docker
 
@@ -147,7 +147,7 @@ If startup fails, run `pnpm run doctor` to pinpoint configuration or connection 
 
 Logs go to stderr. In the JSON on stdout, `ok` reports overall success. Review `findings` even when `ok` is `true`. A value of `null` for `findings` means diagnostics did not finish. A query failure or timeout (10 seconds) results in a nonzero exit code.
 
-Omit `--workflows` to use Embedded. For a new development database, set `STATE_PROVIDER=postgres` to skip Valkey. Existing local Silo installations retain their own volume. Never mount that volume in VersityGW. If Silo occupies port 9000, set `VGW_DEV_PORT=19000` and `S3_ENDPOINT=http://localhost:19000` for the new gateway.
+Omit `--workflows` to use Embedded. For a new development database, set `STATE_PROVIDER=postgres` to skip Valkey. If you use your own S3 service or an existing Silo installation, start it separately and configure its private bucket and CORS. Never mount a Silo volume in VersityGW. If port 9000 is in use, set `VGW_DEV_PORT=19000` and `S3_ENDPOINT=http://localhost:19000` for the new gateway.
 
 </details>
 
@@ -169,7 +169,7 @@ Choose `--state redis|postgres` and `--storage external|versitygw` independently
 
 For day-to-day development, run `pnpm dev` in an interactive terminal. It starts the API and workspace clients under `apps/*` with a `dev` script in parallel. The admin proxy waits for this session’s API to be ready before forwarding requests. In a non-interactive terminal, `pnpm dev` starts only the API. Use `pnpm dev:all` to start the clients too.
 
-- Use `pnpm dev install` to preinstall the console. Installation checks SHA-256 and protocol compatibility. For offline installs, set `VERLUMA_DEV_CONSOLE_OFFLINE=1` and place the executable and its matching `.sha256` in `dist/dev-console/0.1.0/<platform>-<arch>/`. Before the first release, run `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release` in the source repository. Interactive `pnpm dev` attempts installation when needed and falls back to plain logs.
+- Use `pnpm dev install` to preinstall the console. Installation checks SHA-256 and protocol compatibility. For offline installs, set `VERLUMA_DEV_CONSOLE_OFFLINE=1` and place the executable and its matching `.sha256` in `dist/dev-console/0.1.0/<platform>-<arch>/`. Before the first release, run `cargo build --manifest-path libs/dev-console/Cargo.toml --locked --release` in the source repository. Interactive `pnpm dev` attempts installation when needed and falls back to plain logs.
 - Press `h` for HTTP or `e` for errors and warnings. Press `/` and enter text or filters such as `service:api method:post status:5xx duration:>500` or `path:/exports db:>10`. Use ↑ ↓ and Enter to inspect a record, Tab to switch between overview, request, response and trace, `c` to copy a query, End to follow and `?` for help.
 - Select a service with ← → and press `r` to restart, `x` to stop or `s` to start. `R` restarts all. Press `i` to send keys to a client and Esc to return. Native terminal shortcuts require Python 3.9+ on macOS or Linux. Other environments forward standard input. A failed service leaves the session available.
 - Press `d` to detach and run `pnpm dev attach` to reconnect. Use `pnpm dev up` or `pnpm dev up lite` to start in the background. Each workspace has one session. Pressing `q` or Ctrl+C or running `pnpm dev down` stops the entire session for all connected terminals.
@@ -204,14 +204,14 @@ Commit the generated `verluma.lock` with your code. You can then adopt a specifi
 
 ### Adopt individual upstream fixes
 
-Run these commands from the Git root of your project. Replace `rename-upstream-links` in the second line with the ID of a fix marked `available` in the first command's output.
+Run the first command from the Git root of your project. Pick an `available` fix and follow its `next` command. The second line shows how to prepare a patch.
 
 ```bash
 pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-1. `patch` prepares and checks the patch. Review the `next` field and run the command it provides. That command checks the working tree again and preserves staged changes.
+1. If the template had uncommitted changes and its baseline already included the fix, `next` asks you to run `--verify` first. If it passes, skip to acceptance in step 3. When a patch is needed, `patch` prepares and checks it. The apply command in `next` checks the working tree again and preserves staged changes.
 2. If edits overlap, compare the base, local, and upstream versions and resolve conflicts with your business logic in mind. Run the listed rebuilds or incremental steps. If interrupted, rerun `patch` in the same working tree.
 3. Run `pnpm verluma patch <fix-id> --verify`. Once the checks pass, use `pnpm verluma patch <fix-id> --accept` to run them again and record the fix in `verluma.lock`. Run `updates` again to see what remains.
 

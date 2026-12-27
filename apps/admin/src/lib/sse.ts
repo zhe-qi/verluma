@@ -1,9 +1,10 @@
 import { subscribeApprovalEvents } from '@/config/approvals.gen'
 import { subscribeJobEvents } from '@/config/exports.gen'
 import { buildApiUrl } from '@/lib/api-base'
+import { isTransientRequestError } from '@/lib/error-handler'
 import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { showNotificationToast } from '@/lib/notification-preferences'
-import { orpc } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { parseEventData } from '@/lib/sse-payload'
 import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
@@ -25,15 +26,24 @@ function isCurrentSession(userId: string) {
   return !isSigningOut() && useAuthStore.getState().auth.user?.id === userId
 }
 
-export function subscribeStreamRecovery(
-  source: EventTarget & Pick<EventSource, 'close'>,
-  queryClient: QueryClient,
-  userId: string,
-) {
+export function subscribeStreamRecovery(queryClient: QueryClient, userId: string) {
+  const controller = new AbortController()
+  const { signal } = controller
   let consecutiveErrors = 0
-  const onOpen = () => {
-    if (!isCurrentSession(userId)) {
-      source.close()
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+  let disconnect: (() => void) | undefined
+  const active = () => !signal.aborted && isCurrentSession(userId)
+
+  function stop() {
+    controller.abort()
+    clearTimeout(retryTimer)
+    disconnect?.()
+    disconnect = undefined
+  }
+
+  function onOpen() {
+    if (!active()) {
+      stop()
       return
     }
     if (consecutiveErrors === 0) {
@@ -44,90 +54,128 @@ export function subscribeStreamRecovery(
     invalidateNoticeQueries(queryClient)
     void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
   }
-  const onError = () => {
-    consecutiveErrors += 1
-    // 会话失效或连续异常达到阈值后主动关闭，防止浏览器无限退避刷 401/403
-    if (consecutiveErrors >= 3 || !isCurrentSession(userId)) {
-      source.close()
+
+  function onFailure(closed: boolean) {
+    if (!active() || ++consecutiveErrors >= 3) {
+      stop()
+      return
+    }
+    // CONNECTING 由浏览器重连。非 200 响应会让 EventSource 永久关闭，需重新创建。
+    if (closed) {
+      disconnect?.()
+      disconnect = undefined
+      retryTimer = setTimeout(() => void recover(), 1_000 * consecutiveErrors)
     }
   }
-  source.addEventListener('open', onOpen)
-  source.addEventListener('error', onError)
+
+  async function recover() {
+    if (!active()) {
+      return
+    }
+    // EventSource 不暴露响应状态。只核对会话，不让晚到的探测结果覆盖登录资料。
+    const me = await orpcClient.auth.me(undefined, { signal }).catch((error) => {
+      if (isTransientRequestError(error)) {
+        onFailure(true)
+      }
+    })
+    if (
+      me?.user.id === userId &&
+      !me.user.mustChangePassword &&
+      !(me.twoFactorRequired && !me.user.twoFactorEnabled) &&
+      active()
+    ) {
+      connect()
+    }
+  }
+
+  function connect() {
+    const source = new EventSource(buildApiUrl('/api/events/stream'), { withCredentials: true })
+    const onError = () => onFailure(source.readyState === EventSource.CLOSED)
+    source.addEventListener('open', onOpen)
+    source.addEventListener('error', onError)
+    const unsubscribe = subscribeAdminEvents(source, queryClient, userId, stop)
+    disconnect = () => {
+      source.removeEventListener('open', onOpen)
+      source.removeEventListener('error', onError)
+      unsubscribe()
+    }
+  }
+
+  connect()
+  return stop
+}
+
+function subscribeAdminEvents(
+  source: EventSource,
+  queryClient: QueryClient,
+  userId: string,
+  stop: () => void,
+) {
+  const unsubscribeApprovals = subscribeApprovalEvents(source, queryClient)
+  const unsubscribeJobs = subscribeJobEvents(source, queryClient, (kind) =>
+    showNotificationToast(userId, kind),
+  )
+
+  const onNotificationCreated = (event: MessageEvent<string>) => {
+    if (!isCurrentSession(userId)) {
+      return
+    }
+    // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
+    void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
+    void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
+    const payload = parseEventData(event.data, NotificationPayload)
+    if (payload) {
+      toast.info(payload.title, { description: payload.content })
+    }
+  }
+
+  const onNoticePublished = (event: MessageEvent<string>) => {
+    if (!isCurrentSession(userId)) {
+      return
+    }
+    invalidateNoticeQueries(queryClient)
+    const notice = parseEventData(event.data, NoticePayload)
+    const title = notice?.title
+    if (notice?.noticeType !== 'announcement' || showNotificationToast(userId, 'notice')) {
+      toast.info(title ? m.notice_named({ title }) : m.notice_received())
+    }
+  }
+
+  const onRevoked = () => {
+    stop()
+    // 主动退出时服务端会推送 revoked，此时由退出流程静默清理并跳转，不提示「被下线」
+    if (!isCurrentSession(userId)) {
+      return
+    }
+    useAuthStore.getState().auth.reset()
+    useSettingsModalStore.getState().reset()
+    useTabsStore.getState().reset()
+    queryClient.clear()
+    toast.error(m.session_revoked())
+  }
+
+  source.addEventListener('notification.created', onNotificationCreated as EventListener)
+  source.addEventListener('notice.published', onNoticePublished as EventListener)
+  source.addEventListener('revoked', onRevoked as EventListener)
+
   return () => {
-    source.removeEventListener('open', onOpen)
-    source.removeEventListener('error', onError)
+    unsubscribeApprovals()
+    unsubscribeJobs()
+    source.removeEventListener('notification.created', onNotificationCreated as EventListener)
+    source.removeEventListener('notice.published', onNoticePublished as EventListener)
+    source.removeEventListener('revoked', onRevoked as EventListener)
+    source.close()
   }
 }
 
-/**
- * 订阅后端 `/api/events/stream` SSE 实时通知（异步导出完成时弹窗提示并自动刷新导出列表）。
- */
+/** 同一账号只保留一条实时通知连接。 */
 export function useAdminSseStream(): void {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const queryClient = useQueryClient()
 
   useEffect(() => {
-    if (!userId) {
-      return
-    }
-
-    const source = new EventSource(buildApiUrl('/api/events/stream'), { withCredentials: true })
-    const unsubscribeRecovery = subscribeStreamRecovery(source, queryClient, userId)
-    const unsubscribeApprovals = subscribeApprovalEvents(source, queryClient)
-    const unsubscribeJobs = subscribeJobEvents(source, queryClient, (kind) =>
-      showNotificationToast(userId, kind),
-    )
-
-    const onNotificationCreated = (event: MessageEvent<string>) => {
-      if (!isCurrentSession(userId)) {
-        return
-      }
-      // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
-      void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-      void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
-      const payload = parseEventData(event.data, NotificationPayload)
-      if (payload) {
-        toast.info(payload.title, { description: payload.content })
-      }
-    }
-
-    const onNoticePublished = (event: MessageEvent<string>) => {
-      if (!isCurrentSession(userId)) {
-        return
-      }
-      invalidateNoticeQueries(queryClient)
-      const notice = parseEventData(event.data, NoticePayload)
-      const title = notice?.title
-      if (notice?.noticeType !== 'announcement' || showNotificationToast(userId, 'notice')) {
-        toast.info(title ? m.notice_named({ title }) : m.notice_received())
-      }
-    }
-
-    const onRevoked = () => {
-      source.close()
-      // 主动退出时服务端会推送 revoked，此时由退出流程静默清理并跳转，不提示「被下线」
-      if (!isCurrentSession(userId)) {
-        return
-      }
-      useAuthStore.getState().auth.reset()
-      useSettingsModalStore.getState().reset()
-      useTabsStore.getState().reset()
-      queryClient.clear()
-      toast.error(m.session_revoked())
-    }
-
-    source.addEventListener('notification.created', onNotificationCreated as EventListener)
-    source.addEventListener('notice.published', onNoticePublished as EventListener)
-    source.addEventListener('revoked', onRevoked as EventListener)
-
-    return () => {
-      unsubscribeApprovals()
-      unsubscribeJobs()
-      unsubscribeRecovery()
-      source.removeEventListener('notification.created', onNotificationCreated as EventListener)
-      source.removeEventListener('notice.published', onNoticePublished as EventListener)
-      source.removeEventListener('revoked', onRevoked as EventListener)
-      source.close()
+    if (userId) {
+      return subscribeStreamRecovery(queryClient, userId)
     }
   }, [queryClient, userId])
 }

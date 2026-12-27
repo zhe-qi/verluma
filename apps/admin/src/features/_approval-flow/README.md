@@ -46,7 +46,7 @@
 
 画布按路由加载 React Flow 和样式，沿用管理台主题及明暗模式。[节点](../../components/base-node.tsx)和[端口](../../components/base-handle.tsx)来自 xyflow 的 [React Flow UI](https://reactflow.dev/ui)，已按项目主题调整。全局样式将 `xyflow` 层放在 `base` 与 `components` 之间，详见 [React Flow 13 样式说明](https://reactflow.dev/learn/troubleshooting/migrate-to-v13#styles-now-live-in-a-css-layer)。
 
-- [workflow.ts](workflow.ts) 定义流程 JSON 格式和连线规则。导入第 1、2 版时，会把原审批人和票数转换为第 3 版的指定人员配置。
+- [workflow.ts](workflow.ts) 按审批契约读取第 3 版流程 JSON 并检查连线。采购示例允许使用本地人员编号，真实流程的指定人员须使用账号 UUID。
 - [workflow-directory.ts](workflow-directory.ts) 提供示例角色与人员，按稳定 ID 识别跨角色的同一人。真实流程通过[目录选择器](../approvals/directory-picker.tsx)分页检索。
 - [workflow-canvas.tsx](workflow-canvas.tsx) 渲染节点和连线。一次拖动只记一次历史，属性面板也支持用键盘调整或断开分支。[React Flow 无障碍指南](https://reactflow.dev/learn/advanced-use/accessibility)
 - [workflow-layout.ts](workflow-layout.ts) 按层整理画布，保留同层节点的上下顺序，把未连通节点放在图下方。一次整理可以整体撤销。[React Flow 布局指南](https://reactflow.dev/learn/layouting/layouting)

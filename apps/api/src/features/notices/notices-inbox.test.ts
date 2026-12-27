@@ -4,7 +4,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { afterAll, beforeAll, vi } from 'vitest'
 
 import { createExportJob, executeExportJob } from '#features/exports/service'
 import {
@@ -688,8 +688,14 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
                 totalUnreadCount: 1,
               })
 
+              using query = vi.spyOn(harness.pg, 'query')
               const adminDetail = yield* withAdmin(getNoticeById(rdNotice.id))
               assert.strictEqual(adminDetail.readCount, 1)
+              assert.strictEqual(adminDetail.publisherName, admin.name)
+              assert.lengthOf(
+                query.mock.calls.filter(([sql]) => /from "(notices|notice_reads)"/i.test(sql)),
+                1,
+              )
 
               const adminList = yield* withAdmin(
                 listNotices({ page: 1, pageSize: 20, sortBy: 'createdAt', sortOrder: 'desc' }),

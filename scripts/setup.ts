@@ -1,81 +1,34 @@
 import { execSync, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import process from 'node:process'
-import { parseEnv } from 'node:util'
+import { parseArgs, parseEnv } from 'node:util'
 
 import { Effect } from 'effect'
 
-import { errorMessage, runScript, tryAsync, trySync } from './effect-script.ts'
+import { errorMessage, runScript, trySync } from './effect-script.ts'
 
 const rootDir = process.cwd()
 const envPath = resolve(rootDir, '.env')
 const envExamplePath = resolve(rootDir, '.env.example')
-const skipDocker = process.argv.includes('--no-docker')
-const workflows = process.argv.includes('--workflows')
-const apiRequire = createRequire(new URL('../apps/api/package.json', import.meta.url))
-
-async function ensureS3Bucket(env: NodeJS.ProcessEnv) {
-  const endpoint = env.S3_ENDPOINT
-  const bucket = env.S3_BUCKET
-  const accessKeyId = env.S3_ACCESS_KEY_ID
-  const secretAccessKey = env.S3_SECRET_ACCESS_KEY
-  if (!endpoint || !bucket || !accessKeyId || !secretAccessKey) {
-    console.log('! 跳过 S3 桶检查：.env 中缺少 S3 配置')
-    return
-  }
-
-  // 通过 apps/api 上下文解析 @aws-sdk/client-s3，避免 pnpm 严格依赖隔离下根目录 import 失败
-  const { CreateBucketCommand, HeadBucketCommand, PutBucketCorsCommand, S3Client } =
-    apiRequire('@aws-sdk/client-s3')
-  const client = new S3Client({
-    endpoint,
-    region: env.S3_REGION || 'us-east-1',
-    forcePathStyle: env.S3_FORCE_PATH_STYLE !== 'false',
-    // 显式指定按需计算校验和，与运行时 StorageService 保持一致
-    requestChecksumCalculation: 'WHEN_REQUIRED',
-    credentials: { accessKeyId, secretAccessKey },
-  })
-
-  try {
-    await client.send(new HeadBucketCommand({ Bucket: bucket }))
-    console.log(`✓ 对象存储桶已存在：${bucket}`)
-  } catch {
-    await client.send(new CreateBucketCommand({ Bucket: bucket }))
-    console.log(`✓ 已自动创建对象存储桶：${bucket}`)
-  }
-
-  const allowedOrigins = [env.ADMIN_ORIGIN, env.APP_PUBLIC_URL].filter(Boolean)
-  if (allowedOrigins.length > 0) {
-    try {
-      await client.send(
-        new PutBucketCorsCommand({
-          Bucket: bucket,
-          CORSConfiguration: {
-            CORSRules: [
-              {
-                AllowedOrigins: allowedOrigins,
-                AllowedMethods: ['GET', 'PUT', 'HEAD'],
-                AllowedHeaders: ['*'],
-                ExposeHeaders: ['ETag'],
-                MaxAgeSeconds: 3000,
-              },
-            ],
-          },
-        }),
-      )
-      console.log(`✓ 已配置对象存储桶直传 CORS 白名单：${allowedOrigins.join(', ')}`)
-    } catch (corsErr) {
-      console.log(
-        `! 跳过对象存储桶 CORS 配置（部分兼容端点不支持）：${corsErr instanceof Error ? corsErr.message : String(corsErr)}`,
-      )
-    }
-  }
-}
+const usage = '用法：pnpm run setup [--no-docker | --workflows]'
 
 const main = Effect.gen(function* () {
+  const { values } = yield* trySync(() =>
+    parseArgs({
+      options: {
+        'no-docker': { type: 'boolean' },
+        workflows: { type: 'boolean' },
+        help: { type: 'boolean', short: 'h' },
+      },
+    }),
+  ).pipe(Effect.mapError(() => new Error(usage)))
+  if (values.help) {
+    console.log(usage)
+    return
+  }
+  const { 'no-docker': skipDocker, workflows } = values
   if (workflows && skipDocker) {
     return yield* Effect.fail(new Error('--workflows 需要启动本地 Docker 引擎'))
   }
@@ -112,7 +65,6 @@ const main = Effect.gen(function* () {
   const endpoint = URL.parse(mergedEnv.S3_ENDPOINT ?? '')
   const local = endpoint && ['127.0.0.1', 'localhost'].includes(endpoint.hostname)
   const gateway = local && mergedEnv.S3_ACCESS_KEY_ID === 'verluma-dev'
-  const legacy = local && !gateway && endpoint.port === '9000'
   if (gateway && !skipDocker && endpoint.port !== (mergedEnv.VGW_DEV_PORT || '9000')) {
     return yield* Effect.fail(
       new Error('请将 S3_ENDPOINT 的端口与 VGW_DEV_PORT（默认 9000）保持一致'),
@@ -125,9 +77,6 @@ const main = Effect.gen(function* () {
     }
     if (gateway) {
       services.push('versitygw')
-    }
-    if (legacy) {
-      services.push('minio')
     }
     if (workflows) {
       services.push('hatchet-lite')
@@ -242,10 +191,8 @@ const main = Effect.gen(function* () {
     if (result.status !== 0) {
       return yield* Effect.fail(new Error('VersityGW 私有桶初始化失败'))
     }
-  } else if (legacy) {
-    yield* tryAsync(() => ensureS3Bucket(mergedEnv))
   } else {
-    console.log('使用预配置的存储，请核对私有桶和 CORS。')
+    console.log('使用独立维护的存储，请核对服务状态、私有桶和 CORS。')
   }
 
   console.log('\n✓ 初始化完成！可运行 pnpm dev 启动前后端。')

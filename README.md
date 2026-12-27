@@ -69,7 +69,7 @@ pnpm verify apps/api/src/features/users/repo.ts --explain --json
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 定位实现     | [context](scripts/dev/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
 | 约束依赖     | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。                                                                                |
-| 确定回归范围 | [verify](scripts/dev/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                           |
+| 确定回归范围 | [verify](scripts/verify/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                        |
 | 验收行为     | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。                                                                                                    |
 
 `--explain` 只生成计划。实际修改后，运行 `pnpm verify --changed --json` 查看执行结果、失败步骤、跳过项和复跑命令。新增的业务条件仍需相应的测试断言。
@@ -101,7 +101,7 @@ Verluma 按**人机协同（AI Coding）时代**的工程成本结构设计，�
 
 ## 快速开始
 
-准备 Node.js `>=26`（当前 Active LTS）和 pnpm `12.30.1`。在仓库根目录选择一种启动方式。第一次看项目，直接运行轻量模式即可，无需配置 Docker 或 `.env`。要分开运行 API 和 Worker 或验证数据库并发，再使用 Docker。
+准备 Node.js `>=26`（当前 Active LTS）和 pnpm `12.31.0`。在仓库根目录选择一种启动方式。第一次看项目，直接运行轻量模式即可，无需配置 Docker 或 `.env`。要分开运行 API 和 Worker 或验证数据库并发，再使用 Docker。
 
 ### 免 Docker 快速体验
 
@@ -147,7 +147,7 @@ pnpm dev:all
 
 日志写入标准错误，标准输出为 JSON。`ok` 表示体检是否成功，即使为 `true` 也要看 `findings` 中的建议。`findings: null` 表示诊断未完成。查询出错或超时（10 秒）时，命令会以非零状态退出。
 
-省略 `--workflows` 时开发入口使用 Embedded。使用新开发库并设置 `STATE_PROVIDER=postgres` 后，setup 跳过 Valkey。原有本地 Silo 配置仍然连接旧卷。不要把历史卷挂给 VersityGW。旧 Silo 占用 9000 时，为新网关设置 `VGW_DEV_PORT=19000` 和 `S3_ENDPOINT=http://localhost:19000`。
+省略 `--workflows` 时开发入口使用 Embedded。使用新开发库并设置 `STATE_PROVIDER=postgres` 后，setup 跳过 Valkey。自备 S3 或原有 Silo 需自行启动并配置私有桶和 CORS。不要把历史卷挂给 VersityGW。9000 端口已占用时，为新网关设置 `VGW_DEV_PORT=19000` 和 `S3_ENDPOINT=http://localhost:19000`。
 
 </details>
 
@@ -169,7 +169,7 @@ pnpm deployment plan ../erp-config
 
 日常开发用 `pnpm dev`。在交互终端中，它并行启动 API 和工作区 `apps/*` 下带 `dev` 脚本的客户端。管理台代理等待本次启动的 API 就绪后再转发请求。非交互环境默认只启动 API，要同时启动客户端用 `pnpm dev:all`。
 
-- 可用 `pnpm dev install` 提前安装当前平台的预编译终端。安装时校验 SHA-256 和协议。离线时设置 `VERLUMA_DEV_CONSOLE_OFFLINE=1`，将本机二进制及同名 `.sha256` 放入 `dist/dev-console/0.1.0/<平台>-<架构>/`。尚无发布包时，源码仓库可运行 `cargo build --manifest-path tools/dev-console/Cargo.toml --locked --release`。交互式 `pnpm dev` 缺少终端时会自动尝试安装，失败后显示普通日志。
+- 可用 `pnpm dev install` 提前安装当前平台的预编译终端。安装时校验 SHA-256 和协议。离线时设置 `VERLUMA_DEV_CONSOLE_OFFLINE=1`，将本机二进制及同名 `.sha256` 放入 `dist/dev-console/0.1.0/<平台>-<架构>/`。尚无发布包时，源码仓库可运行 `cargo build --manifest-path libs/dev-console/Cargo.toml --locked --release`。交互式 `pnpm dev` 缺少终端时会自动尝试安装，失败后显示普通日志。
 - 按 `h` 仅看 HTTP，`e` 查看错误和告警。按 `/` 后输入普通文本或组合条件，如 `service:api method:post status:5xx duration:>500`、`path:/exports db:>10`。↑ ↓ 选中记录，Enter 打开详情，Tab 查看概览、请求、响应和调用链。`c` 复制查询命令，End 跟随最新，`?` 查看帮助。
 - ← → 选择服务，`r` 重启、`x` 停止、`s` 启动，`R` 重启全部。选中客户端按 `i` 转发键盘输入，Esc 返回。原生终端快捷键需要 macOS 或 Linux 和 Python 3.9+，其他环境转发标准输入。单个服务失败时保留会话。
 - `d` 转入后台，`pnpm dev attach` 重新连接。也可用 `pnpm dev up` 或 `pnpm dev up lite` 直接启动后台会话。每个工作区一个会话，`q`、Ctrl+C 或 `pnpm dev down` 关闭整个会话，包括其他已连接终端。
@@ -204,14 +204,14 @@ pnpm context
 
 ### 选择性采纳上游修复
 
-在派生工程的 Git 根目录运行。第二行的 `rename-upstream-links` 是示例，请换成第一行结果里状态为 `available` 的修复 ID。
+在派生工程的 Git 根目录运行第一行，选择状态为 `available` 的修复，执行它的 `next`。第二行是生成补丁的示例。
 
 ```bash
 pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-1. `patch` 先生成补丁并预检。查看输出中的 `next`，运行它给出的应用命令。应用前会重新检查工作树并保留已有暂存内容。
+1. 如果模板生成时有未提交改动且基线已包含修复，`next` 会先要求 `--verify`。验证通过可直接到第 3 步采纳。需要补丁时，`patch` 会生成并预检补丁。按 `next` 应用前，工具会重新检查工作树并保留已有暂存内容。
 2. 遇到冲突时，对照基线、本地和上游三份内容，保留本地业务改动。完成输出列出的重建或增量步骤。中断后可在同一工作树重跑 `patch`。
 3. 运行 `pnpm verluma patch <修复 ID> --verify`。检查通过后，再用 `pnpm verluma patch <修复 ID> --accept` 复验并写入 `verluma.lock`。重跑 `updates` 查看剩余修复。
 

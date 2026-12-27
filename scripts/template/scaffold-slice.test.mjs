@@ -39,6 +39,20 @@ async function installAi() {
   await writeFile(join(dir, 'module.ts'), "export const moduleManifest = { id: 'ai' }")
 }
 
+it('新切片在本地校验路由契约和初始上下文，导出时不重复挂载认证中间件', async () => {
+  slice('order-note', '--group', 'sales')
+  const router = await readFile(
+    join(cwd, 'apps/api/src/features/sales/order-note/router.ts'),
+    'utf8',
+  )
+  expect(router).toContain('type ContractedRouter')
+  expect(router).toContain('.use(requireAuthMiddleware)')
+  expect(router).toContain('export const adminRouter = {')
+  expect(router).toContain(
+    '} satisfies ContractedRouter<typeof adminContract.orderNote, AppRouterContext>',
+  )
+})
+
 it('未安装 AI 时不生成示例，显式请求也不改动人工切片', async () => {
   slice('orders')
   expect(existsSync(join(cwd, 'apps/api/src/features/orders/ai.ts.example'))).toBe(false)

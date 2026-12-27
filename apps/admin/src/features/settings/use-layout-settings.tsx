@@ -266,9 +266,7 @@ export function useLayoutSettings() {
     },
     {
       title: m.settings_tab_bar_style(),
-      description: capabilities.hasTabBar
-        ? m.settings_tab_bar_style_description()
-        : m.settings_layout_option_unavailable(),
+      description: m.settings_tab_bar_style_description(),
       keywords: m.settings_tab_bar_style_keywords(),
       control: (
         <FrostedSegmented
@@ -276,15 +274,12 @@ export function useLayoutSettings() {
           options={TAB_BAR_STYLE_OPTIONS}
           onChange={setTabBarStyle}
           ariaLabel={m.settings_tab_bar_style()}
-          disabled={!capabilities.hasTabBar}
         />
       ),
     },
     {
       title: m.settings_tab_bar_background(),
-      description: capabilities.hasTabBar
-        ? m.settings_tab_bar_background_description()
-        : m.settings_layout_option_unavailable(),
+      description: m.settings_tab_bar_background_description(),
       keywords: m.settings_tab_bar_background_keywords(),
       control: (
         <FrostedSegmented
@@ -292,7 +287,6 @@ export function useLayoutSettings() {
           options={TAB_BAR_BACKGROUND_OPTIONS}
           onChange={setTabBarBackground}
           ariaLabel={m.settings_tab_bar_background()}
-          disabled={!capabilities.hasTabBar}
         />
       ),
     },

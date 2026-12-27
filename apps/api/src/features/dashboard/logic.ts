@@ -14,8 +14,6 @@ import {
   type DashboardRange,
   type DashboardTrend,
   type DashboardTrendPoint,
-  type LoginLogEvent,
-  type LoginLogStatus,
   type NoticeType,
 } from '@verluma/contract'
 
@@ -39,7 +37,7 @@ const KPI_LABELS = {
 } as const
 
 const KPI_HINTS = {
-  activeUsers: '当前周期去重登录用户与在线会话',
+  activeUsers: '当前周期成功登录去重用户数',
   operations: '审计日志记录的管理操作总量',
   loginSuccessRate: '登录成功次数占登录尝试的比例',
   asyncHealthRate: '回调、导出与导入任务的成功占比',
@@ -168,25 +166,19 @@ export interface AsyncTaskBucketStatRow {
 /** 审计日志近期明细行（仅用于最近动态，带严格 LIMIT）。 */
 export interface AuditOperationRow {
   readonly id: string
-  readonly actorId: string | null
   readonly actorName: string
   readonly action: string
   readonly resourceType: string
-  readonly resourceId: string | null
   readonly occurredAt: Temporal.Instant
 }
 
 /** 登录日志近期明细行（仅用于最近动态，带严格 LIMIT）。 */
 export interface LoginActivityRow {
   readonly id: string
-  readonly userId: string | null
   readonly username: string
   readonly userName: string | null
-  readonly eventType: LoginLogEvent
-  readonly status: LoginLogStatus
   readonly failureReason: string | null
   readonly ipAddress: string | null
-  readonly userAgent: string | null
   readonly occurredAt: Temporal.Instant
 }
 

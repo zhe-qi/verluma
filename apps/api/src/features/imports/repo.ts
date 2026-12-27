@@ -113,16 +113,52 @@ export const findImportJobByIdRepo = Effect.fnUntraced(function* (id: string, lo
   return rows[0] ?? null
 })
 
-export const findImportJobByReportIdRepo = Effect.fnUntraced(function* (id: string) {
+/** 同一快照核对任务与文件的归属，保留尚未生成报告的任务供服务层区分状态。 */
+export const findImportReportRepo = Effect.fnUntraced(function* (
+  lookup: { jobId: string } | { resourceId: string },
+) {
   const db = yield* DbService
-  const [job] = yield* db.use((d) =>
+  const rows = yield* db.use((d) =>
     d
-      .select()
+      .select({
+        job: {
+          id: importJobs.id,
+          ownerId: importJobs.ownerId,
+          status: importJobs.status,
+          errorResourceId: importJobs.errorResourceId,
+          reportStatus: importJobs.reportStatus,
+        },
+        resource: {
+          id: resources.id,
+          objectKey: resources.objectKey,
+          originalName: resources.originalName,
+          sizeBytes: resources.sizeBytes,
+          etag: resources.etag,
+          versionId: resources.versionId,
+        },
+      })
       .from(importJobs)
-      .where(and(currentProtocol, eq(importJobs.errorResourceId, id)))
-      .limit(1),
+      .leftJoin(
+        resources,
+        and(
+          eq(resources.id, importJobs.errorResourceId),
+          eq(resources.ownerId, importJobs.ownerId),
+          eq(resources.purpose, 'import_error_report'),
+          eq(resources.status, 'uploaded'),
+          isNull(resources.deletedAt),
+        ),
+      )
+      .where(
+        and(
+          currentProtocol,
+          'jobId' in lookup
+            ? eq(importJobs.id, lookup.jobId)
+            : eq(importJobs.errorResourceId, lookup.resourceId),
+        ),
+      )
+      .limit(2),
   )
-  return job ?? null
+  return rows.length === 1 ? rows[0]! : null
 })
 
 /** 认领与回收均锁定同一资源行；只有仍待认领的过期凭证可被回收。 */
@@ -314,18 +350,6 @@ export const claimImportSourceTicketAtomicRepo = Effect.fnUntraced(function* (
   const result = yield* inspectImportSourceTicketRepo(input)
   // 即使查询时已出现新凭证，也只有条件更新成功才算本次认领成功。
   return result.status === 'available' ? outcome('already_consumed') : result
-})
-
-export const findImportResourceRepo = Effect.fnUntraced(function* (resourceId: string) {
-  const db = yield* DbService
-  const rows = yield* db.use((d) =>
-    d
-      .select()
-      .from(resources)
-      .where(and(eq(resources.id, resourceId), isNull(resources.deletedAt)))
-      .limit(1),
-  )
-  return rows[0] ?? null
 })
 
 export const lockActiveImportDepartmentRepo = (code: string) =>

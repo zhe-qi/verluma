@@ -54,7 +54,7 @@ const prompt = () => page.getByRole('textbox', { name: m.ai_prompt() })
 const button = (name: string) => page.getByRole('button', { name, exact: true })
 const ok = (json: unknown) => Response.json({ json })
 
-async function mount(approval = false) {
+async function mount({ approval = false, failFirstChat = false } = {}) {
   const auth = useAuthStore.getState().auth
   const host = document.createElement('div')
   document.body.append(host)
@@ -97,6 +97,7 @@ async function mount(approval = false) {
     }),
   })
   const chatCalls: unknown[] = []
+  const approvalLookups: string[][] = []
   const restoreCalls: unknown[] = []
   const saveCalls: unknown[] = []
   const lookups: unknown[] = []
@@ -126,6 +127,9 @@ async function mount(approval = false) {
     const payload = () => JSON.parse(typeof init?.body === 'string' ? init.body : '')
     if (url.endsWith('/api/ai/chat')) {
       chatCalls.push(payload())
+      if (failFirstChat && chatCalls.length === 1) {
+        throw new TypeError('Failed to fetch')
+      }
       signal = init?.signal
       return new Response(
         new ReadableStream<string>({
@@ -145,6 +149,10 @@ async function mount(approval = false) {
       )
     }
     if (url.endsWith('/ai/getConversation')) {
+      const ids = payload().json.approvalExecutionIds
+      if (ids) {
+        approvalLookups.push(ids)
+      }
       return (
         hold ??
         ok({
@@ -205,6 +213,8 @@ async function mount(approval = false) {
     host,
     store,
     chatCalls,
+    pending,
+    approvalLookups,
     restoreCalls,
     saveCalls,
     lookups,
@@ -252,6 +262,23 @@ test('离开空白新对话不弹出助手，清空草稿后也不弹出', async
   await prompt().fill('   ')
   app.move(false)
   expect(useAiAssistantStore.getState().open).toBe(false)
+})
+
+test('发送失败恢复草稿，重试仍为仅回答，成功后恢复普通对话', async () => {
+  const app = await mount({ failFirstChat: true })
+  const text = '帮我筛选启用的用户'
+  const mode = button(m.ai_answer_only())
+  await mode.click()
+  await prompt().fill(text)
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByRole('alert')).toBeVisible()
+  await expect.element(prompt()).toHaveValue(text)
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  expect(app.chatCalls).toMatchObject([{ answerOnly: true }, { answerOnly: true }])
+  app.finish()
+  await expect.element(page.getByText('处理完成')).toBeVisible()
+  await expect.element(mode).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('对话页组合输入不发送，快捷入口聚焦，Activity 交接只保留一个会话、一个输入框和一个流', async () => {
@@ -425,7 +452,7 @@ test.each(['撤权', '换号'])('%s中止流、丢弃回执且迟到查询不能
 })
 
 test('待审批、提交中、续写失败交接均不重复执行', async () => {
-  const app = await mount(true)
+  const app = await mount({ approval: true })
   app.store.show()
   await expect.element(button(m.ai_approval_reject())).toBeEnabled()
   await app.goToDashboard()
@@ -442,8 +469,11 @@ test('待审批、提交中、续写失败交接均不重复执行', async () =>
   })
   app.event('continuation', { message: '审批已提交，模型续写失败' })
   await expect.element(page.getByText(m.ai_continuation_failed())).toBeVisible()
-  app.finish()
+  app.finish([{ ...app.pending, approvalStatus: 'rejected', executionStatus: 'cancelled' }])
   await expect.element(page.getByText('处理完成')).toBeVisible()
+  // 历史已带回终态，不再单独请求这张执行单。
+  expect(app.approvalLookups).toEqual([])
+  expect(useAiAssistantStore.getState().observedApprovals[conversationId]).toEqual([])
   await app.goToDashboard()
   await expect.element(page.getByText(m.ai_continuation_failed())).toBeVisible()
   expect(app.chatCalls).toEqual([

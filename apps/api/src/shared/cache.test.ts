@@ -6,7 +6,7 @@ import { CurrentTx } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
 import { redisLayerStub } from '#testing/stubs/index'
 
-import { applyTtlJitter, cachedJson } from './cache.ts'
+import { applyTtlJitter, cachedJson, invalidateCacheKeys, invalidateCachePrefix } from './cache.ts'
 
 // 只观察进程内合并，避免 Redis 写回后命中掩盖多次回源。
 const cacheMissRedis = Effect.gen(function* () {
@@ -64,7 +64,7 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
     }),
   )
 
-  it.effect.each(['首请求', '等待者'])('中断%s后，只有首请求退出才需要等待者重新回源', (target) =>
+  it.effect.each(['首请求', '等待者'])('中断%s后，剩余请求仍合并回源', (target) =>
     Effect.gen(function* () {
       const redis = yield* cacheMissRedis
       const gate = yield* Deferred.make<void>()
@@ -80,15 +80,42 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
       )
       const leader = yield* Effect.forkChild(request, { startImmediately: true })
       const follower = yield* Effect.forkChild(request, { startImmediately: true })
+      const another = yield* Effect.forkChild(request, { startImmediately: true })
       const [cancelled, remaining] = target === '首请求' ? [leader, follower] : [follower, leader]
       yield* Fiber.interrupt(cancelled)
       assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(cancelled)))
+      // 首请求退出时让所有等待者先接收中断通知，再放行回源。
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
       yield* Deferred.succeed(gate, undefined)
       const expected = target === '首请求' ? 2 : 1
       assert.strictEqual(yield* Fiber.join(remaining), String(expected))
+      assert.strictEqual(yield* Fiber.join(another), String(expected))
       assert.strictEqual(calls, expected)
       assert.strictEqual(yield* request, String(expected + 1))
     }),
+  )
+
+  it.effect.each(['键', '前缀'])('按%s失效后，新请求不复用在途旧读，旧读也不能覆盖新缓存', (by) =>
+    Effect.gen(function* () {
+      const key = 'param:site'
+      const gate = yield* Deferred.make<void>()
+      const old = by === '键' ? 'old' : null
+      const load = (loader: Effect.Effect<string | null>) =>
+        cachedJson(key, z.string(), { ttlSeconds: 60 }, loader)
+      const pending = yield* Effect.forkChild(load(Deferred.await(gate).pipe(Effect.as(old))), {
+        startImmediately: true,
+      })
+      yield* by === '键' ? invalidateCacheKeys(key) : invalidateCachePrefix('param:')
+      const current = yield* Effect.forkChild(load(Effect.succeed('new')), {
+        startImmediately: true,
+      })
+      yield* Deferred.succeed(gate, undefined)
+      assert.strictEqual(yield* Fiber.join(pending), old)
+      assert.deepStrictEqual(
+        [yield* Fiber.join(current), yield* load(Effect.succeed('miss'))],
+        ['new', 'new'],
+      )
+    }).pipe(Effect.provide(redisLayerStub())),
   )
 
   it.effect('事务中跳过同键在途请求，在事务所属 Fiber 上回源', () =>

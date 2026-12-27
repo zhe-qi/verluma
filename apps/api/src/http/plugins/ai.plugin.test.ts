@@ -2172,13 +2172,14 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   // 每组独占应用与真实语义的配额替身，避免同一用户的分钟用量在场景间累积。
   const firstSkill = createFeatureAiCapabilities().flatMap((group) => group.skills ?? [])[0]
-  const readCases: Array<[string, Array<[string, object]>]> = [
+  type ReadCase = [tool: string, input: object, cardArgs?: object]
+  const readCases: Array<[string, ReadCase[]]> = [
     [
       '账号与组织',
       [
         ['getUserDetail', { id: userMember }],
         ['diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }],
-        ['queryDepartmentLevel', {}],
+        ['queryDepartmentLevel', {}, { level: 'root' }],
         ['queryDepartments', {}],
         ['queryRoles', {}],
         ['queryRoles', { id: roleMember }],
@@ -2209,11 +2210,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         ['queryDashboardStats', { scope: 'audit' }],
         ...(moduleAvailable('ops')
           ? ([
-              ['queryDashboardStats', { scope: 'ops' }],
+              ['queryDashboardStats', { scope: 'ops', range: '7d' }, { scope: 'ops' }],
               ['queryOpsStatus', {}],
               ['queryOpsStatus', { kind: 'cache' }],
-              ['queryOpsStatus', { kind: 'webhooks' }],
-            ] satisfies Array<[string, object]>)
+              ['queryOpsStatus', { kind: 'webhooks', keyword: 'example' }, { kind: 'webhooks' }],
+            ] satisfies ReadCase[])
           : []),
       ],
     ],
@@ -2223,7 +2224,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const api = await build()
     const adminHeaders = { ...api.headers, cookie: 'better-auth.session_token=ai-admin' }
     try {
-      for (const [tool, input] of inputs) {
+      for (const [tool, input, cardArgs = null] of inputs) {
         // oxlint-disable-next-line no-await-in-loop -- 共用同一用户的限流状态，逐次校验管理过程。
         const response = await api.chat(
           aiRequest(`/tool ${tool} ${JSON.stringify(input)}`),
@@ -2231,7 +2232,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         )
         expect({ tool, status: response.statusCode }).toEqual({ tool, status: 200 })
         const out = frames(response.body).find(({ type }) => type === 'tool-output-available')
-        expect(liveCard(out?.output)).toMatchObject({
+        const card = liveCard(out?.output)
+        expect(card).toHaveProperty('args', cardArgs)
+        expect(card).toMatchObject({
           toolName: tool,
           visibility: 'current',
           approvalStatus: 'not_required',
@@ -4975,10 +4978,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         .where(
           eq(aiToolExecutions.conversationId, response.headers['x-ai-conversation-id'] as string),
         )
-      expect(rows.find((row) => row.executionStatus === 'failed')).toMatchObject({
-        errorCode: code,
-        argsJson: {},
-      })
+      const failed = rows.find((row) => row.executionStatus === 'failed')
+      expect(failed?.errorCode).toBe(code)
+      expect(failed?.argsJson).toEqual(
+        code === 'AMBIGUOUS_MATCH' ? { toolVersion: 3, input: {} } : {},
+      )
       const event = events.find((e) => e.traceId === response.headers['x-trace-id'])
       expect(event?.fields).toMatchObject({
         aiStop: { steps: 2, guardStop: name === 'updateSystemParam' },
@@ -5034,13 +5038,21 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(await result({ departmentName: '不存在的部门' })).toEqual(empty)
       expect(await result({ excludeDepartmentName: 'HQ' })).toEqual(empty)
       expect(await result({ excludeDepartmentName: '不存在的部门' })).toEqual(empty)
-      expect(await result({ roleCode: '不存在的角色' })).toEqual(empty)
       expect(await result({ excludeDepartmentName: '同名部门' })).toEqual(empty)
+      // 即使没有展示角色绑定，按角色筛选的空结果也需要附加读权才能回放。
+      const filtered = await api.chat(toolMessage('queryUsers', { roleCode: '不存在的角色' }))
+      const id = sessionFrame.parse(frames(filtered.body)[0]).data.conversationId
+      const replay = async () =>
+        (await api.rpc('listMessages', { id, limit: 1 })).json().json.items[0]
+      expect(await replay()).toMatchObject({
+        toolCards: [{ visibility: 'current', result: empty }],
+      })
       const metric = api.visits[0]?.payload.tools?.find((t) => t.name === 'queryOrgMetrics')
       expect(metric).toMatchObject({
         inputSchema: { properties: { metric: { enum: ['users_by_status'] } } },
       })
       await setScope('ALL', true, true, ['department:read'])
+      expect(await replay()).toMatchObject({ toolCards: [{ visibility: 'hidden' }] })
       const response = await api.chat(
         aiRequest('/tool queryOrgMetrics {"metric":"users_by_department"}'),
       )
@@ -5459,13 +5471,30 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  async function noticeWrites(title: string, executionId: string, trace: string) {
+    const db = await dbRuntime.runPromise(DbService)
+    return {
+      notices: await db.adapterDb.select().from(notices).where(eq(notices.title, title)),
+      logs: await db.adapterDb.select().from(auditLogs).where(eq(auditLogs.traceId, trace)),
+      links: await db.adapterDb
+        .select()
+        .from(aiToolExecutionAuditLogs)
+        .where(eq(aiToolExecutionAuditLogs.executionId, executionId)),
+      keys: await db.adapterDb
+        .select()
+        .from(idempotencyKeys)
+        .where(eq(idempotencyKeys.key, executionId)),
+    }
+  }
+
   it('审批隔离会话，复验撤权，拒绝或过期只返回冲突，重复拒绝重放', async () => {
     await setScope('ALL', true, true, writePermissions)
     const api = await build()
     const db = await dbRuntime.runPromise(DbService)
     try {
       const a = approvalCard((await api.chat(noticeProposal('同调用 ID 甲'))).body)
-      const b = approvalCard((await api.chat(noticeProposal('同调用 ID 乙'))).body)
+      const expiredTitle = `过期审批-${randomUUID()}`
+      const b = approvalCard((await api.chat(noticeProposal(expiredTitle))).body)
       await db.adapterDb
         .update(aiToolExecutions)
         .set({ toolCallId: 'same-provider-call' })
@@ -5500,7 +5529,19 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           ).subtract({ seconds: 1 }),
         })
         .where(eq(aiToolExecutions.id, b.executionId))
-      expect((await api.chat(approve(b))).statusCode).toBe(409)
+      const trace = `expired-${randomUUID()}`
+      const headers = { ...api.headers, 'x-trace-id': trace }
+      expect((await api.chat(approve(b), headers)).statusCode).toBe(409)
+      expect((await api.chat(reject(b), headers)).statusCode).toBe(409)
+      expect(await noticeWrites(expiredTitle, b.executionId, trace)).toEqual({
+        notices: [],
+        logs: [],
+        links: [],
+        keys: [],
+      })
+      expect(
+        (await api.rpc('getConversation', { id: b.conversationId })).json().json.pendingApprovals,
+      ).toEqual([])
       const transferred = approvalCard((await api.chat(noticeProposal('调岗冻结审批'))).body)
       await setMember({ departmentId: deptOps })
       expect((await api.chat(approve(transferred))).statusCode).toBe(409)
@@ -5519,11 +5560,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   it('同单并发确认只写一次，确认拒绝互斥，按当前读权限重放详情', async () => {
     await setScope('ALL', true, true, writePermissions)
     const api = await build()
-    const db = await dbRuntime.runPromise(DbService)
     try {
       const title = `确认并发幂等-${randomUUID()}`
       const card = approvalCard((await api.chat(noticeProposal(title))).body)
-      const responses = await Promise.all([api.chat(approve(card)), api.chat(approve(card))])
+      const trace = `double-${randomUUID()}`
+      const headers = { ...api.headers, 'x-trace-id': trace }
+      const responses = await Promise.all([
+        api.chat(approve(card), headers),
+        api.chat(approve(card), headers),
+      ])
       expect(responses.map(({ statusCode }) => statusCode)).toEqual([200, 200])
       const firstReceipt = receiptFrame(responses[0]!.body)
       expect(firstReceipt).toMatchObject({
@@ -5532,9 +5577,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         resultSummary: { resourceId: expect.any(String) },
       })
       expect(receiptFrame(responses[1]!.body)).toEqual(firstReceipt)
-      expect(
-        await db.adapterDb.select().from(notices).where(eq(notices.title, title)),
-      ).toHaveLength(1)
+      expect((await api.chat(reject(card), headers)).statusCode).toBe(409)
+      const saved = await noticeWrites(title, card.executionId, trace)
+      expect(saved.notices).toHaveLength(1)
+      expect(firstReceipt).toMatchObject({ resultSummary: { resourceId: saved.notices[0]?.id } })
+      expect(saved.logs).toMatchObject([
+        { action: 'notice:create', resourceId: saved.notices[0]?.id },
+      ])
+      expect(saved.links).toMatchObject([{ auditLogId: saved.logs[0]?.id }])
+      expect(saved.keys).toHaveLength(1)
 
       await setScope(
         'ALL',
@@ -5552,11 +5603,39 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         { visibility: 'hidden', notice: '历史业务数据已隐藏' },
       ])
       await setScope('ALL', true, true, writePermissions)
-      const contest = approvalCard((await api.chat(noticeProposal('竞态只容许一个决定'))).body)
-      const competing = await Promise.all([api.chat(approve(contest)), api.chat(reject(contest))])
+      const raceTitle = `竞态只容许一个决定-${randomUUID()}`
+      const contest = approvalCard((await api.chat(noticeProposal(raceTitle))).body)
+      const raceTrace = `race-${randomUUID()}`
+      const raceHeaders = { ...api.headers, 'x-trace-id': raceTrace }
+      const competing = await Promise.all([
+        api.chat(approve(contest), raceHeaders),
+        api.chat(reject(contest), raceHeaders),
+      ])
       expect(competing.map(({ statusCode }) => statusCode).sort((a, b) => a - b)).toEqual([
         200, 409,
       ])
+      const approved = competing[0].statusCode === 200
+      const receipt = receiptFrame(competing[approved ? 0 : 1].body)
+      const terminal = {
+        executionId: contest.executionId,
+        approvalStatus: approved ? 'approved' : 'rejected',
+        executionStatus: approved ? 'succeeded' : 'cancelled',
+      }
+      const replay = await api.chat(approved ? approve(contest) : reject(contest), raceHeaders)
+      expect(receiptFrame(replay.body)).toEqual(receipt)
+      const history = (await api.rpc('listMessages', { id: contest.conversationId })).json().json
+      expect(
+        history.items.flatMap(({ toolCards }: { toolCards: unknown[] }) => toolCards),
+      ).toMatchObject([terminal])
+      const writes = await noticeWrites(raceTitle, contest.executionId, raceTrace)
+      expect(writes.notices).toHaveLength(approved ? 1 : 0)
+      expect(writes.keys).toHaveLength(approved ? 1 : 0)
+      expect(writes.logs).toMatchObject(approved ? [{ resourceId: writes.notices[0]?.id }] : [])
+      expect(writes.links).toMatchObject(approved ? [{ auditLogId: writes.logs[0]?.id }] : [])
+      expect(receipt).toMatchObject({
+        ...terminal,
+        resultSummary: approved ? { resourceId: writes.notices[0]?.id } : null,
+      })
     } finally {
       await api.close()
     }
@@ -5595,18 +5674,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         )
         await db.adapterDb.execute(sql.raw('DROP FUNCTION test_ai_fail_finish()'))
       }
-      const records = async () => ({
-        notices: await db.adapterDb.select().from(notices).where(eq(notices.title, title)),
-        logs: await db.adapterDb.select().from(auditLogs).where(eq(auditLogs.traceId, trace)),
-        links: await db.adapterDb
-          .select()
-          .from(aiToolExecutionAuditLogs)
-          .where(eq(aiToolExecutionAuditLogs.executionId, card.executionId)),
-        keys: await db.adapterDb
-          .select()
-          .from(idempotencyKeys)
-          .where(eq(idempotencyKeys.key, card.executionId)),
-      })
+      const records = () => noticeWrites(title, card.executionId, trace)
       expect(await records()).toEqual({ notices: [], logs: [], links: [], keys: [] })
       const [pending] = await db.adapterDb
         .select()

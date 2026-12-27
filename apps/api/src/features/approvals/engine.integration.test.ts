@@ -12,6 +12,7 @@ import { DbService } from '#infra/db.layer'
 import { HatchetService, type RegisteredEffectTask } from '#infra/hatchet.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -90,6 +91,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         dbLayer,
         AuditService.layerLive.pipe(Layer.provide(dbLayer)),
         AuthzService.layer,
+        Layer.succeed(ModuleRegistry, moduleRegistry),
         HatchetService.layerLive({ token: token! }),
         businessLayer,
         Layer.effect(
@@ -127,7 +129,8 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
           db.use((d) => d.select().from(approvalInstances).where(eq(approvalInstances.id, id))),
         )
         .then((rows) => rows[0]!)
-    const waits = new Set<string>()
+    const waits = new Map<string, string>()
+    let expiryNode: string | undefined
     const signalled = new Set<string>()
     let holdNextWait: PromiseWithResolvers<void> | undefined
     let workerScope = Scope.makeUnsafe('sequential')
@@ -136,21 +139,32 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         ({
           ...task,
           execute: (input, ctx) =>
-            task.execute(input, {
-              ...ctx,
-              ...(ctx.pushSignal && {
-                pushSignal: async (key, scope, payload) => {
-                  await ctx.pushSignal!(key, scope, payload)
-                  signalled.add(scope)
-                },
-              }),
-              ...(ctx.waitForSignal && {
-                waitForSignal: async (args) => {
-                  waits.add(args.scope)
-                  await holdNextWait?.promise
-                  return ctx.waitForSignal!(args)
-                },
-              }),
+            Effect.gen(function* () {
+              // 领取后才缩短夹具期限，避免 Worker 重启和队列等待耗尽定时器窗口。
+              if (expiryNode && task.name === runTask.name && input.nodeId === expiryNode) {
+                const node = expiryNode
+                expiryNode = undefined
+                const deadlineAt = (yield* currentInstant).add({ seconds: 3 })
+                yield* db.use((d) =>
+                  d.update(approvalNodes).set({ deadlineAt }).where(eq(approvalNodes.id, node)),
+                )
+              }
+              return yield* task.execute(input, {
+                ...ctx,
+                ...(ctx.pushSignal && {
+                  pushSignal: async (key, scope, payload) => {
+                    await ctx.pushSignal!(key, scope, payload)
+                    signalled.add(scope)
+                  },
+                }),
+                ...(ctx.waitForSignal && {
+                  waitForSignal: async (args) => {
+                    waits.set(args.scope, args.deadline)
+                    await holdNextWait?.promise
+                    return ctx.waitForSignal!(args)
+                  },
+                }),
+              })
             }),
         }) satisfies RegisteredEffectTask<AuthzService | DbService | HatchetService>,
     )
@@ -497,15 +511,10 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       const row = await state(renewed.id)
       expect(row.version).toBe(2)
       const node = row.currentNodeId!
-      // 缩短真库夹具期限。由真实 Hatchet timer 唤醒，与截止边界上的投票竞争。
-      const deadline = (await runtime.runPromise(currentInstant)).add({ seconds: 3 })
-      await runtime.runPromise(
-        db.use((d) =>
-          d.update(approvalNodes).set({ deadlineAt: deadline }).where(eq(approvalNodes.id, node)),
-        ),
-      )
+      expiryNode = node
       await openWorker()
       await eventually(async () => waits.has(node), 'Worker 已登记定时等待')
+      const deadline = Temporal.Instant.from(waits.get(node)!)
       await delay(
         Math.max(
           0,

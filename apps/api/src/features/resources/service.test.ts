@@ -562,7 +562,7 @@ describe('资源服务访问与下载安全边界', () => {
     }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
-  it.effect('确认上传时校验 ETag 和回退 SHA-256，并按已确认版本签发下载', () =>
+  it.effect('确认上传时校验 ETag 并流式回退 SHA-256，按已确认版本签发下载', () =>
     Effect.gen(function* () {
       const storage = yield* StorageService
       const body = Buffer.from('abc')
@@ -580,9 +580,11 @@ describe('资源服务访问与下载安全边界', () => {
           .pipe(Effect.map((head) => head && { ...head, checksumSha256: null }))
       const put = (bytes: Uint8Array) =>
         storage.putObject({ objectKey, mimeType: 'text/plain', body: bytes })
+      const getObject = vi.fn<typeof storage.getObject>(storage.getObject)
+      const downloadTo = vi.fn<typeof storage.downloadTo>(storage.downloadTo)
       const confirm = (etag?: string) =>
         confirmResourceUpload({ id, etag }).pipe(
-          Effect.provideService(StorageService, { ...storage, headObject }),
+          Effect.provideService(StorageService, { ...storage, headObject, getObject, downloadTo }),
         )
       yield* put(Buffer.from('xyz'))
       assert.strictEqual((yield* Effect.flip(confirm())).status, 422)
@@ -596,6 +598,15 @@ describe('资源服务访问与下载安全边界', () => {
 
       const confirmed = yield* confirm(`"${uploaded.etag}"`)
       assert.strictEqual(ResourceSchema.parse(confirmed).status, 'uploaded')
+      assert.isEmpty(getObject.mock.calls)
+      assert.lengthOf(downloadTo.mock.calls, 2)
+      assert.include(downloadTo.mock.calls[1]?.[0], {
+        objectKey,
+        etag: uploaded.etag,
+        versionId: uploaded.versionId,
+        sizeBytes: body.byteLength,
+        maxBytes: body.byteLength,
+      })
       const [persisted] = yield* readRow
       assert.strictEqual(persisted?.versionId, uploaded.versionId)
       assert.strictEqual(persisted?.etag, uploaded.etag)
@@ -607,7 +618,26 @@ describe('资源服务访问与下载安全边界', () => {
     }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
   )
 
-  it.effect('无版本文件的 ETag 无法复核或对象已丢失时不签发下载链接', () =>
+  it.effect('无版本文件缺少强 ETag 时拒绝确认，资源仍为待上传', () =>
+    Effect.gen(function* () {
+      const storage = yield* StorageService
+      const { resourceId: id } = yield* upload('private')
+      for (const etag of [null, '""', 'W/"weak"']) {
+        const failure = yield* confirmClientResourceUpload({ id }).pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            headObject: (key) =>
+              storage.headObject(key).pipe(Effect.map((head) => head && { ...head, etag })),
+          }),
+          Effect.flip,
+        )
+        assert.strictEqual(failure.status, 422)
+      }
+      assert.strictEqual((yield* getResourceById(id)).status, 'pending')
+    }).pipe(Effect.provideService(CurrentActor, owner), Effect.provide(downloadServices())),
+  )
+
+  it.effect('无版本文件的 ETag 或大小无法复核、对象已丢失时不签发下载链接', () =>
     Effect.gen(function* () {
       const storage = yield* StorageService
       const { resourceId: id, objectKey } = yield* upload('private')
@@ -624,6 +654,13 @@ describe('资源服务访问与下载安全边界', () => {
       )
       assert.strictEqual(unknown.code, 'STATE_TRANSITION_CONFLICT')
       assert.strictEqual(unknown.status, 409)
+      const resized = yield* download((key) =>
+        storage.headObject(key).pipe(Effect.map((head) => head && { ...head, contentLength: 13 })),
+      )
+      assert.strictEqual(resized.status, 409)
+      const db = yield* DbService
+      yield* db.use((d) => d.update(resources).set({ etag: null }).where(eq(resources.id, id)))
+      assert.strictEqual((yield* download(storage.headObject)).status, 409)
       yield* storage.deleteObject(objectKey)
       const missing = yield* download(storage.headObject)
       assert.strictEqual(missing.code, 'NOT_FOUND')

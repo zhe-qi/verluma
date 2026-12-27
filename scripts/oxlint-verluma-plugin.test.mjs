@@ -402,3 +402,65 @@ it('仅拦截弹窗和抽屉内的默认聚焦，允许普通页面聚焦和展�
     expectedDiagnostics(examples),
   )
 })
+
+it('业务切片仅组合 Effect，拦截别名、解构和回调引用，单处只报一次', async () => {
+  const rule = 'verluma(no-nested-run-promise)'
+  const examples = [
+    ["import { Effect as E, ManagedRuntime as M } from 'effect'"],
+    ["import * as Fx from 'effect'"],
+    ["import * as API from 'effect/Effect'"],
+    ["import { runCallbackWith as run } from 'effect/Effect'", rule],
+    ["import { make as build } from 'effect/ManagedRuntime'", rule],
+    ["import type { runSync as Run } from 'effect/Effect'"],
+    ["import { Effect } from 'other'"],
+    ['export const fork = E.runFork', rule],
+    ['export const start = Fx.Effect.runForkWith(ctx)', rule],
+    ['export const values = jobs.map(API.runSyncExit)', rule],
+    ["export const callback = (E as typeof E)['runCallback']", rule],
+    ['export const { runSyncWith: execute } = E', rule],
+    ['const Alias = E'],
+    ['export const sync = Alias.runSyncExitWith', rule],
+    ['export const make = M.make', rule],
+    ['export const { Effect: { runFork: startJob } } = Fx', rule],
+    ['export const { ManagedRuntime: { make: createRuntime } } = Fx', rule],
+    ['export function assign(invoke) { ({runCallback: invoke} = E); return invoke }', rule],
+    ["export { runSync as executeSync } from 'effect/Effect'", rule],
+    ["export type { runSync as RunnerType } from 'effect/Effect'"],
+    ["export { runSync as otherRun } from 'other'"],
+    ['export const { Effect: { runSync: external } } = client'],
+    ['export const { Effect: Local } = Fx'],
+    ['export const deferred = Local.runPromiseExit', rule],
+    ['const AppRuntime = M'],
+    ['export const factory = AppRuntime.make', rule],
+    [
+      'export const direct = (runtime) => Effect.gen(function* () { return yield* runtime.runPromise(effect) })',
+      rule,
+    ],
+    ['export const nested = E.gen(function* () { return yield* E.runPromise(effect) })', rule],
+    ['export const asyncRun = E.runPromiseExitWith', rule],
+    ['export const test = (runtime) => runtime.runSync(effect)', rule],
+    ['export const legal = (E: Client) => [E.runSync(), Effect.runFork(), E.make()]'],
+    ['export const more = [M.isManagedRuntime, API.forkChild, run, build]'],
+    ['export type Runner = Run'],
+  ]
+  expect(await lintDiagnostics('apps/api/src/features/demo/service.ts', examples)).toEqual(
+    expectedDiagnostics(examples),
+  )
+})
+
+it.each([
+  'runtime.ts',
+  'http/plugins/sse.plugin.ts',
+  'shared/sse-hub.ts',
+  'infra/redis.layer.ts',
+  'features/demo/service.test.ts',
+])('允许执行适配器和测试 %s', async (file) => {
+  expect(
+    await lintDiagnostics('apps/api/src/' + file, [
+      ["import { Effect, ManagedRuntime } from 'effect'"],
+      ['export const build = ManagedRuntime.make'],
+      ['export const run = Effect.runForkWith(ctx)'],
+      ['export const read = Effect.runSync(effect)'],
+    ]),
+  ).toEqual({ status: 0, diagnostics: [] })
+})

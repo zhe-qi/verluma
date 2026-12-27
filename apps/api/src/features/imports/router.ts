@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { requireTransferAdmission } from '#infra/transfer-policy'
 import { handlerGen } from '#shared/orpc'
@@ -21,7 +21,7 @@ const admImports = implement(adminContract.imports)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admImports.router({
+export const adminRouter = {
   list: admImports.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listImportJobs(input)
@@ -71,4 +71,4 @@ export const adminRouter = admImports.router({
       return yield* presignImportErrorReportDownload(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.imports, AppRouterContext>

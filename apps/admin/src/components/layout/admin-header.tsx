@@ -62,10 +62,7 @@ export function AdminHeader({ className, children }: AdminHeaderProps) {
       data-header-theme={headerTheme}
       className={cn(
         '@container/admin-header bg-header/95 text-header-foreground border-header-border z-40 h-14 w-full shrink-0 border-b backdrop-blur-xs',
-        capabilities.hasTabBar &&
-          !isMobile &&
-          tabBarBackground === 'tinted' &&
-          'border-b-transparent',
+        !isMobile && tabBarBackground === 'tinted' && 'border-b-transparent',
         className,
       )}
     >

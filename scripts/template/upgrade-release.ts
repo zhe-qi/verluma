@@ -14,8 +14,8 @@ import {
   safePath,
   validateDependencies,
   validateRelease,
-} from '../dev/upgrade-catalog.ts'
-import { git, revision } from '../dev/verluma.ts'
+} from '../upgrade/upgrade-catalog.ts'
+import { git, revision } from '../upgrade/verluma.ts'
 
 const version = process.argv.at(2)
 const mode = process.argv.at(3)

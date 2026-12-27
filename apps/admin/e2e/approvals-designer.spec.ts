@@ -387,12 +387,11 @@ test('修订冲突保留本地输入，放弃修改后从列表启用他人已�
   await expect(publishedRow.getByRole('link', { name: '他人已保存的版本' })).toBeVisible()
 })
 
-test('旧编辑链接跳转到独立页签，刷新列表再切回仍能读取草稿', async ({ page }) => {
+test('直接打开独立编辑页签，刷新列表再切回仍能读取草稿', async ({ page }) => {
   const { nameInput, editorTab, header } = await installDesigner(page)
   await page.goto('/approval-flow')
   await expect(page.getByRole('row', { name: /公告签审/ })).toBeVisible()
-  await page.goto(`/approval-flow?id=${id}`)
-  await expect(page).toHaveURL(editPath)
+  await page.goto(editPath)
   await expect(nameInput).toHaveValue('公告签审')
   await nameInput.fill('重新打开的草稿')
   await expect(header.getByText(/草稿已保存/)).toBeVisible()

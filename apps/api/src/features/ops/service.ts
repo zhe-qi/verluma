@@ -44,6 +44,9 @@ function readEventLoopLatency(): OpsRuntimeStatusOutput['eventLoop'] {
     eventLoopHistogram.enable()
   }
   const histogram = eventLoopHistogram
+  if (histogram.count === 0) {
+    return { minMs: 0, meanMs: 0, p50Ms: 0, p99Ms: 0, maxMs: 0 }
+  }
   return {
     minMs: nsToRoundedMs(histogram.min),
     meanMs: nsToRoundedMs(histogram.mean),

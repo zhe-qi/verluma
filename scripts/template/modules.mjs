@@ -2,13 +2,15 @@ import { existsSync } from 'node:fs'
 import { join, matchesGlob } from 'node:path'
 
 import {
+  isBindingOutput,
   moduleNamespaceConventions,
   registryOutputPaths,
   templateOutputPaths,
 } from '@verluma/registry-plugin'
 
-import { impactedTests } from '../dev/test-impact.ts'
+import { impactedTests } from '../verify/test-impact.ts'
 import {
+  bindingSources,
   externalQueryFiles,
   moduleDeliverables,
   moduleDependencies,
@@ -83,7 +85,6 @@ export function selectedModules(excluded) {
 
 const regeneratedFiles = new Map([
   ...registryOutputPaths.map((path) => [path, 'registry']),
-  ['apps/admin/src/features/ai/navigation.gen.ts', 'registry'],
   ['apps/admin/src/routeTree.gen.ts', 'routes'],
   ['libs/authz/cedar.schema.json', 'cedar'],
 ])
@@ -95,7 +96,7 @@ export function generatedFileKind(file) {
   if (file === 'pnpm-lock.yaml') {
     return 'dependencies'
   }
-  return regeneratedFiles.get(file)
+  return isBindingOutput(file) ? 'registry' : regeneratedFiles.get(file)
 }
 
 const modules = Object.entries(moduleDeliverables)
@@ -160,8 +161,11 @@ export function testModulesForPath(file) {
   return fixtures
 }
 
-// 两个独立入口共享同一份账本。导出消费者仍需校验已受理任务的数据集摘要。
-export function anyOfModules(file) {
+// 绑定实现继承声明清单的共享交付条件。
+const bindingOwners = new Map(bindingSources)
+
+export function anyOfModules(path) {
+  const file = bindingOwners.get(path) ?? path
   if (sharedSkillFiles.includes(file)) {
     return ['ai', 'external']
   }
@@ -174,7 +178,6 @@ export function anyOfModules(file) {
       'apps/api/src/features/notices/proposal.ts',
       'apps/api/src/features/users/queries.ts',
       'apps/api/src/shared/agent-query.ts',
-      'apps/admin/src/config/proposals.installed.ts',
       'apps/admin/src/features/proposals/**',
       'libs/contract/src/domains/proposals/**',
       'libs/db/src/schema/proposals*.ts',
@@ -197,7 +200,11 @@ export function selectTemplateFiles(sourceFiles, selected) {
   const files = []
   const filesByModule = new Map(modules.map(([id]) => [id, []]))
   for (const file of new Set(sourceFiles)) {
-    if (regeneratedFiles.has(file) || file.startsWith('libs/db/migrations/')) {
+    if (
+      regeneratedFiles.has(file) ||
+      isBindingOutput(file) ||
+      file.startsWith('libs/db/migrations/')
+    ) {
       continue
     }
     const consumers = anyOfModules(file)
@@ -296,7 +303,7 @@ export function planTemplateMatrix(changes) {
       /^(?:\.agents\/skills\/|(?:apps\/admin\/)?AGENTS\.md$|llms\.txt$|apps\/admin\/component-manifest\.json$|\.gitleaksignore$|\.gitleaks\.toml$)/.test(
         path,
       ) ||
-      /^(?:tools\/dev-console\/|scripts\/(?:mcp\/|dev\/(?:agent-check|dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
+      /^(?:libs\/dev-console\/|scripts\/(?:mcp\/|dev\/(?:agent-check|dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
         path,
       ) ||
       path.startsWith('docs/audits/') ||
@@ -306,6 +313,7 @@ export function planTemplateMatrix(changes) {
     }
     if (
       generatedPaths.has(path) ||
+      isBindingOutput(path) ||
       (status === 'A' &&
         /^libs\/db\/migrations\/[^/]+\/(migration\.sql|snapshot\.json)$/.test(path))
     ) {

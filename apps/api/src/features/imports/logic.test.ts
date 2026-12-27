@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
   projectFailureRow,
-  evaluateImportErrorReportDownload,
   importJobSourcesFor,
   resolveImportFinalStatus,
   toImportJob,
@@ -21,16 +20,6 @@ describe('imports 纯函数核心', () => {
 
   it('users 导入写权限映射为 user:write', () => {
     expect(IMPORT_JOB_WRITE_PERMISSION.users).toBe('user:write')
-  })
-
-  it('仅登记了错误报告资源时才允许下载', () => {
-    expect(evaluateImportErrorReportDownload({ errorResourceId: 'res-1' })).toEqual({
-      kind: 'ready',
-      resourceId: 'res-1',
-    })
-    expect(evaluateImportErrorReportDownload({ errorResourceId: null })).toEqual({
-      kind: 'no_error_report',
-    })
   })
 
   it('示例行通过校验并拆出单个角色编码', () => {

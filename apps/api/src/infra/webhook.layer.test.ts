@@ -401,9 +401,25 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       assert.strictEqual(hatchet.controller.enqueued.length, 1)
       // 已接单但未消费时，即使保留期与派发租约均已到期，仍须保留原始载荷。
       assert.strictEqual(yield* cleanupExpiredWebhookEvents(now.add({ hours: 1 }), 10), 0)
-      assert.deepStrictEqual(
-        yield* webhook.processEvent(first!.id, { reservedAt: replay.replayedAt, attempts: 5 }),
-        { outcome: 'processed' },
+      // 超出自动重试上限后，只有本次预约的时间与次数同时匹配才能消费。
+      const receipt = { reservedAt: replay.replayedAt, attempts: 5 }
+      for (const stale of [
+        { ...receipt, attempts: 4 },
+        { ...receipt, reservedAt: now.toString() },
+      ]) {
+        assert.deepStrictEqual(yield* webhook.processEvent(first!.id, stale), {
+          outcome: 'skipped',
+        })
+      }
+      assert.deepStrictEqual(yield* webhook.processEvent(first!.id, receipt), {
+        outcome: 'processed',
+      })
+      assert.deepStrictEqual(yield* webhook.processEvent(first!.id, receipt), {
+        outcome: 'skipped',
+      })
+      assert.strictEqual(
+        (yield* Effect.flip(webhook.replayEvent(first!.id))).code,
+        'STATE_TRANSITION_CONFLICT',
       )
     }).pipe(
       Effect.provide(layer),

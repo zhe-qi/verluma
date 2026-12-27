@@ -14,6 +14,7 @@ import { moduleManifest as importsModule } from '#features/imports/module'
 import { moduleManifest as noticesModule } from '#features/notices/module'
 import { moduleManifest as opsModule } from '#features/ops/module'
 import { moduleManifest as printingModule } from '#features/printing/module'
+import { moduleManifest as proposalsModule } from '#features/proposals/module'
 import { type AppEnv } from '#infra/env'
 import { createModuleRegistry, moduleLayers, moduleTasks } from '#shared/module-manifest'
 
@@ -62,6 +63,7 @@ const activeModules = [
   importsModule,
   opsModule,
   printingModule,
+  proposalsModule,
   a2aModule,
   mcpModule,
 ] as const
@@ -82,6 +84,7 @@ export function buildModuleLayers(env: AppEnv) {
     ...moduleLayers(importsModule, env),
     ...moduleLayers(opsModule, env),
     ...moduleLayers(printingModule, env),
+    ...moduleLayers(proposalsModule, env),
     ...moduleLayers(a2aModule, env),
     ...moduleLayers(mcpModule, env),
   )
@@ -101,6 +104,7 @@ export function createModuleTasks() {
     ...moduleTasks(importsModule),
     ...moduleTasks(opsModule),
     ...moduleTasks(printingModule),
+    ...moduleTasks(proposalsModule),
     ...moduleTasks(a2aModule),
     ...moduleTasks(mcpModule),
   ]

@@ -12,13 +12,12 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { useLayout } from '@/context/layout-provider'
+import { CredentialRefreshDialog } from '@/features/auth/credential-refresh-dialog'
 import { authClient } from '@/lib/auth-client'
+import { useRefreshAuthProfile } from '@/lib/auth-profile'
 import { applyServerError } from '@/lib/error-handler'
-import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
-import { useQueryClient } from '@tanstack/react-query'
 import { Check, Copy, Loader2, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -97,9 +96,8 @@ export function TwoFactorEnableDialog({
   onOpenChange,
   required = false,
 }: TwoFactorEnableDialogProps) {
-  const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { refreshProfile, needsRetry } = useRefreshAuthProfile(() => onOpenChange(false))
   const { settingsModalStyle } = useLayout()
-  const queryClient = useQueryClient()
   const [step, setStep] = useState<'password' | 'verify'>('password')
   const [isLoading, setIsLoading] = useState(false)
   const [totpURI, setTotpURI] = useState('')
@@ -136,12 +134,6 @@ export function TwoFactorEnableDialog({
     onOpenChange(next)
   }
 
-  async function refreshProfile() {
-    const me = await orpcClient.auth.me()
-    setProfile(me)
-    void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
-  }
-
   async function onPasswordSubmit(data: PasswordValues) {
     setIsLoading(true)
     try {
@@ -156,6 +148,7 @@ export function TwoFactorEnableDialog({
       }
       setTotpURI(result.data.totpURI)
       setBackupCodes(result.data.backupCodes)
+      passwordForm.reset()
       setStep('verify')
     } catch (error) {
       applyServerError(error, passwordForm)
@@ -172,9 +165,9 @@ export function TwoFactorEnableDialog({
         toast.error(result.error.message || m.login_invalid_code())
         return
       }
-      await refreshProfile()
+      resetState()
       toast.success(m.settings_enabled_2fa())
-      handleOpenChange(false)
+      await refreshProfile()
     } catch (error) {
       applyServerError(error, verifyForm)
     } finally {
@@ -182,8 +175,19 @@ export function TwoFactorEnableDialog({
     }
   }
 
+  if (open && needsRetry) {
+    return (
+      <CredentialRefreshDialog
+        required={required}
+        title={m.settings_enabled_2fa()}
+        onRetry={refreshProfile}
+        onClose={() => handleOpenChange(false)}
+      />
+    )
+  }
+
   return (
-    <Dialog open={open} onOpenChange={required ? undefined : handleOpenChange}>
+    <Dialog open={open} onOpenChange={required || isLoading ? undefined : handleOpenChange}>
       <DialogContent
         showCloseButton={!required}
         data-settings-style={settingsModalStyle}
@@ -323,9 +327,8 @@ interface TwoFactorDisableDialogProps {
 }
 
 export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableDialogProps) {
-  const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { refreshProfile, needsRetry } = useRefreshAuthProfile(() => onOpenChange(false))
   const { settingsModalStyle } = useLayout()
-  const queryClient = useQueryClient()
   const [isLoading, setIsLoading] = useState(false)
 
   const form = useForm({
@@ -343,12 +346,9 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
         toast.error(result.error.message || m.settings_disable_2fa_failed())
         return
       }
-      const me = await orpcClient.auth.me()
-      setProfile(me)
-      void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
+      form.reset()
       toast.success(m.settings_disabled_2fa())
-      form.reset({ password: '' })
-      onOpenChange(false)
+      await refreshProfile()
     } catch (error) {
       applyServerError(error, form)
     } finally {
@@ -356,8 +356,26 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
     }
   }
 
+  if (open && needsRetry) {
+    return (
+      <CredentialRefreshDialog
+        title={m.settings_disabled_2fa()}
+        onRetry={refreshProfile}
+        onClose={() => onOpenChange(false)}
+      />
+    )
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={isLoading ? undefined : onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          form.reset()
+        }
+      }}
+    >
       <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_disable_2fa()}</DialogTitle>

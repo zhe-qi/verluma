@@ -270,7 +270,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
     expect(selfOutput.trend.points[6]?.operations).toBe(1)
   })
 
-  it('跨表活跃用户去重、UA 终端优先级、登录成功率、Top-5 排序与异步任务统计完全等价', async () => {
+  it('成功登录用户去重、UA 终端优先级、登录成功率、Top-5 排序与异步任务统计完全等价', async () => {
     const pgDb = drizzle({ client: harness.pg })
     await pgDb.insert(users).values([
       { id: USER_A, name: '用户A', username: 'user-a', email: 'a@verluma.dev', status: 'active' },
@@ -337,6 +337,16 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         createdAt: instantAt(bucket0Mid),
       },
       {
+        userId: USER_A,
+        username: 'a',
+        eventType: 'logout',
+        status: 'success',
+        // 分类可复用，重复的 UA 仍须逐条计数。
+        userAgent: 'Mozilla/5.0 Android OkHttp/4.12.0',
+        traceId: randomUUID(),
+        createdAt: instantAt(bucket0Mid + 1),
+      },
+      {
         userId: USER_B,
         username: 'b',
         eventType: 'login_success',
@@ -377,7 +387,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         ),
       )
       assert.sameDeepMembers(channels, [
-        { channel: 'open_api', count: 1 },
+        { channel: 'open_api', count: 2 },
         { channel: 'other', count: 1 },
       ])
       assert.lengthOf(query.mock.calls, 1)
@@ -444,15 +454,22 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       'export',
     ])
 
-    // 终端分布：本期共 4 条登录日志（open_api=1, mobile=1, desktop_web=1, other=1）
-    expect(output.clientDistribution.total).toBe(4)
-    expect(output.clientDistribution.items.every((item) => item.count === 1)).toBe(true)
-    expect(output.trend.totalLogins).toBe(4)
+    expect(output.clientDistribution.total).toBe(5)
+    expect(
+      Object.fromEntries(output.clientDistribution.items.map(({ key, count }) => [key, count])),
+    ).toEqual({
+      open_api: 2,
+      mobile: 1,
+      desktop_web: 1,
+      other: 1,
+    })
+    expect(output.trend.totalLogins).toBe(5)
 
     // KPI 验证
     const kpiByKey = new Map(output.kpis.map((kpi) => [kpi.key, kpi]))
     // 本期活跃用户（来自 loginLogs 成功登录去重）：{USER_A, USER_B} = 2；上期：{USER_A} = 1 => +100%
     expect(kpiByKey.get('activeUsers')?.numericValue).toBe(2)
+    expect(kpiByKey.get('activeUsers')?.hint).not.toContain('在线会话')
     expect(kpiByKey.get('activeUsers')?.delta).toBe(100)
     // 本期登录尝试 3 次（2 成功 1 失败，logout 不计入）=> 66.7%；上期 2 次（1 成功 1 失败）=> 50.0% => +16.7pt
     expect(kpiByKey.get('loginSuccessRate')?.numericValue).toBe(66.7)

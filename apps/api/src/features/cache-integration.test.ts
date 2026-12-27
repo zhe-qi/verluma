@@ -158,8 +158,8 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       assert.isNotNull(yield* redis.get('cache:param:startup'))
       assert.isString(startup.siteName)
 
-      yield* listPublicParams({ limit: 10 })
-      assert.isNotNull(yield* redis.get('cache:param:public-list:10:'))
+      yield* listPublicParams()
+      assert.isNotNull(yield* redis.get('cache:param:public-list'))
 
       // 2. 创建私有参数：getClientParamByKey 应写空值缓存且报错，getParamByKey 可命中
       const secretParam = yield* createParam({
@@ -193,10 +193,25 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       yield* updateParam({ id: secretParam.id, value: 'v2', isPublic: true })
       assert.isNull(yield* redis.get(`cache:param:key:${secretParam.key}`))
       assert.isNull(yield* redis.get(`cache:param:public:${secretParam.key}`))
-      assert.isNull(yield* redis.get('cache:param:public-list:10:'))
+      assert.isNull(yield* redis.get('cache:param:public-list'))
 
       const clientVal = yield* getClientParamByKey(secretParam.key)
       assert.strictEqual(clientVal.value, 'v2')
+
+      // 模拟按前缀清理达到上限，撤销公开后，完整列表和游标页都不能再返回该值。
+      const page = { limit: 1, cursor: 'app.a' }
+      yield* listPublicParams()
+      assert.equal((yield* listPublicParams(page)).items[0]?.key, secretParam.key)
+      yield* updateParam({ id: secretParam.id, isPublic: false }).pipe(
+        Effect.provideService(RedisService, {
+          ...redis,
+          unlinkByPrefix: (prefix) => redis.unlinkByPrefix(prefix, 1),
+        }),
+      )
+      for (const input of [{}, page]) {
+        const { items } = yield* listPublicParams(input)
+        assert.isFalse(items.some((item) => item.key === secretParam.key))
+      }
 
       // 4. 更新站点名称时同时失效 startup 缓存
       const siteParam = yield* getParamByKey(SITE_NAME_PARAM_KEY)

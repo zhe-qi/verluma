@@ -335,6 +335,13 @@ export function postgresStateLayer(url: string) {
         get: (key) => stateOperation(() => state.read(key)),
         getDel: (key) => stateOperation(() => state.read(key, true)),
         set: (key, value, ttl) => stateOperation(() => state.write(key, value, ttl)),
+        fillCache: (key, lease, value, ttl) =>
+          stateOperation(async () => {
+            const rows = await sql`update state_entries
+              set value=${value}, expires_at=clock_timestamp()+${ttl} * interval '1 second'
+              where key=${key} and value=${lease} and expires_at>clock_timestamp()`
+            return rows.count === 1
+          }),
         del: (...keys) => stateOperation(() => state.remove(...keys)),
         incr: (key) => stateOperation(() => state.increment(sql, key)),
         incrWithExpire: (key, ttl) => stateOperation(() => state.increment(sql, key, ttl)),

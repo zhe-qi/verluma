@@ -673,7 +673,8 @@ describe('AI 会话基础切片', () => {
             messageId: afterTransfer.id,
             departmentId: deptOps,
             toolCallId: 'after',
-            toolName: '隐藏工具名',
+            toolName: 'getUserDetail',
+            argsJson: { toolVersion: 3, input: { id: userMember } },
             scopeSnapshot: { kind: 'DEPT', departmentId: deptOps },
             snapshotJson: snapshot(),
           })
@@ -2275,6 +2276,13 @@ describe('AI 会话基础切片', () => {
             scopeSnapshot: { kind: 'ALL' },
             snapshotJson: snapshot(),
           })
+          const roleFilter = yield* execution({
+            conversationId: id,
+            toolCallId: 'role-filter',
+            argsJson: { toolVersion: 3, input: {} },
+            scopeSnapshot: { kind: 'ALL' },
+            snapshotJson: snapshot({ requiredReadPermissions: ['user:read', 'role:read'] }),
+          })
           const legacy = yield* execution({
             conversationId: id,
             toolCallId: 'read-legacy',
@@ -2307,13 +2315,17 @@ describe('AI 会话基础切片', () => {
             resultSummary: null,
           })
           const globalReader = withPermissions(['ai:audit:read', 'user:read', 'role:read'])
-          const legacyVisible = yield* asActor(listing, globalReader)
+          const full = yield* asActor(listing, globalReader)
+          expect(full.items.find((item) => 'id' in item && item.id === oldFilter.id)).toMatchObject(
+            {
+              argsJson: null,
+              resultSummary: null,
+            },
+          )
           expect(
-            legacyVisible.items.find((item) => 'id' in item && item.id === oldFilter.id),
-          ).toMatchObject({
-            argsJson: { toolVersion: 2, input: {} },
-          })
-          const legacyDenied = yield* asActor(listing, {
+            full.items.find((item) => 'id' in item && item.id === roleFilter.id),
+          ).toMatchObject({ argsJson: { toolVersion: 3, input: {} } })
+          const restricted = yield* asActor(listing, {
             ...globalReader,
             roles: [
               {
@@ -2325,7 +2337,7 @@ describe('AI 会话基础切片', () => {
             ],
           })
           expect(
-            legacyDenied.items.find((item) => 'id' in item && item.id === oldFilter.id),
+            restricted.items.find((item) => 'id' in item && item.id === roleFilter.id),
           ).toMatchObject({
             argsJson: null,
             resultSummary: null,

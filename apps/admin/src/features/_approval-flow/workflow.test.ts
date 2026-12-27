@@ -45,25 +45,24 @@ function reachFinance(workflow = exampleWorkflow): Simulation {
 }
 
 describe('采购审批流', () => {
-  it('保留旧草稿的单人审批，拒绝重复审批人或超过人数的门槛', () => {
-    const legacy = {
+  it('真实流程导入遵循服务端人员标识，示例人员只在本地可用', () => {
+    expect(readWorkflow(exampleWorkflow)).toEqual(exampleWorkflow)
+    expect(readWorkflow(exampleWorkflow, true)).toBeUndefined()
+    const live = {
       ...exampleWorkflow,
-      version: 1,
-      steps: exampleWorkflow.steps.map((step) =>
-        step.config.kind === 'approval'
-          ? { ...step, config: { kind: 'approval', role: step.config.role } }
-          : step,
-      ),
+      steps: exampleWorkflow.steps.map((step) => {
+        const { config } = step
+        if (config.kind !== 'approval' || config.assignment.kind !== 'people') {
+          return step
+        }
+        const ids = config.assignment.ids.map(() => crypto.randomUUID())
+        return { ...step, config: { ...config, assignment: { kind: 'people', ids } } }
+      }),
     }
-    const migrated = readWorkflow(legacy)
-    expect(migrated?.version).toBe(3)
-    expect(migrated?.steps.find(({ id }) => id === 'finance')?.config).toEqual({
-      kind: 'approval',
-      role: 'finance',
-      assignment: { kind: 'people', ids: ['b'] },
-      quorum: 1,
-    })
+    expect(readWorkflow(live, true)).toEqual(live)
+  })
 
+  it('拒绝重复审批人或超过人数的门槛', () => {
     expect(
       readWorkflow(
         changeStep(exampleWorkflow, 'finance', {
@@ -86,28 +85,7 @@ describe('采购审批流', () => {
     ).toBeUndefined()
   })
 
-  it('迁移版本 2 草稿，并按目录解析角色与数量扩展后的审批人', () => {
-    const legacy = {
-      ...exampleWorkflow,
-      version: 2,
-      steps: exampleWorkflow.steps.map((step) => {
-        if (step.config.kind !== 'approval') {
-          return step
-        }
-        const { role, quorum } = step.config
-        return {
-          ...step,
-          config: {
-            kind: 'approval',
-            role,
-            quorum,
-            reviewers: step.config.assignment.kind === 'people' ? step.config.assignment.ids : [],
-          },
-        }
-      }),
-    }
-    expect(readWorkflow(legacy)).toEqual(exampleWorkflow)
-
+  it('按目录解析角色与指定人员，检查会签人数', () => {
     const byRole = {
       kind: 'approval',
       role: 'security',

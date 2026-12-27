@@ -156,9 +156,9 @@ Verluma 是按 **AI 辅助开发（Human + AI）的成本结构**设计的：强
 
 | 约束                          | 要点                                                                                     |
 | :---------------------------- | :--------------------------------------------------------------------------------------- |
-| Node 26 / pnpm `12.30.1`      | 原生 `Temporal` 和类型擦除（`erasableSyntaxOnly: true`）。pnpm 由 `packageManager` 锁定 |
+| Node 26 / pnpm `12.31.0`      | 原生 `Temporal` 和类型擦除（`erasableSyntaxOnly: true`）。pnpm 由 `packageManager` 锁定 |
 | TypeScript `7.1.2`            | 原生 Go 编译器，用 `tsc --noEmit` 检查类型，注册表和 lint 使用公开的 AST 与快照 API                  |
-| Effect `4.2.1`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
+| Effect `4.2.2`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
 | Zod `4.6.7`                   | 用于业务契约、配置与任务载荷校验                       |
 | `@orpc/*`           | `2.0.0-beta.55`，前后端必须经 `catalog:` 锁同一版本                                       |
 | Drizzle             | `drizzle-orm` / `drizzle-kit` 均为 `1.0.0-rc.6`，避免与 `0.45.x` 混用                 |

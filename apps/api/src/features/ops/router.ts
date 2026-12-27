@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { getDashboardOpsStats } from '#features/dashboard/service'
 import { handlerGen } from '#shared/orpc'
@@ -19,7 +19,7 @@ import {
 
 const admOps = implement(adminContract.ops).$context<AppRouterContext>().use(requireAuthMiddleware)
 
-export const adminRouter = admOps.router({
+export const adminRouter = {
   runtimeStatus: admOps.runtimeStatus.handler(
     handlerGen(function* () {
       return yield* getRuntimeStatus()
@@ -70,4 +70,4 @@ export const adminRouter = admOps.router({
       return yield* getDashboardOpsStats(input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.ops, AppRouterContext>

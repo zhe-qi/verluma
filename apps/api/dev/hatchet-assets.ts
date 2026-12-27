@@ -127,7 +127,7 @@ export function embeddedAssets(
   const target = `${platform}_${arch}`
   const hashes = checksums[target]
   if (!hashes) {
-    throw new Error(`Hatchet Embedded 不支持 ${target}，请使用 pnpm setup --workflows`)
+    throw new Error(`Hatchet Embedded 不支持 ${target}，请使用 pnpm run setup --workflows`)
   }
   const sidecar = `hatchet-embedded-sidecar_${target}`
   const pg = `embedded-postgres-binaries-${platform}-${arch === 'arm64' ? 'arm64v8' : arch}`
@@ -149,7 +149,7 @@ export function embeddedAssets(
         })
         if (alpine) {
           throw new Error(
-            'Alpine Linux 请使用 pnpm setup --workflows，防止内置 PG 静默下载其他版本',
+            'Alpine Linux 请使用 pnpm run setup --workflows，防止内置 PG 静默下载其他版本',
           )
         }
       }

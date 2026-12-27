@@ -82,6 +82,20 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     contentSecurityPolicy: isProduction(options.env),
   })
 
+  // 启动时一次性解析基础 Effect Context，供宽事件与所有插件同步复用（消除每请求重复 await runtime.context()）
+  const baseContext = await options.effectRuntime.context()
+
+  // CORS 可在 onRequest 提前结束预检，先注入 X-Trace-Id 并初始化每请求宽事件。
+  const wideEvents = createWideEventHooks(
+    options.wideEventSink,
+    options.effectRuntime,
+    baseContext,
+    options.env.APP_TRUST_TRACEPARENT,
+  )
+  app.addHook('onRequest', wideEvents.onRequest)
+  app.addHook('onResponse', wideEvents.onResponse)
+  app.addHook('onTimeout', wideEvents.onTimeout)
+
   await app.register(fastifyCors, {
     // 浏览器 `Origin` 头从不携带结尾斜杠，白名单必须先归一化，否则配置带 `/` 时 CORS 全量失败。
     origin: [
@@ -108,19 +122,6 @@ export async function createHttpApp(options: CreateHttpAppOptions): Promise<Fast
     ...(options.rateLimitRedis !== undefined ? { redis: options.rateLimitRedis } : {}),
   })
 
-  // 启动时一次性解析基础 Effect Context，供宽事件与所有插件同步复用（消除每请求重复 await runtime.context()）
-  const baseContext = await options.effectRuntime.context()
-
-  // 每请求注入权威 X-Trace-Id + 初始化收集器，请求结束统一吐出 1 条结构化宽事件
-  const wideEvents = createWideEventHooks(
-    options.wideEventSink,
-    options.effectRuntime,
-    baseContext,
-    options.env.APP_TRUST_TRACEPARENT,
-  )
-  app.addHook('onRequest', wideEvents.onRequest)
-  app.addHook('onResponse', wideEvents.onResponse)
-  app.addHook('onTimeout', wideEvents.onTimeout)
   if (options.env.NODE_ENV === 'development') {
     registerDevDetail(app, wideEvents.get)
   }

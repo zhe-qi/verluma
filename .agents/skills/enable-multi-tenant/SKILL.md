@@ -7,8 +7,8 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 
 ## 先读
 
-1. `AGENTS.md` 的「单租户默认与数据权限」「FCIS + 六边形边界」与全中文约定。
-2. `docs/security.md`（双账号隔离 + Opt-in RLS 与迁移红线）。
+1. [核心工程约定](../../../AGENTS.md#核心工程约定)与[模块边界](../../../AGENTS.md#模块边界)。
+2. [数据库与迁移边界](../../../docs/security.md#数据库与迁移边界)。
 3. `libs/db/src/columns.ts` 与 `libs/db/src/schema/rls-opt-in.ts`（唯一允许的 RLS 写法样板）。
 4. `apps/api/src/testing/pglite-harness.ts` 与 `libs/db/src/db.test.ts` 的 Opt-in RLS 回归用例。
 5. `safe-db-migration` 与 `new-vertical-slice` 两个 Skill（迁移门禁与切片四文件定责）。
@@ -37,7 +37,7 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 - 仅新业务切片多租户（现有系统表保持单租户 + 部门数据范围）——推荐起步；
 - 现有系统切片全量多租户化（需评估 `roles`/`departments`/`dicts`/`params`/`audit_logs` 等主干表的租户归属，工作量大且要做存量数据回填）。
 
-**这两个决策未确认前不要写任何 Schema 或路由改造。** 另需确认是否涉及 PII 字段（手机号/身份证/真实姓名），疑似敏感字段先暂停由用户决策，禁止擅自加脱敏。
+**这两个决策未确认前不要写任何 Schema 或路由改造。** 涉及敏感字段时按核心工程约定与用户确认。
 
 ## 执行步骤
 
@@ -65,16 +65,14 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 - **多租户下禁止对租户业务调用 `publishAll`**；`publishAll` 仅限平台级运维通告。
 - **Webhook 租户归属只认验签 payload**，禁止信任 `X-Tenant-Code` 等请求头。
 - **租户事务不跨 Fiber**：跨租户批处理按租户串行或分组，禁止在 `Effect.all` 并发里共享同一事务。
-- **不新增 npm 依赖**；需要时先问用户。配方 A 用随 `better-auth` 一起安装的 `organization` 插件即可。
+- 配方 A 用随 `better-auth` 一起安装的 `organization` 插件即可。
 
 ## 验收
 
+按[验证约定](../../../AGENTS.md#验证)预览并执行跨模块检查，确认类型检查覆盖 `CurrentTenant` 注入，补跑计划中未覆盖的专项测试和门禁。
+
 ```bash
-pnpm gen:check
-pnpm typecheck                                   # CurrentTenant 缺注入在此暴露
 pnpm test <新增/改动的租户隔离测试路径>
-pnpm lint
-pnpm knip
 pnpm --filter @verluma/db db:check-ddl
 pnpm --filter @verluma/db db:comments:check
 pnpm --filter @verluma/authz authz:validate      # 有权限点变更时

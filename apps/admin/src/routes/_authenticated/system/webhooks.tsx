@@ -7,9 +7,7 @@ import { createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/_authenticated/system/webhooks')({
   validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('ops:read'),
-  loader: ({ context, location }) => {
-    void prefetchWebhooksPage(context.queryClient, location.search)
-  },
+  loader: ({ context }) => context.prefetch(prefetchWebhooksPage),
 })
 
 function prefetchWebhooksPage(queryClient: QueryClient, search: unknown) {

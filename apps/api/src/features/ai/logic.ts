@@ -255,43 +255,31 @@ export function replayMessage(
     message.sourceExecutionIds !== null &&
     message.sourceExecutionIds.every((id) => decisions.get(id)?.sourceMatches) &&
     directSourcesVisible
-  const contextUsage = canShowAssistant
-    ? AiContextUsageSchema.safeParse(
-        message.parts.find(
-          (part) =>
-            part && typeof part === 'object' && 'type' in part && part.type === 'context-usage',
-        ),
-      ).data
-    : undefined
-
-  const content =
-    message.role === 'user' || canShowAssistant
-      ? {
-          visibility: 'visible' as const,
-          ...(contextUsage && { contextUsage }),
-          parts: message.parts.flatMap((part) => {
-            const parsed = AiMessageTextPartSchema.safeParse(part)
-            if (!parsed.success || (message.role === 'user' && parsed.data.type !== 'text')) {
-              return []
-            }
-            return [parsed.data]
-          }),
-        }
-      : HIDDEN_HISTORY
+  if (message.role !== 'user' && !canShowAssistant) {
+    return { ...toMessageMetadata(message), content: HIDDEN_HISTORY, toolCards }
+  }
   // 没有工具卡片的回复也可能引用前几轮的业务数据，只有明确无来源的正文可以预览。
-  const cachePreview =
-    (message.role === 'user' ||
-      (canShowAssistant &&
-        message.sourceExecutionIds.length === 0 &&
-        message.finishReason !== null)) &&
-    message.parts.every(
-      (part) =>
-        AiMessageTextPartSchema.safeParse(part).success ||
-        (part && typeof part === 'object' && 'type' in part && part.type === 'context-usage'),
-    )
+  let cachePreview =
+    message.role === 'user' ||
+    (message.sourceExecutionIds?.length === 0 && message.finishReason !== null)
+  const parts: z.output<typeof AiMessageTextPartSchema>[] = []
+  let usage: MessagePart | undefined
+  for (const part of message.parts) {
+    if (part && typeof part === 'object' && 'type' in part && part.type === 'context-usage') {
+      usage ??= part
+      continue
+    }
+    const text = AiMessageTextPartSchema.safeParse(part).data
+    if (!text) {
+      cachePreview = false
+    } else if (canShowAssistant || text.type === 'text') {
+      parts.push(text)
+    }
+  }
+  const contextUsage = canShowAssistant && usage && AiContextUsageSchema.safeParse(usage).data
   return {
     ...toMessageMetadata(message),
-    content,
+    content: { visibility: 'visible', parts, ...(contextUsage && { contextUsage }) },
     toolCards,
     ...(cachePreview && { cachePreview: true as const }),
   }

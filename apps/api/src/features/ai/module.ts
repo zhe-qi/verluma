@@ -14,6 +14,7 @@ const capabilities = createAiCapabilityRegistry(createFeatureAiCapabilities())
 
 export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabilityRegistry> = {
   id: 'ai',
+  registry: { bindings: ['admin:ai'], provider: 'ai' },
   files: [
     '.agents/skills/extend-ai-capability/SKILL.md',
     'apps/api/src/features/ai/**',
@@ -30,14 +31,13 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     'apps/api/src/http/plugins/ai.plugin*.ts',
     'apps/api/src/shared/ai-*.ts',
     'apps/api/src/infra/ai*.ts',
-    'apps/admin/src/config/ai.installed.ts',
     'apps/admin/src/features/ai/**',
     'apps/admin/src/features/ai-audit/**',
     'apps/admin/src/components/ai-elements/**',
     'apps/admin/src/routes/_authenticated/ai-agent.tsx',
     'apps/admin/src/routes/_authenticated/audit/ai.tsx',
     'apps/admin/e2e/ai-*.spec.ts',
-    'scripts/ai-eval*',
+    'scripts/ai/ai-eval*',
   ],
   guardExempt: ['ai_conversations', 'ai_tool_executions'],
   contributes: {
@@ -64,7 +64,7 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     auditRetention: {
       eligibleForDeletion: Effect.fnUntraced(function* (now) {
         const days = yield* capabilities.resolveRetentionDays()
-        return outsideAiRetention(now.subtract({ hours: days * 24 }))
+        return outsideAiRetention(days === null ? null : now.subtract({ hours: days * 24 }))
       }),
       archiveFields: auditArchiveFields,
     },

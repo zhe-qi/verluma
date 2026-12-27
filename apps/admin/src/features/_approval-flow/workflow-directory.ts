@@ -22,17 +22,14 @@ export const directoryRoles = groups.flatMap(([department, roles]) =>
   roles.map((id) => ({ id, department })),
 )
 
-const legacyReviewers: readonly DirectoryReviewer[] = [
+const membersPerRole = 8
+export const directoryReviewers: readonly DirectoryReviewer[] = [
+  // 采购示例中的会签与跨角色复核用同一组人员。
   { id: 'a', department: 'administration', roles: ['manager'] },
   { id: 'b', department: 'finance', roles: ['finance'] },
   { id: 'c', department: 'finance', roles: ['finance', 'budget'] },
   { id: 'd', department: 'finance', roles: ['finance', 'treasury'] },
   { id: 'e', department: 'procurement', roles: ['procurement'] },
-]
-
-const membersPerRole = 8
-export const directoryReviewers: readonly DirectoryReviewer[] = [
-  ...legacyReviewers,
   ...directoryRoles.flatMap(({ id, department }, index) =>
     Array.from({ length: membersPerRole }, (_, offset): DirectoryReviewer => ({
       id: `demo-${String(index * membersPerRole + offset + 1).padStart(3, '0')}`,

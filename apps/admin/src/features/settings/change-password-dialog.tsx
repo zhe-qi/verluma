@@ -61,7 +61,6 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
         void queryClient.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
       }
       toast.success(m.login_password_updated())
-      form.reset()
       onOpenChange(false)
     } catch (error) {
       applyServerError(error, form)
@@ -71,7 +70,15 @@ export function ChangePasswordDialog({ open, onOpenChange }: ChangePasswordDialo
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(next) => {
+        if (!next) {
+          form.reset()
+        }
+      }}
+    >
       <DialogContent data-settings-style={settingsModalStyle} className="lg-subdialog sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.settings_edit_password()}</DialogTitle>

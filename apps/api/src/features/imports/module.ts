@@ -9,6 +9,7 @@ import { presignImportResourceDownload, buildImportTemplate } from './service.ts
 
 export const moduleManifest = {
   id: 'imports',
+  registry: { adminFeature: 'exports' },
   files: [
     'apps/api/src/features/imports/**',
     'libs/contract/src/domains/imports/**',

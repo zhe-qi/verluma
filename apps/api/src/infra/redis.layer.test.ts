@@ -110,7 +110,7 @@ interface FakeRespPubSubServer {
 
 async function createFakeRespPubSubServer(
   initialAccepting: boolean,
-  firstMessage?: string,
+  options?: { readonly firstMessage?: string; readonly ignoreFirstSubscribe?: boolean },
 ): Promise<FakeRespPubSubServer> {
   let accepting = initialAccepting
   let subscribeCount = 0
@@ -154,6 +154,10 @@ async function createFakeRespPubSubServer(
           for (const ch of channels) {
             set.add(ch)
             subscribeCount += 1
+            if (options?.ignoreFirstSubscribe && subscribeCount === 1) {
+              continue
+            }
+            const firstMessage = options?.firstMessage
             const ack = encodeRespArray(['subscribe', ch, set.size])
             socket.write(
               firstMessage === undefined
@@ -796,8 +800,42 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
     }
   })
 
+  it('TCP 已连接但订阅回执超时会自动重连，确认后空闲无需重订', async () => {
+    const server = await createFakeRespPubSubServer(true, { ignoreFirstSubscribe: true })
+    const scope = Scope.makeUnsafe('sequential')
+    const events: string[] = []
+    try {
+      const layer = RedisService.layerLive(`redis://127.0.0.1:${server.port}`, {
+        subscribeAttemptTimeoutMs: 100,
+        subscribeInitialBackoffMs: 20,
+      })
+      const redis = Context.get(
+        await Effect.runPromise(Layer.buildWithScope(layer, scope)),
+        RedisService,
+      )
+      await Effect.runPromise(
+        redis
+          .subscribeScoped(
+            'sessions',
+            (message) => events.push(message),
+            () => events.push('ack'),
+          )
+          .pipe(Effect.provideService(Scope.Scope, scope)),
+      )
+      await waitUntil(() => events.includes('ack'), 1_500)
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      server.publishToSubscribers('sessions', 'notice')
+      await waitUntil(() => events.includes('notice'))
+      assert.deepStrictEqual(events, ['ack', 'notice'])
+      assert.strictEqual(server.getSubscribeCount(), 2)
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void))
+      await server.close()
+    }
+  })
+
   it('订阅回执与首条消息在同一帧读取时，首次连接和重连均先复核再投递', async () => {
-    const server = await createFakeRespPubSubServer(true, 'notice')
+    const server = await createFakeRespPubSubServer(true, { firstMessage: 'notice' })
     const scope = Scope.makeUnsafe('sequential')
     const events: string[] = []
     let rejectConfirmation = false

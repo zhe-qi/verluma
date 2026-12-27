@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { Context, Effect, Exit, Fiber, Layer, Option, type Scope } from 'effect'
 import { Redis } from 'ioredis'
 import {
@@ -25,6 +27,13 @@ export interface CacheJsonOptions {
   readonly ttlSeconds: number
   /** 未命中（返回 `null`）时的短空值缓存 TTL（秒），默认 60s */
   readonly nullTtlSeconds?: number
+}
+
+interface CacheFillOptions extends CacheJsonOptions {
+  /** 回源期间发生失效时，仅将结果交还原请求。 */
+  readonly canStore?: () => boolean
+  /** 其他实例已删除或替换回填凭证，本机排队的请求需要重新读取。 */
+  readonly onLeaseLost?: () => void
 }
 
 export interface LockOptions {
@@ -134,7 +143,7 @@ export interface RedisServiceShape {
   readonly getOrSetJson: <T, E, R>(
     key: string,
     schema: z.ZodType<T>,
-    options: CacheJsonOptions,
+    options: CacheFillOptions,
     loader: Effect.Effect<T | null, E, R>,
   ) => Effect.Effect<T | null, E | AppError, R>
   /**
@@ -297,16 +306,19 @@ export interface RedisLiveOptions {
   readonly subscribeMaxBackoffMs?: number
 }
 
-/**
- * 单次 Redis RTT 原子读取全局版本号、单用户版本号与对应权限主体缓存的 Lua 脚本。
- * 通过 `ioredis.defineCommand` 注册，底层自动走 `EVALSHA` 缓存脚本字节码。
- */
 const INCR_WITH_EXPIRE_LUA = `
 local c = redis.call('INCR', KEYS[1])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
 return c
 `
 
+const FILL_CACHE_LUA = `
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+return 1
+`
+
+/** 单次 RTT 读取全局版本号、单用户版本号与权限主体缓存，由 ioredis 注册。 */
 const GET_PRINCIPAL_CACHE_LUA = `
 local globalVer = tonumber(redis.call('GET', KEYS[1]))
 if not globalVer then
@@ -551,6 +563,12 @@ export function makeCommonRedisHelpers(
     readonly mget?: RedisServiceShape['mget']
     readonly getDel: RedisServiceShape['getDel']
     readonly set: RedisServiceShape['set']
+    readonly fillCache: (
+      key: string,
+      lease: string,
+      value: string,
+      ttlSeconds: number,
+    ) => Effect.Effect<boolean, AppError>
     readonly del: RedisServiceShape['del']
     readonly incr: RedisServiceShape['incr']
     readonly incrWithExpire: RedisServiceShape['incrWithExpire']
@@ -570,7 +588,7 @@ export function makeCommonRedisHelpers(
   const getOrSetJson: RedisServiceShape['getOrSetJson'] = <T, E, R>(
     key: string,
     schema: z.ZodType<T>,
-    options: CacheJsonOptions,
+    options: CacheFillOptions,
     loader: Effect.Effect<T | null, E, R>,
   ) =>
     Effect.gen(function* () {
@@ -578,7 +596,8 @@ export function makeCommonRedisHelpers(
       if (cached === NULL_CACHE_VALUE) {
         return null
       }
-      if (cached !== null) {
+      const pending = options.canStore && cached?.startsWith('loading:') ? cached : undefined
+      if (cached !== null && !pending) {
         const parsedJson = yield* Effect.try(() => JSON.parse(cached) as unknown).pipe(
           Effect.option,
         )
@@ -588,18 +607,35 @@ export function makeCommonRedisHelpers(
             return validated.data
           }
         }
-        // 忽略原因：脏键清除失败仍须回源，不能返回未校验值。
-        yield* base.del(key).pipe(Effect.ignore)
+        if (!options.canStore) {
+          // 忽略原因：脏键清除失败仍须回源，不能返回未校验值。
+          yield* base.del(key).pipe(Effect.ignore)
+        }
       }
 
+      // 仅在可失效缓存未命中时占用原键。删除键也会撤销其他实例的回填资格。
+      // 多实例并发回源共用凭证，先完成的一方写入，避免轮流覆盖占位导致持续未命中。
+      if (options.canStore?.() === false) {
+        return yield* loader
+      }
+      const lease = pending ?? (options.canStore ? `loading:${randomUUID()}` : undefined)
+      if (lease && !pending) {
+        yield* base.set(key, lease, 30)
+      }
       const loaded = yield* loader
-      if (loaded === null) {
-        const nullTtl = options.nullTtlSeconds ?? DEFAULT_NULL_CACHE_TTL_SECONDS
-        yield* base.set(key, NULL_CACHE_VALUE, nullTtl)
-        return null
+      if (options.canStore?.() === false) {
+        return loaded
       }
-
-      yield* base.set(key, JSON.stringify(loaded), options.ttlSeconds)
+      const value = loaded === null ? NULL_CACHE_VALUE : JSON.stringify(loaded)
+      const ttl =
+        loaded === null
+          ? (options.nullTtlSeconds ?? DEFAULT_NULL_CACHE_TTL_SECONDS)
+          : options.ttlSeconds
+      if (!lease) {
+        yield* base.set(key, value, ttl)
+      } else if (!(yield* base.fillCache(key, lease, value, ttl))) {
+        options.onLeaseLost?.()
+      }
       return loaded
     })
 
@@ -751,6 +787,11 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
               },
               catch: (cause) =>
                 mapRedisError(cause, `Redis SET(${redactRedisKeyForLog(key)}) 失败`),
+            }),
+          fillCache: (key, lease, value, ttl) =>
+            Effect.tryPromise({
+              try: async () => (await client.eval(FILL_CACHE_LUA, 1, key, lease, value, ttl)) === 1,
+              catch: (cause) => mapRedisError(cause, 'Redis 缓存回填失败'),
             }),
           del: (...keys) =>
             Effect.tryPromise({
@@ -1017,6 +1058,8 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
                   const dup = client.duplicate({
                     lazyConnect: true,
                     connectTimeout: attemptTimeoutMs,
+                    // TCP 建连后仍可能等不到订阅回执。ioredis 仅在有待回复命令时计时。
+                    socketTimeout: attemptTimeoutMs,
                     autoResubscribe: false,
                     autoResendUnfulfilledCommands: false,
                     maxRetriesPerRequest: null,

@@ -33,9 +33,6 @@ export function ShortcutControl({ id }: { readonly id: AppHotkeyId }) {
       if (key?.toLowerCase() === SIDEBAR_KEYBOARD_SHORTCUT && (ctrl || meta) && !shift) {
         return m.settings_shortcut_conflict({ action: m.settings_shortcut_sidebar() })
       }
-      if (alt && shift && key === 'F') {
-        return m.settings_shortcut_conflict({ action: m.nav_exit_full_content() })
-      }
       if (alt && !ctrl && !meta && !shift && key === 'T') {
         return m.settings_shortcut_conflict({ action: m.settings_notification_toast() })
       }

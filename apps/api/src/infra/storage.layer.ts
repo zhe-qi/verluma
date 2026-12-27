@@ -23,6 +23,7 @@ import { type AppEnv } from './env.ts'
 import {
   assertSafeObjectKey,
   normalizeObjectEtag,
+  normalizeVersionId,
   objectVersionConflict,
 } from './storage-object.ts'
 import { storageStreams, type StorageStreams } from './storage-stream.ts'
@@ -202,10 +203,6 @@ function isS3NotFoundError(cause: unknown): boolean {
     err?.name === 'NoSuchVersion' ||
     err?.$metadata?.httpStatusCode === 404
   )
-}
-
-function normalizeVersionId(versionId: string | undefined): string | null {
-  return versionId && versionId !== 'null' ? versionId : null
 }
 
 /** 删除指定键的版本和删除标记，避免已签发的版本 URL 在回收后仍能下载。 */

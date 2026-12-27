@@ -17,7 +17,6 @@ const ToolTrendChart = lazy(() => import('./tool-trend-chart'))
 
 export type AiToolTarget = {
   readonly pathname: string
-  readonly search?: { readonly keyword?: string; readonly status?: string }
 }
 
 const fields = {
@@ -87,20 +86,16 @@ const metricCountUnits = {
 
 type Row = Record<string, unknown>
 
-function record(value: unknown): Row | undefined {
+function isRow(value: unknown): value is Row {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? Object.fromEntries(Object.entries(value))
-    : undefined
+}
+
+function record(value: unknown): Row | undefined {
+  return isRow(value) ? value : undefined
 }
 
 function records(value: unknown): Row[] {
-  if (!Array.isArray(value)) {
-    return []
-  }
-  return value.flatMap((item) => {
-    const row = record(item)
-    return row ? [row] : []
-  })
+  return Array.isArray(value) ? value.filter(isRow) : []
 }
 
 function descriptor(name: string) {
@@ -141,9 +136,11 @@ export function getToolLabel(name: string, args?: unknown) {
   )
 }
 
+const numberFormat = new Intl.NumberFormat()
+
 function formatCell(field: Field, value: unknown) {
   if (typeof value === 'number') {
-    return new Intl.NumberFormat().format(value)
+    return numberFormat.format(value)
   }
   if (typeof value === 'string') {
     if (field === 'createdAt') {
@@ -186,7 +183,7 @@ export function ToolResultCards({
   if (toolName === 'queryUsers' && data.status === 'department_required') {
     return <p className="text-muted-foreground px-2 text-xs">{m.ai_tool_department_required()}</p>
   }
-  const input = record(record(args)?.input ?? args)
+  const input = record(args)
   const [, defaultPath, columns] = config
   const pathname =
     toolName === 'queryOpsStatus' && input?.kind === 'webhooks'
@@ -224,7 +221,7 @@ export function ToolResultCards({
           {total !== undefined && (
             <div>
               <dt className="text-muted-foreground">{m.ai_metric_total()}</dt>
-              <dd className="font-medium tabular-nums">{new Intl.NumberFormat().format(total)}</dd>
+              <dd className="font-medium tabular-nums">{numberFormat.format(total)}</dd>
             </div>
           )}
         </dl>
@@ -282,15 +279,7 @@ export function ToolResultCards({
             variant="ghost"
             size="sm"
             className="ms-auto"
-            onClick={() =>
-              onOpen({
-                pathname,
-                search: {
-                  keyword: typeof input?.keyword === 'string' ? input.keyword : undefined,
-                  status: typeof input?.status === 'string' ? input.status : undefined,
-                },
-              })
-            }
+            onClick={() => onOpen({ pathname })}
           >
             {m.ai_tool_open()} <ArrowUpRight />
           </Button>

@@ -284,10 +284,21 @@ function backup(ctx, dir, values) {
 }
 
 function requireInstalled(record, selection) {
-  // 兼容第一版只有 selection 和可选 images 的记录。过渡记录不写顶层 selection，
-  // 避免回到旧版工具后把迁移中的卷误当作成功版本。
-  if (!record || (Object.hasOwn(record, 'status') && record.status !== 'installed')) {
+  if (record?.status === 'in-progress') {
     throw new Error('安装、升级或恢复尚未完成。请保持停机并由上一次完整备份恢复至独立新卷')
+  }
+  if (record?.status !== 'installed') {
+    throw new Error('缺少有效的安装完成记录，请用原发布包核实安装状态和备份')
+  }
+  const { images } = record
+  if (
+    !images ||
+    typeof images !== 'object' ||
+    Array.isArray(images) ||
+    Object.keys(images).length === 0 ||
+    Object.values(images).some((id) => typeof id !== 'string' || !/^sha256:[0-9a-f]{64}$/.test(id))
+  ) {
+    throw new Error('安装记录的镜像清单缺失或无效，请核对原发布包和完整备份')
   }
   if (!isDeepStrictEqual(record.selection, selection)) {
     throw new Error('部署预设与既有卷不符，请使用独立的新环境迁移')
@@ -544,7 +555,7 @@ async function main() {
       images[image] = identify()
     }
   }
-  if (command === 'start' && installed.images && !isDeepStrictEqual(installed.images, images)) {
+  if (command === 'start' && !isDeepStrictEqual(installed.images, images)) {
     throw new Error('服务镜像与安装记录不符。恢复需使用原发布包，升级请执行 upgrade')
   }
   if (command === 'upgrade') {

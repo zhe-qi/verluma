@@ -44,21 +44,23 @@ const { registry } = defineRegistry(catalog, {
     Trend: ({ props }) => {
       const [range, setRange] = useState<DashboardRange>(props.range)
       return (
-        <TrendCard
-          scoped={false}
-          rangePicker={<DashboardRangePicker range={range} onChange={setRange} />}
-          trend={{
-            totalOperations: 76,
-            totalLogins: 2,
-            delta: 0,
-            granularity: 'day',
-            footnote: '按日统计',
-            points: [
-              { bucketKey: '2026-12-01', label: '12月1日', operations: 35, logins: 1 },
-              { bucketKey: '2026-12-02', label: '12月2日', operations: 41, logins: 1 },
-            ],
-          }}
-        />
+        <>
+          <DashboardRangePicker range={range} onChange={setRange} />
+          <TrendCard
+            scoped={false}
+            trend={{
+              totalOperations: 76,
+              totalLogins: 2,
+              delta: 0,
+              granularity: 'day',
+              footnote: '按日统计',
+              points: [
+                { bucketKey: '2026-12-01', label: '12月1日', operations: 35, logins: 1 },
+                { bucketKey: '2026-12-02', label: '12月2日', operations: 41, logins: 1 },
+              ],
+            }}
+          />
+        </>
       )
     },
   },

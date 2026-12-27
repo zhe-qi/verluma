@@ -2,6 +2,8 @@ export {
   RegistryValidationError,
   moduleNamespaceConventions,
   registryOutputPaths,
+  isBindingOutput,
+  readApplicationIndex,
   readDomainIndex,
   syncRegistries,
   templateOutputPaths,

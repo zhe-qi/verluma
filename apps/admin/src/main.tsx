@@ -12,7 +12,13 @@ import { getLocale } from '@/paraglide/runtime.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
-import { QueryCache, QueryClient, QueryClientProvider, noop } from '@tanstack/react-query'
+import {
+  QueryCache,
+  QueryClient,
+  QueryClientProvider,
+  matchQuery,
+  noop,
+} from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
@@ -48,7 +54,7 @@ const queryClient = new QueryClient({
     },
   },
   queryCache: new QueryCache({
-    onError: (error) => {
+    onError: (error, query) => {
       const status = getRequestErrorStatus(error)
       if (status === 401) {
         if (handlingUnauthorized || isSigningOut()) {
@@ -74,7 +80,11 @@ const queryClient = new QueryClient({
         return
       }
       if (status === 403) {
-        void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
+        // 权限投影本身也可能被拒，不能让活跃的 auth.me 查询反复触发自身。
+        const profile = { queryKey: orpc.auth.me.key() }
+        if (!matchQuery(profile, query)) {
+          void queryClient.invalidateQueries(profile)
+        }
         applyServerError(error)
         return
       }

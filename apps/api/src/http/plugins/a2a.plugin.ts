@@ -1,6 +1,8 @@
+import { once } from 'node:events'
+
 import { ORPCError } from '@orpc/client'
 import { createRouterClient, implement } from '@orpc/server'
-import { type Context } from 'effect'
+import { Context, Option } from 'effect'
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { z } from 'zod'
 
@@ -9,6 +11,7 @@ import { createExportJob, getA2aExportJob, listA2aExportJobs } from '#features/e
 import { appError } from '#shared/errors'
 import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor, handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
+import { SseHubService } from '#shared/sse-hub'
 import {
   ExportDownloadOutputSchema,
   ExportJobSchema,
@@ -30,6 +33,7 @@ const A2A_PATH = '/api/a2a'
 const A2A_VERSION = '1.0'
 const A2A_MEDIA_TYPE = 'application/a2a+json'
 const EXPORT_SKILL = 'export-dicts-csv'
+const WAIT_TIMEOUT_MS = 25_000
 
 const SendMessageSchema = z.object({
   message: z.object({
@@ -41,6 +45,7 @@ const SendMessageSchema = z.object({
   }),
   configuration: z
     .object({
+      returnImmediately: z.boolean().optional(),
       pushNotificationConfig: z.unknown().optional(),
     })
     .optional(),
@@ -136,6 +141,7 @@ const listExports = implement({
 interface A2aPluginOptions extends HttpContextDeps {
   readonly baseContext: Context.Context<never>
   readonly publicUrl: string
+  readonly shutdownSignal?: AbortSignal
 }
 
 function toTask(job: ExportJob, download?: ExportDownloadOutput) {
@@ -200,6 +206,12 @@ const HTTP_ERROR_STATUS = new Map([
 ])
 
 export async function a2aPlugin(app: FastifyInstance, options: A2aPluginOptions): Promise<void> {
+  const hub = Option.getOrUndefined(Context.getOption(options.baseContext, SseHubService))
+  const closing = new AbortController()
+  app.addHook('preClose', async () => closing.abort())
+  const shutdown = options.shutdownSignal
+    ? AbortSignal.any([closing.signal, options.shutdownSignal])
+    : closing.signal
   app.addContentTypeParser(
     A2A_MEDIA_TYPE,
     { parseAs: 'string' },
@@ -285,6 +297,21 @@ export async function a2aPlugin(app: FastifyInstance, options: A2aPluginOptions)
         ) as AppRouterContext,
         interceptors,
       })
+      const readTask = async (
+        id: string,
+        options: ReturnType<typeof callOptions>,
+        signal: AbortSignal,
+      ) => {
+        const job = await createRouterClient(readExport, options)({ id }, { signal })
+        const download =
+          job.status === 'succeeded'
+            ? await createRouterClient(exportsAdminRouter.presignDownload, options)(
+                { id },
+                { signal },
+              )
+            : undefined
+        return toTask(job, download)
+      }
 
       api.get('/tasks', async (request, reply) => {
         const parsed = ListTasksQuerySchema.safeParse(request.query)
@@ -347,8 +374,83 @@ export async function a2aPlugin(app: FastifyInstance, options: A2aPluginOptions)
           interceptors: submitInterceptors,
           context: { ...options.context, a2aMessageId: message.messageId },
         })
-        const job = await submit({ jobType: 'dicts', format: 'csv' }, { signal: request.signal })
-        return { task: toTask(job) }
+        // POST 读端在正文解析后就可能关闭，等待期间以响应连接和停机信号为准。
+        const disconnected = new AbortController()
+        reply.raw.once('close', () => {
+          if (!reply.raw.writableFinished) {
+            disconnected.abort()
+          }
+        })
+        if (reply.raw.destroyed) {
+          disconnected.abort()
+        }
+        const signal = AbortSignal.any([disconnected.signal, shutdown])
+        const job = await submit({ jobType: 'dicts', format: 'csv' }, { signal })
+        if (configuration?.returnImmediately) {
+          return { task: toTask(job) }
+        }
+
+        // 幂等重放返回提交时的快照。先订阅再查当前状态，避免错过刚提交就完成的任务。
+        const ready = new AbortController()
+        const wake = () => ready.abort()
+        const unsubscribe = hub?.subscribe(
+          job.ownerId,
+          ({ event, data }) => {
+            if (
+              data['jobId'] === job.id &&
+              (event === 'export.completed' || event === 'export.failed')
+            ) {
+              wake()
+            }
+          },
+          { onDisconnect: wake, onRecheck: wake },
+        )
+        try {
+          // 通知只唤醒等待者。每次回读都重新验证 Bearer、当前权限及任务归属。
+          const { resolveIdentity } = options.context
+          const fresh = {
+            ...options,
+            context: {
+              ...options.context,
+              resolveIdentity: resolveIdentity && (() => resolveIdentity(true)),
+            },
+          }
+          const readTerminal = async () => {
+            const task = await readTask(job.id, fresh, signal)
+            const { state } = task.status
+            return state === TASK_STATES.succeeded || state === TASK_STATES.failed ? { task } : null
+          }
+          const current = await readTerminal()
+          if (current) {
+            return current
+          }
+          if (!unsubscribe) {
+            return sendError(reply, 503, 'UNAVAILABLE', '等待通道繁忙，请使用原 messageId 重试')
+          }
+          const timeout = AbortSignal.timeout(WAIT_TIMEOUT_MS)
+          const resume = AbortSignal.any([signal, ready.signal, timeout])
+          if (!resume.aborted) {
+            await once(resume, 'abort')
+          }
+          if (!signal.aborted) {
+            // 跨实例通知可能丢失，等到超时也要再查一次。
+            const latest = await readTerminal()
+            if (latest) {
+              return latest
+            }
+            if (timeout.aborted) {
+              return sendError(
+                reply,
+                504,
+                'DEADLINE_EXCEEDED',
+                '任务仍在处理，请使用原 messageId 重试',
+              )
+            }
+          }
+          return sendError(reply, 503, 'UNAVAILABLE', '等待中断，请使用原 messageId 重试')
+        } finally {
+          unsubscribe?.()
+        }
       })
 
       api.get('/tasks/:id', async (request, reply) => {
@@ -356,17 +458,7 @@ export async function a2aPlugin(app: FastifyInstance, options: A2aPluginOptions)
         if (!parsed.success) {
           return taskMissing(reply)
         }
-        const options = callOptions(request, reply)
-        const job = await createRouterClient(readExport, options)(parsed.data, {
-          signal: request.signal,
-        })
-        const download =
-          job.status === 'succeeded'
-            ? await createRouterClient(exportsAdminRouter.presignDownload, options)(parsed.data, {
-                signal: request.signal,
-              })
-            : undefined
-        return toTask(job, download)
+        return readTask(parsed.data.id, callOptions(request, reply), request.signal)
       })
 
       api.post('/tasks/:id(^[0-9a-fA-F-]+)::cancel', async (request, reply) => {

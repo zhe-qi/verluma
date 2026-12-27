@@ -93,8 +93,9 @@ const noticePublishedEvent = (notice: Notice): SseEventMessage => ({
   },
 })
 
-/** 事务提交后，由每个 SSE 实例在本机在线用户中查询公告受众。 */
+/** 提交后先清理未读缓存，避免收到推送的客户端立即回查到旧计数。 */
 const schedulePublishBroadcast = Effect.fnUntraced(function* (db: DbServiceShape, notice: Notice) {
+  yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
   const maybeHub = yield* Effect.serviceOption(SseHubService)
   if (Option.isNone(maybeHub)) {
     return
@@ -258,7 +259,7 @@ export const prepareNoticeApproval = Effect.fn('notices.prepareApproval')(functi
   businessId: string
   actorId: string
 }) {
-  if (!UuidSchema.safeParse(businessId).success) {
+  if (!UuidSchema.validate(businessId)) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '公告发布审批需要公告 ID' })
   }
   yield* lockApprovalBusinessActor(actorId, 'notice:write')
@@ -338,7 +339,6 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
         afterSnapshot: approval ? { ...dto, approvalInstanceId: approval.instanceId } : dto,
       })
       yield* schedulePublishBroadcast(db, dto)
-      yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
       return dto
     }),
   )

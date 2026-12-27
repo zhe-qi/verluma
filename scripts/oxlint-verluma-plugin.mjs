@@ -268,6 +268,108 @@ function bindingDefinition(context, identifier) {
   }
 }
 
+// 业务代码可能把执行函数交给回调，检查取值位置即可，无需在每次调用时重复报告。
+function featureRuntimeBoundary(context, nestedCall) {
+  const runner = /^run(?:(?:Sync|Promise)(?:Exit)?|Fork|Callback)(?:With)?$/
+  function check(node, receiver, method) {
+    if (
+      (receiver === 'effect/ManagedRuntime' && method === 'make') ||
+      ((receiver === 'effect/Effect' || receiver === 'runtime') && runner.test(method))
+    ) {
+      context.report({
+        node,
+        message: '业务切片应返回 Effect，由应用入口或适配器执行并管理 Runtime 生命周期。',
+      })
+    }
+  }
+
+  function receiverOf(expression, seen = new Set()) {
+    const node = unwrapExpression(expression)
+    if (node?.type === 'MemberExpression') {
+      const name = memberName(node)
+      if (receiverOf(node.object, seen) === 'effect') {
+        return 'effect/' + name
+      }
+      return name === 'runtime' || (typeof name === 'string' && name.endsWith('Runtime'))
+        ? 'runtime'
+        : undefined
+    }
+    if (node?.type !== 'Identifier') {
+      return
+    }
+    const binding = bindingDefinition(context, node)
+    const decl = binding?.node
+    if (decl?.type === 'ImportNamespaceSpecifier') {
+      return binding.parent.source.value
+    }
+    if (decl?.type === 'ImportSpecifier' && binding.parent.source.value === 'effect') {
+      return 'effect/' + decl.imported.name
+    }
+    if (decl?.type === 'VariableDeclarator' && !seen.has(decl)) {
+      seen.add(decl)
+      const source = receiverOf(decl.init, seen)
+      if (decl.id.type === 'ObjectPattern' && source === 'effect') {
+        const key = decl.id.properties.find((p) => p.value?.name === node.name)?.key
+        return 'effect/' + (key?.name ?? key?.value)
+      }
+      if (source) {
+        return source
+      }
+    }
+    return node.name === 'runtime' || node.name.endsWith('Runtime') ? 'runtime' : undefined
+  }
+
+  function checkPattern(pattern, receiver) {
+    for (const prop of pattern.properties) {
+      if (prop.type !== 'Property') {
+        continue
+      }
+      const key = prop.computed ? prop.key.value : (prop.key.name ?? prop.key.value)
+      if (receiver === 'effect' && prop.value.type === 'ObjectPattern') {
+        checkPattern(prop.value, 'effect/' + key)
+      } else {
+        check(prop, receiver, key)
+      }
+    }
+  }
+
+  return {
+    ImportSpecifier(node) {
+      if (node.importKind !== 'type' && node.parent.importKind !== 'type') {
+        check(node, node.parent.source.value, node.imported.name)
+      }
+    },
+    ExportSpecifier(node) {
+      if (node.exportKind !== 'type' && node.parent.exportKind !== 'type') {
+        check(node, node.parent.source?.value, node.local.name)
+      }
+    },
+    MemberExpression(node) {
+      const name = memberName(node)
+      if (
+        node.parent.type === 'CallExpression' &&
+        node.parent.callee === node &&
+        nestedCall(node)
+      ) {
+        return
+      }
+      if (name === 'make' || runner.test(name)) {
+        check(node, receiverOf(node.object), name)
+      }
+    },
+    VariableDeclarator(node) {
+      if (node.id.type === 'ObjectPattern') {
+        checkPattern(node.id, receiverOf(node.init))
+      }
+    },
+    AssignmentExpression(node) {
+      if (node.left.type === 'ObjectPattern') {
+        checkPattern(node.left, receiverOf(node.right))
+      }
+    },
+  }
+}
+
 const SPREADSHEET_OPERATIONS = new Map([
   ['inspectWorkbook', 1],
   ['readRows', 1],
@@ -1290,12 +1392,14 @@ const plugin = {
       meta: {
         type: 'problem',
         docs: {
-          description:
-            'Disallow calling runPromise/runPromiseExit inside Effect.gen or Effect.tryPromise/Effect.promise callbacks.',
+          description: '业务切片禁止执行 Effect，适配器禁止在 Effect 内嵌套执行。',
         },
         schema: [],
       },
       create(context) {
+        const path = currentFilename(context).replaceAll('\\', '/')
+        const feature =
+          /(?:^|\/)apps\/api\/src\/features\/.+\.ts$/.test(path) && !/\.(test|spec)\.ts$/.test(path)
         const RUN_METHODS = new Set([
           'runPromise',
           'runPromiseExit',
@@ -1368,7 +1472,15 @@ const plugin = {
           fnStack.pop()
         }
 
+        const nestedCall = (callee) =>
+          fnStack.at(-1) === true &&
+          callee.type === 'MemberExpression' &&
+          !callee.computed &&
+          callee.property.type === 'Identifier' &&
+          RUN_METHODS.has(callee.property.name)
+
         return {
+          ...(feature ? featureRuntimeBoundary(context, nestedCall) : {}),
           FunctionExpression: enterFn,
           'FunctionExpression:exit': exitFn,
           ArrowFunctionExpression: enterFn,
@@ -1376,16 +1488,7 @@ const plugin = {
           FunctionDeclaration: enterFn,
           'FunctionDeclaration:exit': exitFn,
           CallExpression(node) {
-            if (fnStack.length === 0 || fnStack[fnStack.length - 1] !== true) {
-              return
-            }
-            const callee = node.callee
-            if (
-              callee.type === 'MemberExpression' &&
-              !callee.computed &&
-              callee.property.type === 'Identifier' &&
-              RUN_METHODS.has(callee.property.name)
-            ) {
+            if (nestedCall(node.callee)) {
               context.report({
                 node,
                 message:

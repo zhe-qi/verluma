@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -34,15 +34,15 @@ export const publicRouter = pubDicts.router({
   ),
 })
 
-export const clientRouter = cliDicts.router({
+export const clientRouter = {
   getByCode: cliDicts.getByCode.handler(
     handlerGen(function* ({ input }) {
       return yield* getPublicDictByCode(input.code)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof clientContract.dicts, AppRouterContext>
 
-export const adminRouter = admDicts.router({
+export const adminRouter = {
   list: admDicts.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listDictTypes(input)
@@ -93,4 +93,4 @@ export const adminRouter = admDicts.router({
       return yield* removeDictItem(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.dicts, AppRouterContext>

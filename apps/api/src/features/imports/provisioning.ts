@@ -13,7 +13,7 @@ import { type TransferPolicy } from '#infra/transfer-policy'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
-import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { reauthorizeActor } from '#shared/principal-loader'
 import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { USER_IMPORT_FIELDS, USER_IMPORT_HEADERS, type UserImportIssue } from '@verluma/contract'
@@ -98,25 +98,9 @@ export const invalidValidation = () =>
 export const authorizeImportOwner = Effect.fnUntraced(function* (job: ImportJobRow, lock = false) {
   const principal = lock
     ? yield* lockApprovalBusinessActor(job.ownerId, 'import:create')
-    : yield* loadPrincipalFromDb(job.ownerId, true)
-  if (!principal) {
-    return yield* appError('UNAUTHORIZED')
-  }
-  if (principal.isDisabled) {
-    return yield* appError('ACCOUNT_DISABLED')
-  }
-  if (principal.mustChangePassword) {
-    return yield* appError('PASSWORD_CHANGE_REQUIRED')
-  }
+    : yield* reauthorizeActor(job.ownerId, 'import:create')
   const authz = yield* AuthzService
-  for (const action of [
-    'import:create',
-    'import:read',
-    IMPORT_JOB_WRITE_PERMISSION[job.jobType],
-  ] as const) {
-    if (lock && action === 'import:create') {
-      continue
-    }
+  for (const action of ['import:read', IMPORT_JOB_WRITE_PERMISSION[job.jobType]] as const) {
     yield* authz.authorize({
       principal: toAuthzPrincipalSlice(principal),
       action,

@@ -10,7 +10,7 @@ import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { CurrentActor } from '#shared/request-context'
+import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createRowMapper } from '#shared/row-types'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -198,8 +198,8 @@ const currentReadActor = Effect.fnUntraced(function* () {
   return principal
 })
 
-const approvalAccess = Effect.fnUntraced(function* () {
-  const actor = yield* currentReadActor()
+const approvalAccess = Effect.fnUntraced(function* (lockedActor?: AuthenticatedUser) {
+  const actor = lockedActor ?? (yield* currentReadActor())
   const authz = yield* AuthzService
   const registry = yield* ModuleRegistry
   const allowed = yield* authz.evaluateAllowedActions(
@@ -302,6 +302,47 @@ function visibleInstances(d: DrizzleDb, access: ApprovalAccess, now: Temporal.In
     .union(assignedInstances(d, access, now, false))
 }
 
+function visibleInstanceWhere(
+  d: DrizzleDb,
+  access: ApprovalAccess,
+  now: Temporal.Instant,
+  id: string,
+) {
+  return and(
+    eq(approvalInstances.id, id),
+    or(
+      eq(approvalInstances.applicantId, access.userId),
+      inArray(approvalInstances.id, handledInstances(d, access.userId, id)),
+      inArray(approvalInstances.id, assignedInstances(d, access, now, false, id)),
+    ),
+  )
+}
+
+/** 与详情共用可见性条件。重试已锁定申请和操作者，无需再读节点、投票与时间线。 */
+export const assertInstanceReadable = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  instance: { id: string; applicantId: string },
+) {
+  const access = yield* approvalAccess(actor)
+  if (!access.canRead) {
+    return yield* appError('FORBIDDEN', { action: 'approval:read' })
+  }
+  if (actor.id === instance.applicantId) {
+    return
+  }
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const [visible] = yield* db.use((d) =>
+    d
+      .select({ id: approvalInstances.id })
+      .from(approvalInstances)
+      .where(visibleInstanceWhere(d, access, now, instance.id)),
+  )
+  if (!visible) {
+    return yield* appError('NOT_FOUND', { resource: '审批实例' })
+  }
+})
+
 export const list = Effect.fn('approvals.list')(function* (
   input: z.output<typeof ListApprovalInstancesSchema>,
 ) {
@@ -391,16 +432,7 @@ export const detail = Effect.fn('approvals.detail')(
           approvalActiveDefinitions,
           eq(approvalActiveDefinitions.businessType, approvalInstances.businessType),
         )
-        .where(
-          and(
-            eq(approvalInstances.id, id),
-            or(
-              eq(approvalInstances.applicantId, access.userId),
-              inArray(approvalInstances.id, handledInstances(d, access.userId, id)),
-              inArray(approvalInstances.id, assignedInstances(d, access, now, false, id)),
-            ),
-          ),
-        )
+        .where(visibleInstanceWhere(d, access, now, id))
         .for('share', { of: approvalInstances })
     })
     if (!record) {

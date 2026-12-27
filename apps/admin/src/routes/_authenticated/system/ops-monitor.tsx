@@ -5,9 +5,7 @@ import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/system/ops-monitor')({
   beforeLoad: requireRoutePermission('ops:read'),
-  loader: ({ context }) => {
-    void prefetchOpsMonitorPage(context.queryClient)
-  },
+  loader: ({ context }) => context.prefetch(prefetchOpsMonitorPage),
 })
 
 function prefetchOpsMonitorPage(queryClient: QueryClient) {

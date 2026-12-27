@@ -1,4 +1,4 @@
-import { Effect, type Exit, Option } from 'effect'
+import { Effect, Exit, Option } from 'effect'
 import { type z } from 'zod'
 
 import { CurrentTx } from '#infra/db.layer'
@@ -51,9 +51,8 @@ export const cachedJson = <T, E, R>(
       return yield* loader
     }
     const redis = maybeRedis.value
-    const jitteredOptions = withJitteredOptions(options)
-
-    const execute = () =>
+    let leaseLost = false
+    const execute = (canStore: () => boolean) =>
       Effect.gen(function* () {
         let exit: Exit.Exit<T | null, E> | undefined
         const runLoaderOnce = Effect.gen(function* () {
@@ -65,41 +64,55 @@ export const cachedJson = <T, E, R>(
           return yield* nextExit
         })
         return yield* redis
-          .getOrSetJson(key, schema, jitteredOptions, runLoaderOnce)
+          .getOrSetJson(
+            key,
+            schema,
+            {
+              ...withJitteredOptions(options),
+              canStore,
+              onLeaseLost: () => {
+                leaseLost = true
+              },
+            },
+            runLoaderOnce,
+          )
           .pipe(Effect.catch(() => runLoaderOnce))
       })
 
     const inFlightCacheLoads = loadsByRedis.getOrInsertComputed(redis, () => new Map())
-    const existing = inFlightCacheLoads.get(key)
-    if (existing) {
+    // 首请求被中断时，等待者重新竞争同一个键，避免全部绕开合并并发回源。
+    for (;;) {
+      const existing = inFlightCacheLoads.get(key)
+      if (!existing) {
+        break
+      }
       const sharedExit = yield* Effect.promise(() => existing)
       if (sharedExit !== undefined) {
         return yield* sharedExit as Exit.Exit<T | null, E>
       }
-      return yield* execute()
     }
 
     if (inFlightKeyCount >= MAX_INFLIGHT_SINGLEFLIGHT_KEYS) {
-      return yield* execute()
+      // 未登记的回源无法追踪失效，仍可命中已有缓存，但不回填。
+      return yield* execute(() => false)
     }
 
     const deferred = Promise.withResolvers<SharedResult>()
     inFlightCacheLoads.set(key, deferred.promise)
     inFlightKeyCount += 1
 
-    const settle = (result: SharedResult) =>
-      Effect.sync(() => {
-        if (inFlightCacheLoads.get(key) === deferred.promise) {
-          inFlightCacheLoads.delete(key)
+    const current = () => inFlightCacheLoads.get(key) === deferred.promise
+    return yield* execute(current).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (current()) {
+            inFlightCacheLoads.delete(key)
+          }
           inFlightKeyCount -= 1
-          deferred.resolve(result)
-        }
-      })
-    const ownExit = yield* Effect.exit(execute()).pipe(
-      Effect.tap(settle),
-      Effect.onExit(() => settle(undefined)),
+          deferred.resolve(leaseLost || Exit.hasInterrupts(exit) ? undefined : exit)
+        }),
+      ),
     )
-    return yield* ownExit
   })
 
 /** 批量删除指定缓存键（未注入 Redis 或删除失败时静默降级，避免阻塞提交后清理）。 */
@@ -109,6 +122,11 @@ export const invalidateCacheKeys = Effect.fnUntraced(function* (...keys: readonl
   }
   const maybeRedis = yield* Effect.serviceOption(RedisService)
   if (Option.isSome(maybeRedis)) {
+    // 先摘除在途读取，再发删除命令，避免旧值在删除期间或之后写回。
+    const loads = loadsByRedis.get(maybeRedis.value)
+    for (const key of keys) {
+      loads?.delete(key)
+    }
     // 忽略原因：可选缓存失效失败不回滚已提交写入，旧值由有效期淘汰。
     yield* maybeRedis.value.del(...keys).pipe(Effect.ignore)
   }
@@ -118,6 +136,14 @@ export const invalidateCacheKeys = Effect.fnUntraced(function* (...keys: readonl
 export const invalidateCachePrefix = Effect.fnUntraced(function* (prefix: string) {
   const maybeRedis = yield* Effect.serviceOption(RedisService)
   if (Option.isSome(maybeRedis)) {
+    const loads = loadsByRedis.get(maybeRedis.value)
+    if (loads) {
+      for (const key of loads.keys()) {
+        if (key.startsWith(prefix)) {
+          loads.delete(key)
+        }
+      }
+    }
     // 忽略原因：可选缓存失效失败不回滚已提交写入，旧值由有效期淘汰。
     yield* maybeRedis.value.unlinkByPrefix(prefix).pipe(Effect.ignore)
   }

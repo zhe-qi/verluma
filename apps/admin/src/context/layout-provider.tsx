@@ -62,7 +62,7 @@ const LAYOUT_HEADER_THEME_STORAGE_KEY = 'layout_header_theme'
 const LAYOUT_MIXED_SIDEBAR_FIXED_STORAGE_KEY = 'layout_mixed_sidebar_fixed'
 
 // Default values
-const DEFAULT_LAYOUT_MODE: Exclude<LayoutMode, 'full-content'> = 'sidebar-nav'
+const DEFAULT_LAYOUT_MODE: LayoutMode = 'sidebar-nav'
 const DEFAULT_VARIANT: SidebarVariant = 'inset'
 const DEFAULT_COLLAPSIBLE: Collapsible = 'icon'
 const DEFAULT_NAV_MODE: NavExpandMode = 'multiple'
@@ -108,27 +108,21 @@ function normalizeContentPadding(value: ContentPadding): ContentPadding {
 type LayoutContextType = {
   resetLayout: () => void
 
-  defaultLayoutMode: LayoutMode
   layoutMode: LayoutMode
   setLayoutMode: (mode: LayoutMode) => void
-  exitFullContent: () => void
 
-  defaultSidebarTheme: SurfaceTheme
   sidebarTheme: SurfaceTheme
   setSidebarTheme: (theme: SurfaceTheme) => void
 
-  defaultHeaderTheme: SurfaceTheme
   headerTheme: SurfaceTheme
   setHeaderTheme: (theme: SurfaceTheme) => void
 
   mixedSidebarFixed: boolean
   setMixedSidebarFixed: (fixed: boolean) => void
 
-  defaultCollapsible: Collapsible
   collapsible: Collapsible
   setCollapsible: (collapsible: Collapsible) => void
 
-  defaultVariant: SidebarVariant
   variant: SidebarVariant
   setVariant: (variant: SidebarVariant) => void
 
@@ -136,11 +130,9 @@ type LayoutContextType = {
   contentPadding: ContentPadding
   setContentPadding: (contentPadding: ContentPadding) => void
 
-  defaultNavMode: NavExpandMode
   navMode: NavExpandMode
   setNavMode: (navMode: NavExpandMode) => void
 
-  defaultTableScrollMode: TableScrollMode
   tableScrollMode: TableScrollMode
   setTableScrollMode: (tableScrollMode: TableScrollMode) => void
 
@@ -162,15 +154,12 @@ type LayoutContextType = {
   tabBarBackground: TabBarBackground
   setTabBarBackground: (value: TabBarBackground) => void
 
-  defaultBrandStyle: BrandStyle
   brandStyle: BrandStyle
   setBrandStyle: (brandStyle: BrandStyle) => void
 
-  defaultTabBarStyle: TabBarStyle
   tabBarStyle: TabBarStyle
   setTabBarStyle: (tabBarStyle: TabBarStyle) => void
 
-  defaultSettingsModalStyle: SettingsModalStyle
   settingsModalStyle: SettingsModalStyle
   setSettingsModalStyle: (settingsModalStyle: SettingsModalStyle) => void
 }
@@ -182,17 +171,11 @@ type LayoutProviderProps = {
 }
 
 export function LayoutProvider({ children }: LayoutProviderProps) {
-  const [lastNonFullMode, _setLastNonFullMode] = useState<Exclude<LayoutMode, 'full-content'>>(
-    () => {
-      const saved = getStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY)
-      return isLayoutMode(saved) && saved !== 'full-content' ? saved : DEFAULT_LAYOUT_MODE
-    },
-  )
-
   const [layoutMode, _setLayoutMode] = useState<LayoutMode>(() => {
     const saved = getStoredValue(LAYOUT_MODE_STORAGE_KEY)
     if (saved === 'full-content') {
-      return lastNonFullMode
+      const previous = getStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY)
+      return isLayoutMode(previous) ? previous : DEFAULT_LAYOUT_MODE
     }
     return isLayoutMode(saved) ? saved : DEFAULT_LAYOUT_MODE
   })
@@ -292,19 +275,8 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
   })
 
   const setLayoutMode = (nextMode: LayoutMode) => {
-    if (nextMode !== 'full-content') {
-      _setLastNonFullMode(nextMode)
-      setStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY, nextMode)
-    } else if (layoutMode !== 'full-content') {
-      _setLastNonFullMode(layoutMode)
-      setStoredValue(LAYOUT_LAST_NON_FULL_MODE_STORAGE_KEY, layoutMode)
-    }
     _setLayoutMode(nextMode)
     setStoredValue(LAYOUT_MODE_STORAGE_KEY, nextMode)
-  }
-
-  const exitFullContent = () => {
-    setLayoutMode(lastNonFullMode)
   }
 
   const setSidebarTheme = (nextTheme: SurfaceTheme) => {
@@ -419,31 +391,23 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
 
   const contextValue: LayoutContextType = {
     resetLayout,
-    defaultLayoutMode: DEFAULT_LAYOUT_MODE,
     layoutMode,
     setLayoutMode,
-    exitFullContent,
-    defaultSidebarTheme: DEFAULT_SIDEBAR_THEME,
     sidebarTheme,
     setSidebarTheme,
-    defaultHeaderTheme: DEFAULT_HEADER_THEME,
     headerTheme,
     setHeaderTheme,
     mixedSidebarFixed,
     setMixedSidebarFixed,
-    defaultCollapsible: DEFAULT_COLLAPSIBLE,
     collapsible,
     setCollapsible,
-    defaultVariant: DEFAULT_VARIANT,
     variant,
     setVariant,
     defaultContentPadding: DEFAULT_CONTENT_PADDING,
     contentPadding,
     setContentPadding,
-    defaultNavMode: DEFAULT_NAV_MODE,
     navMode,
     setNavMode,
-    defaultTableScrollMode: DEFAULT_TABLE_SCROLL_MODE,
     tableScrollMode,
     setTableScrollMode,
     tableDensity,
@@ -458,13 +422,10 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
     setShowTableAi,
     tabBarBackground,
     setTabBarBackground,
-    defaultBrandStyle: DEFAULT_BRAND_STYLE,
     brandStyle,
     setBrandStyle,
-    defaultTabBarStyle: DEFAULT_TAB_BAR_STYLE,
     tabBarStyle,
     setTabBarStyle,
-    defaultSettingsModalStyle: DEFAULT_SETTINGS_MODAL_STYLE,
     settingsModalStyle,
     setSettingsModalStyle,
   }

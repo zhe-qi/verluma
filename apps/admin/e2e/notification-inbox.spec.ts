@@ -23,7 +23,7 @@ for (const [endpoint, label] of [
 
     const requests = { list: [] as number[], listNotices: [] as number[] }
     const requestsForTab = requests[endpoint]
-    let failed = false
+    let pageThreeAttempts = 0
     const endpoints = ['list', 'listNotices'] as const
     await Promise.all(
       endpoints.map((kind) =>
@@ -32,12 +32,15 @@ for (const [endpoint, label] of [
             json: { page: number; pageSize: number }
           }
           requests[kind].push(input.page)
-          if (!isNotice && kind === endpoint && input.page === 3 && !failed) {
-            failed = true
-            return route.fulfill({
-              status: 503,
-              json: { json: { code: 'SERVICE_UNAVAILABLE', status: 503, message: '暂时不可用' } },
-            })
+          if (!isNotice && kind === endpoint && input.page === 3) {
+            // 503 会自动重试，随后用 500 验证手动重试仍从第三页继续。
+            pageThreeAttempts++
+            if (pageThreeAttempts === 1) {
+              return route.fulfill({ status: 503, body: '暂时不可用' })
+            }
+            if (pageThreeAttempts === 2) {
+              return route.fulfill({ status: 500, body: '加载失败' })
+            }
           }
 
           const date = '2026-11-25T00:00:00Z'
@@ -118,13 +121,13 @@ for (const [endpoint, label] of [
     if (!isNotice) {
       const retry = scroll.getByRole('button', { name: '重试' })
       await expect(retry).toBeVisible()
-      expect(requestsForTab).toEqual([1, 2, 3])
+      expect(requestsForTab).toEqual([1, 2, 3, 3])
       await retry.click()
     }
     await expect(item(41)).toBeAttached()
     await scrollNearEnd()
     await expect(item(60)).toBeAttached()
-    expect(requestsForTab).toEqual(isNotice ? [1, 2, 3] : [1, 2, 3, 3])
+    expect(requestsForTab).toEqual(isNotice ? [1, 2, 3] : [1, 2, 3, 3, 3])
 
     if (isNotice) {
       await page.route('**/api/rpc/admin/notifications/getNotice', (route) =>

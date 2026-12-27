@@ -17,6 +17,17 @@ export function normalizeObjectEtag(etag: string): string {
   return etag.replace(/^"|"$/g, '')
 }
 
+/** S3 未开启版本管理或暂停版本管理时的 null 版本不能固定对象内容。 */
+export function normalizeVersionId(versionId: string | null | undefined): string | null {
+  return versionId && versionId !== 'null' ? versionId : null
+}
+
+/** 无版本对象依赖 If-Match 绑定内容，空值和弱 ETag 都不能作为依据。 */
+export function strongObjectEtag(etag: string | null): string | null {
+  const value = etag && normalizeObjectEtag(etag)
+  return value?.trim() && !value.startsWith('W/') ? value : null
+}
+
 export function objectVersionConflict() {
   return appError('STATE_TRANSITION_CONFLICT', {
     resource: '存储对象',

@@ -4,17 +4,68 @@ import { assert, describe, it } from '@effect/vitest'
 import { and, eq, inArray } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 
+import { markMyNoticeRead } from '#features/notifications/service'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { CurrentActor } from '#shared/request-context'
 import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
-import { auditLogs, notices, users } from '@verluma/db/schema'
+import { auditLogs, noticeReads, notices, users } from '@verluma/db/schema'
 
-import { publishNotice, removeNotice, updateNotice } from './service.ts'
+import { publishNotice, removeNotice, revokeNotice, updateNotice } from './service.ts'
 
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
-describe.skipIf(!pgUrl)('PostgreSQL 并发删除公告', () => {
+describe.skipIf(!pgUrl)('PostgreSQL 公告并发写入', () => {
+  it.effect('已读先提交时，撤回响应和审计都计入该回执', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const id = randomUUID()
+      yield* Effect.acquireRelease(
+        db.use((d) =>
+          d.insert(notices).values({ id, title: '先读后撤', content: '正文', status: 'published' }),
+        ),
+        () => db.use((d) => d.delete(notices).where(eq(notices.id, id))).pipe(Effect.orDie),
+      )
+      const revoked = yield* whileWriterHoldsLock(markMyNoticeRead(id), revokeNotice(id))
+      const logs = yield* db.use((d) =>
+        d
+          .select({ after: auditLogs.afterSnapshot })
+          .from(auditLogs)
+          .where(and(eq(auditLogs.resourceId, id), eq(auditLogs.action, 'notice:revoke'))),
+      )
+      assert.equal(revoked.readCount, 1)
+      assert.lengthOf(logs, 1)
+      assert.include(logs[0]?.after, { id, status: 'revoked', readCount: 1 })
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(postgresAuditLayer(pgUrl!), AuthzService.layer)),
+    ),
+  )
+
+  it.effect('等待撤回和软删除提交后拒绝标记已读，不留下回执', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const id = randomUUID()
+      yield* Effect.acquireRelease(
+        db.use((d) =>
+          d.insert(notices).values({ id, title: '并发撤回', content: '正文', status: 'published' }),
+        ),
+        () => db.use((d) => d.delete(notices).where(eq(notices.id, id))).pipe(Effect.orDie),
+      )
+      const result = yield* whileWriterHoldsLock(
+        revokeNotice(id).pipe(Effect.andThen(removeNotice(id))),
+        Effect.flip(markMyNoticeRead(id)),
+      )
+      assert.include(result, { code: 'NOT_FOUND', status: 404 })
+      assert.isEmpty(
+        yield* db.use((d) => d.select().from(noticeReads).where(eq(noticeReads.noticeId, id))),
+      )
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.mergeAll(postgresAuditLayer(pgUrl!), AuthzService.layer)),
+    ),
+  )
+
   it.effect('等待编辑提交后记录实际删除的版本，已发布和重复删除均不新增删除审计', () =>
     Effect.gen(function* () {
       const db = yield* DbService

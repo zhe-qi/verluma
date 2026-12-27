@@ -1,6 +1,5 @@
 import { AdminHeader } from '@/components/layout/admin-header'
 import { AppSidebar } from '@/components/layout/app-sidebar'
-import { FullContentExit } from '@/components/layout/full-content-exit'
 import { getLayoutCapabilities } from '@/components/layout/layout-capabilities'
 import { MixedSidebar } from '@/components/layout/mixed-sidebar'
 import { TabBar } from '@/components/layout/tab-bar'
@@ -18,7 +17,7 @@ const HEADER_HEIGHT = '3.5rem'
 
 /**
  * 后台统一布局外壳：
- * - 全部 7 种布局复用同一条稳定的祖先 DOM 路径（admin-shell -> admin-body -> admin-content-column -> admin-viewport），
+ * - 全部 6 种布局复用同一条稳定的祖先 DOM 路径（admin-shell -> admin-body -> admin-content-column -> admin-viewport），
  *   确保切换布局模式时不卸载内部的 React 19 `<Activity>` 多标签缓存树；
  * - 统一注入 `--shell-header-height` / `--shell-tabbar-height` / `--shell-sticky-offset` CSS 变量，
  *   让卡片内滚动（`[data-layout=fixed]`）与设置页吸顶在所有布局下保持精确零溢出。
@@ -33,16 +32,11 @@ export function AdminShell({ children }: AdminShellProps) {
   const isInset = capabilities.supportsSidebarVariant && variant === 'inset'
   const isSidebarDark = capabilities.supportsSidebarTheme && sidebarTheme === 'dark'
 
-  const headerHeight = capabilities.hasHeader ? HEADER_HEIGHT : '0px'
-  const tabBarHeight = capabilities.hasTabBar
-    ? !isMobile && tabBarStyle === 'fused'
-      ? '2.125rem'
-      : '2.5rem'
-    : '0px'
+  const tabBarHeight = !isMobile && tabBarStyle === 'fused' ? '2.125rem' : '2.5rem'
   const shellStyle = {
-    '--shell-header-height': headerHeight,
+    '--shell-header-height': HEADER_HEIGHT,
     '--shell-tabbar-height': tabBarHeight,
-    '--shell-sticky-offset': `calc(${headerHeight} + ${tabBarHeight})`,
+    '--shell-sticky-offset': `calc(${HEADER_HEIGHT} + ${tabBarHeight})`,
   } as CSSProperties
 
   return (
@@ -83,9 +77,9 @@ export function AdminShell({ children }: AdminShellProps) {
             <AppSidebar mode="mobile-only" />
             <MixedSidebar mode="header-mixed-nav" topOffset="var(--shell-header-height)" />
           </>
-        ) : capabilities.hasHeader ? (
+        ) : (
           <AppSidebar mode="mobile-only" />
-        ) : null}
+        )}
 
         <div
           key="admin-content-column"
@@ -98,22 +92,16 @@ export function AdminShell({ children }: AdminShellProps) {
             ],
           )}
         >
-          {isSidebarFirst ? (
-            <div
-              data-slot="admin-sticky-bar"
-              className="bg-background/95 sticky top-0 z-40 shrink-0 backdrop-blur-xs"
-            >
-              <AdminHeader />
-              {capabilities.hasTabBar ? <TabBar /> : null}
-            </div>
-          ) : capabilities.hasTabBar ? (
-            <div
-              data-slot="admin-sticky-bar"
-              className="bg-background/95 sticky top-(--shell-header-height) z-35 shrink-0 backdrop-blur-xs"
-            >
-              <TabBar />
-            </div>
-          ) : null}
+          <div
+            data-slot="admin-sticky-bar"
+            className={cn(
+              'bg-background/95 sticky shrink-0 backdrop-blur-xs',
+              isSidebarFirst ? 'top-0 z-40' : 'top-(--shell-header-height) z-35',
+            )}
+          >
+            {isSidebarFirst ? <AdminHeader /> : null}
+            <TabBar />
+          </div>
 
           <div
             key="admin-viewport"
@@ -126,8 +114,6 @@ export function AdminShell({ children }: AdminShellProps) {
           </div>
         </div>
       </div>
-
-      <FullContentExit />
     </div>
   )
 }

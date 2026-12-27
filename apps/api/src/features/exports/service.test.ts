@@ -385,6 +385,57 @@ describe('exports 服务失败路径回归', () => {
       .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
+  it('要求强制改密后，旧会话无法从任务或资源入口重新签发导出文件', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const { id } = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+        yield* executeExportJob({ exportJobId: id, protocolVersion: 1 }, randomUUID())
+        const { resourceId } = yield* presignExportDownload(id)
+        using query = vi.spyOn(harness.pg, 'query')
+        yield* presignExportResourceDownload(resourceId)
+        assert.lengthOf(
+          query.mock.calls.filter(([text]) => /^select/i.test(text)),
+          3,
+        )
+        yield* db.use((d) =>
+          d.update(users).set({ mustChangePassword: true }).where(eq(users.id, adminActor.id)),
+        )
+        const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
+        for (const download of [
+          presignExportDownload(id),
+          presignExportResourceDownload(resourceId),
+        ]) {
+          const denied = yield* download.pipe(
+            Effect.provideService(StorageService, { ...storage, presignDownload: sign }),
+            Effect.flip,
+          )
+          assert.equal(denied.code, 'PASSWORD_CHANGE_REQUIRED')
+        }
+        expect(sign).not.toHaveBeenCalled()
+      }),
+    )
+  })
+
+  it('导出资源与任务归属不一致或尚未上传时拒绝签发', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const { id } = yield* createExportJob({ jobType: 'dicts', format: 'csv', filters: {} })
+        yield* executeExportJob({ exportJobId: id, protocolVersion: 1 }, randomUUID())
+        const { resourceId } = yield* presignExportDownload(id)
+        for (const change of [
+          { ownerId: SEED_IDS.userMember },
+          { ownerId: adminActor.id, status: 'pending' as const },
+        ]) {
+          yield* db.use((d) => d.update(resources).set(change).where(eq(resources.id, resourceId)))
+          assert.equal((yield* Effect.flip(presignExportDownload(id))).code, 'NOT_FOUND')
+        }
+      }),
+    )
+  })
+
   effectIt.effect('旧版行级导出即使当前拥有全部范围也不得生成或重新签发', () =>
     harness
       .runInRollbackTx(() =>

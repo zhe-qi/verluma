@@ -6,7 +6,5 @@ import { createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/_authenticated/system/roles')({
   validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('role:read'),
-  loader: ({ context, location }) => {
-    void prefetchRolesPage(context.queryClient, location.search)
-  },
+  loader: ({ context }) => context.prefetch(prefetchRolesPage),
 })

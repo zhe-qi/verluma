@@ -41,7 +41,7 @@ function LayoutProbe({ controls }: { readonly controls: Ref<SelectLayout> }) {
   )
 }
 
-test('停靠抽屉在七种布局和内容全屏退出时保留回复与输入，视口无溢出', async () => {
+test('停靠抽屉在六种布局切换时保留回复与输入，视口无溢出', async () => {
   const controls = createRef<SelectLayout>()
   const auth = useAuthStore.getState().auth
   useAuthStore.setState({
@@ -184,7 +184,6 @@ test('停靠抽屉在七种布局和内容全屏退出时保留回复与输入�
     store.reset()
     useAuthStore.setState({ auth })
     localStorage.removeItem('layout_mode')
-    localStorage.removeItem('layout_last_non_full_mode')
   })
   // 先完成路由加载和懒加载模块解析，布局断言只覆盖已挂接的抽屉。
   await Promise.all([router.load(), import('./assistant-thread')])
@@ -225,12 +224,6 @@ test('停靠抽屉在七种布局和内容全屏退出时保留回复与输入�
     )
   }
 
-  const [exit] = host.querySelectorAll('[data-slot="full-content-exit"] button')
-  expect(exit!.getBoundingClientRect().right).toBeLessThan(
-    initialDrawer!.getBoundingClientRect().left,
-  )
-  await page.elementLocator(exit!).click()
-  expect(host.querySelector('[data-slot="ai-assistant"]')).toBe(initialDrawer)
   const beforeReopen = historyReads
   flushSync(() => store.setOpen(false))
   expect(initialDrawer).toHaveClass('hidden')

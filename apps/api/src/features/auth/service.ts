@@ -17,10 +17,11 @@ import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { hashPasswordEffect, verifyPasswordEffect } from '#shared/password'
+import { loadAccountAccessState } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { issueProof, readChallenge } from '#shared/step-up'
-import { requiresTwoFactor } from '#shared/two-factor-policy'
+import { hasMandatoryEnrollment, requiresTwoFactor } from '#shared/two-factor-policy'
 import { ALL_PERMISSIONS, GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   AUTH_PROFILE_PATCH_FIELDS,
@@ -99,6 +100,25 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
       if (!before) {
         return yield* appError('UNAUTHORIZED')
       }
+      // 等待行锁期间账号状态可能变化。仅开启强制绑定且尚未绑定时才需复核当前生效角色。
+      if (before.status === 'disabled') {
+        return yield* appError('ACCOUNT_DISABLED')
+      }
+      if (before.mustChangePassword) {
+        return yield* appError('PASSWORD_CHANGE_REQUIRED')
+      }
+      if (
+        !before.twoFactorEnabled &&
+        hasMandatoryEnrollment(Option.getOrUndefined(yield* Effect.serviceOption(EnvService)))
+      ) {
+        const account = yield* loadAccountAccessState(actor.id)
+        if (!account) {
+          return yield* appError('UNAUTHORIZED')
+        }
+        if (account.enrollmentRequired) {
+          return yield* appError('TWO_FACTOR_REQUIRED')
+        }
+      }
       const updatedAt = yield* currentInstant
       const updated = yield* updateAuthProfileRepo(actor.id, patch, updatedAt)
       if (!updated) {
@@ -107,7 +127,7 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
       yield* audit.record('user', {
         action: 'auth:update-profile',
         resourceId: actor.id,
-        beforeSnapshot: before,
+        beforeSnapshot: before.snapshot,
         afterSnapshot: { name: updated.name, email: updated.email },
       })
       if (Option.isSome(maybeAuthz)) {

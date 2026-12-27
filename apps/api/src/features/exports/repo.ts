@@ -846,14 +846,21 @@ export const findExportResourcesRepo = Effect.fnUntraced(function* (resourceIds:
       .select({
         id: resources.id,
         objectKey: resources.objectKey,
-        purpose: resources.purpose,
+        ownerId: resources.ownerId,
         versionId: resources.versionId,
         etag: resources.etag,
         sizeBytes: resources.sizeBytes,
         originalName: resources.originalName,
       })
       .from(resources)
-      .where(and(inArray(resources.id, resourceIds), isNull(resources.deletedAt))),
+      .where(
+        and(
+          inArray(resources.id, resourceIds),
+          eq(resources.purpose, 'export_artifact'),
+          eq(resources.status, 'uploaded'),
+          isNull(resources.deletedAt),
+        ),
+      ),
   )
 })
 

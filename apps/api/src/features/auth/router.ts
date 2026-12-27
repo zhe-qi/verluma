@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -22,7 +22,7 @@ const cliAuth = implement(clientContract.auth)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admAuth.router({
+export const adminRouter = {
   verifyStepUp: admAuth.verifyStepUp.handler(
     handlerGen(function* ({ input }) {
       return yield* verifyStepUp(input)
@@ -63,12 +63,12 @@ export const adminRouter = admAuth.router({
       return yield* revokeOwnOtherSessions()
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.auth, AppRouterContext>
 
-export const clientRouter = cliAuth.router({
+export const clientRouter = {
   me: cliAuth.me.handler(
     handlerGen(function* () {
       return yield* getAuthMe()
     }),
   ),
-})
+} satisfies ContractedRouter<typeof clientContract.auth, AppRouterContext>

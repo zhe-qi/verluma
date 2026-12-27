@@ -24,8 +24,10 @@ const main = Effect.gen(function* () {
     (directory) => tryAsync(() => directory.remove()).pipe(Effect.orDie),
   )
   const files = {
-    'tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true } }),
+    'tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true, jsx: 'preserve' } }),
     'value.ts': 'export const originalValue = 1\n',
+    'view.tsx':
+      'declare function Badge(props: { count: number }): null\nexport const view = <Badge count={1} />\n',
     'consumer.ts':
       "import { originalValue } from './value'\nexport const result: number = originalValue\n",
   }
@@ -88,6 +90,8 @@ const main = Effect.gen(function* () {
     }
     await assert.rejects(diagnostics('missing.ts'))
     await assert.rejects(diagnostics(), /尚未打开文件/)
+    // 首个打开的文件决定首次解析语言，先打开普通 .ts 会掩盖 TSX 误诊。
+    assert.match(await diagnostics('view.tsx'), /no diagnostics/)
     await diagnostics('value.ts')
     await compareConsumer()
     // 只改依赖，消费方 mtime 不变。保持同一连接，覆盖同步后和汇总时的诊断刷新。

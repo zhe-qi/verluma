@@ -31,12 +31,17 @@ export const findAuthProfileRepo = Effect.fnUntraced(function* (userId: string) 
   return row ? { ...row, user: toDomainUser(row.user) } : null
 })
 
-/** 在写事务内锁定审计前快照，确保记录对应本次更新。 */
+/** 在写事务内一并锁定账号状态与审计前快照。 */
 export const lockProfileSnapshotRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
   const [row] = yield* db.use((d) =>
     d
-      .select({ name: users.name, email: users.email })
+      .select({
+        snapshot: { name: users.name, email: users.email },
+        status: users.status,
+        mustChangePassword: users.mustChangePassword,
+        twoFactorEnabled: users.twoFactorEnabled,
+      })
       .from(users)
       .where(and(eq(users.id, id), isNull(users.deletedAt)))
       .for('update'),

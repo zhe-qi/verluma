@@ -4,6 +4,7 @@ import process from 'node:process'
 import { parseEnv as parseDotEnv } from 'node:util'
 
 import {
+  AbortMultipartUploadCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
   CreateBucketCommand,
@@ -13,16 +14,75 @@ import {
 import { assert, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { Context, Effect, Layer } from 'effect'
+import { vi } from 'vitest'
 
 import { collectStaleMultipart } from '#features/resources/tasks'
 import { DbService } from '#infra/db.layer'
 import { appError } from '#shared/errors'
 import { resolveWorkspacePath } from '#shared/workspace-path'
+import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { storageMultipartUploads } from '@verluma/db/schema'
 
 import { parseEnv } from './env.ts'
 import { storageStreams } from './storage-stream.ts'
 import { StorageService } from './storage.layer.ts'
+
+it.effect(
+  '直传与分段上传完成后必须取得强 ETag 或有效版本',
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* Effect.acquireRelease(
+        Effect.promise(() => createPgliteTestHarness()),
+        (h) => Effect.promise(() => h.close()),
+      )
+      const db = Context.get(yield* Layer.build(harness.dbLayer), DbService)
+      const client = new S3Client({
+        region: 'us-east-1',
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+      })
+      yield* Effect.addFinalizer(() => Effect.sync(() => client.destroy()))
+      const sdk: { send(command: Parameters<typeof client.send>[0]): Promise<unknown> } = client
+      using send = vi.spyOn(sdk, 'send').mockRejectedValue(new Error('意外的存储请求'))
+      const storage = storageStreams(client, 'test')
+      const stage = (size = 1) =>
+        storage
+          .stage({
+            objectKey: 'exports/' + randomUUID(),
+            mimeType: 'text/plain',
+            maxBytes: size,
+            produce: (write, signal) => write(Buffer.alloc(size), signal),
+          })
+          .pipe(Effect.provideService(DbService, db))
+      send.mockResolvedValueOnce({ ETag: 'W/"weak"', VersionId: 'null' })
+      assert.strictEqual((yield* Effect.flip(stage())).code, 'STATE_TRANSITION_CONFLICT')
+      send.mockResolvedValueOnce({ ETag: 'W/"weak"', VersionId: 'v1' })
+      assert.include(yield* stage(), { etag: null, versionId: 'v1' })
+      send.mockResolvedValueOnce({ ETag: '"strong"' })
+      const file = yield* stage()
+      assert.include(file, { etag: 'strong', versionId: null })
+      const read = storage.downloadTo({
+        ...file,
+        etag: 'W/"weak"',
+        maxBytes: 1,
+        write: async () => {},
+      })
+      assert.strictEqual((yield* Effect.flip(read)).code, 'STATE_TRANSITION_CONFLICT')
+      send
+        .mockResolvedValueOnce({ UploadId: 'multipart' })
+        .mockResolvedValueOnce({ ETag: '"part-1"' })
+        .mockResolvedValueOnce({ ETag: '"part-2"' })
+        .mockResolvedValueOnce({ ETag: '""' })
+      assert.strictEqual(
+        (yield* Effect.flip(stage(5 * 1024 * 1024 + 1))).code,
+        'STATE_TRANSITION_CONFLICT',
+      )
+      assert.isFalse(
+        send.mock.calls.some(([command]) => command instanceof AbortMultipartUploadCommand),
+      )
+      assert.isEmpty(yield* db.use((d) => d.select().from(storageMultipartUploads)))
+    }),
+  30000,
+)
 
 const endpoint = process.env['VERLUMA_TEST_TRANSFER_S3']
 const database = process.env['VERLUMA_TEST_TRANSFER_DATABASE_URL']

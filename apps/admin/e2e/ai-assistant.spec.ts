@@ -225,7 +225,7 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
           type: 'tool-output-available',
           toolCallId: 'write-user',
           dynamic: true,
-          output: mock.card,
+          output: { kind: 'card', card: mock.card },
         },
         { type: 'finish' },
         '[DONE]' as const,
@@ -277,7 +277,6 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
   } satisfies AiActionableToolError
   const activeList =
     text === '查启用账号' || text === '只在聊天里列出启用用户' ? mock.activeUsers : undefined
-  const query = activeList ? { status: 'active' } : { keyword: '成员' }
   const extras =
     text === '旧版跳转请求'
       ? [
@@ -302,7 +301,7 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
                     dynamic: true,
                     toolName: 'queryUsers',
                     toolCallId: 'ambiguous-department',
-                    input: { departmentName: '研发' },
+                    input: {},
                   },
                   {
                     type: 'tool-output-available',
@@ -316,7 +315,7 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
               dynamic: true,
               toolName: 'queryUsers',
               toolCallId: 'read',
-              input: query,
+              input: {},
             },
             {
               type: 'tool-output-available',
@@ -332,7 +331,7 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
                   approvalStatus: 'not_required',
                   executionStatus: 'succeeded',
                   expiresAt: null,
-                  args: { toolVersion: 2, input: query },
+                  args: null,
                   result: {
                     items: activeList ?? [{ id: 'safe-row', name: '浏览器成员', status: 'active' }],
                   },
@@ -1037,6 +1036,7 @@ test('普通回答不推荐无关追问，查询用户只推荐账号追问', as
   await expect(drawer(page).getByText('解释统计中最值得关注的变化')).toHaveCount(0)
   await send(page, '查看卡片')
   await expect(drawer(page).getByText('按账号状态概括上面的结果')).toBeVisible()
+  await expect(drawer(page).getByRole('cell', { name: '浏览器成员' })).toBeVisible()
   await expect(drawer(page).getByText('解释统计中最值得关注的变化')).toHaveCount(0)
 })
 
@@ -2584,10 +2584,17 @@ test('确认审批先更新成功卡与用户表，续写失败后保留终态�
   await page.goto('/system/users')
   await expect(page.getByRole('row', { name: /研发成员/ })).toBeVisible()
   const initialQueries = mock.userQueries
+  // 先看流里的写卡，避免历史接口返回的同一张卡掩盖流格式错误。
+  const history = Promise.withResolvers<void>()
+  mock.historyHold = history.promise
+  mock.release = history.resolve
   await askFromCommands(page, '提议禁用用户')
   const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
   const confirm = card.getByRole('button', { name: '确认执行' })
   await expect(card.getByText('将浏览器成员设为禁用')).toBeVisible()
+  await expect(confirm).toBeDisabled()
+  history.resolve()
+  await expect(confirm).toBeEnabled()
   await card.getByRole('button', { name: '冻结参数' }).click()
   await expect(card.getByText(MEMBER_PROFILE.user.id, { exact: false })).toBeVisible()
   if (crossOrigin) {
@@ -2613,6 +2620,42 @@ test('确认审批先更新成功卡与用户表，续写失败后保留终态�
   await openAssistant(page)
   await expect(card.getByText('执行成功')).toBeVisible()
   await expect(card.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
+})
+
+test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝终态为准', async ({ page }) => {
+  mock.conversations = [detail(ids.first)]
+  const pending = pendingCard()
+  mock.card = pending
+  await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
+  const gate = Promise.withResolvers<void>()
+  mock.release = gate.resolve
+  await page.route('**/api/ai/chat', async (route) => {
+    mock.decisions.push(route.request().postDataJSON())
+    await gate.promise
+    // 另一端的拒绝先提交，本端没收到冲突响应。
+    mock.card = decidedCard(pending, 'reject-tool')
+    await route.abort('connectionreset')
+  })
+  await page.goto('/dashboard')
+  await openAssistant(page)
+  const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
+  const confirm = card.getByRole('button', { name: '确认执行' })
+  const reject = card.getByRole('button', { name: '拒绝', exact: true })
+  await confirm.dblclick()
+  await expect(card.getByRole('button', { name: '正在提交…' })).toBeDisabled()
+  await expect(reject).toBeDisabled()
+  gate.resolve()
+  await expect(card.getByText('已拒绝')).toBeVisible()
+  await expect(card.getByText('已取消')).toBeVisible()
+  await expect(card.getByText('执行成功')).toHaveCount(0)
+  await expect(confirm).toHaveCount(0)
+  await expect(reject).toHaveCount(0)
+  await page.reload()
+  await openAssistant(page)
+  await expect(card.getByText('已拒绝')).toBeVisible()
+  expect(mock.decisions).toEqual([
+    { trigger: 'approve-tool', conversationId: ids.first, executionId, modelId: 'stub-fast' },
+  ])
 })
 
 test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后仍可拒绝', async ({ page }) => {
@@ -2659,7 +2702,8 @@ test('重开抽屉从持久化数据发现其他客户端已提交的操作并�
   mock.card = decidedCard(mock.card, 'approve-tool')
   await openAssistant(page)
   await expect(card.getByText('执行成功')).toBeVisible()
-  await expect.poll(() => mock.userQueries).toBeGreaterThan(previousQueries)
+  await expect.poll(() => mock.userQueries).toBe(previousQueries + 1)
+  expect(mock.approvalLookups).toEqual([])
   expect(mock.decisions).toHaveLength(0)
 })
 

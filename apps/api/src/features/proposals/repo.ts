@@ -6,12 +6,20 @@ import { keywordFilter } from '#shared/sql-filters'
 import { userRoles, roles, dictTypes, dictItems, proposals } from '@verluma/db/schema'
 
 export type ProposalRow = typeof proposals.$inferSelect
-export const readProposalRepo = Effect.fnUntraced(function* (id: string, lock = false) {
+export const readProposalRepo = Effect.fnUntraced(function* (id: string, viewer: string) {
   const db = yield* DbService
-  const [row] = yield* db.use((d) => {
-    const q = d.select().from(proposals).where(eq(proposals.id, id))
-    return lock ? q.for('update') : q
-  })
+  const [row] = yield* db.use((d) =>
+    d
+      .select()
+      .from(proposals)
+      .where(
+        and(
+          eq(proposals.id, id),
+          or(eq(proposals.actorId, viewer), eq(proposals.reviewerId, viewer)),
+        ),
+      )
+      .for('update'),
+  )
   return row
 })
 export const byRetryKeyRepo = Effect.fnUntraced(function* (key: string) {

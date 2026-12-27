@@ -590,9 +590,9 @@ export const AiPageReadResultSchema = z.discriminatedUnion('status', [
       }
       return (
         activeFilters === undefined &&
-        new Set(selectedIds.map((id) => id.toLowerCase())).size === selectedIds.length &&
-        (selectedCount === undefined ||
-          selectedIds.length === Math.min(selectedCount, AI_PAGE_SELECTION_LIMIT))
+        selectedCount !== undefined &&
+        selectedIds.length === Math.min(selectedCount, AI_PAGE_SELECTION_LIMIT) &&
+        new Set(selectedIds).size === selectedIds.length
       )
     }, '选中项与总量不一致'),
 ])

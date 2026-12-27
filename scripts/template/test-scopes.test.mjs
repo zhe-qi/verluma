@@ -129,7 +129,7 @@ it('界面专项和指引只跑对应检查，混合提交仍保留业务回归�
 })
 
 it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按需运行', async () => {
-  const { ciChecks, uiChecks } = await import('../dev/ci.mjs')
+  const { ciChecks, uiChecks } = await import('../verify/ci.mjs')
   const changes = (path) => [{ path, status: 'M' }]
   const checks = (path) => ciChecks(changes(path), planTemplateMatrix([path]))
   const locale = 'apps/admin/e2e/locale.spec.ts'
@@ -184,7 +184,7 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
 })
 
 it('派生工程按部署变更检查预设，缺失差异时保留完整检查', async () => {
-  const { ciChecks } = await import('../dev/ci.mjs')
+  const { ciChecks } = await import('../verify/ci.mjs')
   const derived = (path) => ciChecks([{ path, status: 'M' }], undefined)
   expect(derived('scripts/deploy/verify.mjs')).toMatchObject({ full: false, deploy: true })
   expect(derived('scripts/deploy/compose/compose.yml').deploy).toBe(true)
@@ -198,7 +198,7 @@ it.each([
   ['features/_example/watermark.tsx', 'watermark'],
   ['components/layout/mobile-header-actions.tsx', 'mobile-header'],
 ])('单独修改 %s 仍选中对应的端到端用例', async (source, spec) => {
-  const { uiChecks } = await import('../dev/ci.mjs')
+  const { uiChecks } = await import('../verify/ci.mjs')
   const steps = await uiChecks([{ path: 'apps/admin/src/' + source, status: 'M' }])
   expect(steps).toContainEqual(expect.arrayContaining(['test:e2e', 'e2e/' + spec + '.spec.ts']))
 })

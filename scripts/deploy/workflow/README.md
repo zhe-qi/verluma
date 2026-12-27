@@ -2,7 +2,7 @@
 
 ## 开发与离线预置
 
-`pnpm dev` 默认由 API 开发入口通过 [TypeScript SDK](https://docs.hatchet.run/reference/typescript/embedded) 启动 Embedded。已有的 `HATCHET_PROVIDER=real` 继续使用外部引擎，旧开发配置中的 `stub` 自动改用 Embedded。Embedded 在 API 进程内注册 Worker，设置 `APP_ROLE=all`。轻量模式 `pnpm dev:lite` 使用 PGlite、本机文件和进程内状态，仅运行 API 角色，跳过引擎下载和 Worker。要拆分进程，先用 `pnpm setup --workflows` 配置外部引擎并使用普通开发入口。
+`pnpm dev` 默认由 API 开发入口通过 [TypeScript SDK](https://docs.hatchet.run/reference/typescript/embedded) 启动 Embedded，在 API 进程内注册 Worker，设置 `APP_ROLE=all`。指定 `HATCHET_PROVIDER=real` 可连接外部引擎。要拆分进程，先用 `pnpm run setup --workflows` 配置外部引擎。测试替身 `stub` 仅用于测试和轻量模式。轻量模式 `pnpm dev:lite` 使用 PGlite、本机文件和进程内状态，仅运行 API 角色，跳过引擎下载和 Worker。
 
 支持普通用户运行的 macOS 和非 Alpine Linux，CPU 架构为 arm64 或 x64。其他平台请使用普通开发入口连接外部引擎。首次启动需要可用的 `curl`、`unzip` 和 HTTPS 网络。项目锁定 [hatchet-embedded v0.123.4](https://github.com/hatchet-dev/hatchet-embedded/releases/tag/v0.123.4) 以及其内置数据库所需的 [PostgreSQL 18.3.0](https://repo1.maven.org/maven2/io/zonky/test/postgres/) 运行文件，逐次检查 SHA-256。更换版本时要一起核对引擎引用的 Go 模块、数据库版本、各平台发布摘要和持久化数据兼容性。
 

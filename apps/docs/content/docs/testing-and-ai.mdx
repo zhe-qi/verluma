@@ -77,12 +77,12 @@ pnpm mutation:all                                 # 全量变异
 
 ### 真实服务与跳过的测试
 
-**只使用隔离的测试服务。** 有些用例会提交数据。先为每个 PostgreSQL 测试库运行一次迁移，再把对应的测试变量写入进程环境或根目录 `.env.test.local`。
+**只使用隔离的测试服务。** 有些用例会提交数据。先为每个 PostgreSQL 测试库运行一次迁移，再把对应的测试变量写入进程环境或根目录 `.env.test.local`。进程优先。根 Vitest 不从 `.env`、`.env.local` 或 `.env.test` 启用真实服务。若测试地址与已配置的 PostgreSQL 开发库或 Redis 开发逻辑库冲突，Vitest 会在收集用例前停止。迁移命令独立运行，请在迁移前核对实际实例和库名。
 
 例如，已在当前终端把 `VERLUMA_TEST_POSTGRES_URL` 设为专用测试库地址，并确认账号有迁移权限时，可以这样准备通用并发测试。
 
 ```bash
-DATABASE_MIGRATE_URL="$VERLUMA_TEST_POSTGRES_URL" pnpm --filter @verluma/db db:migrate
+DATABASE_MIGRATE_URL="${VERLUMA_TEST_POSTGRES_URL:?请先指定独立测试库}" pnpm --filter @verluma/db db:migrate
 ```
 
 | 测试 | 需要的环境变量 |

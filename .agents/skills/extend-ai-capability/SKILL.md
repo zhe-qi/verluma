@@ -7,7 +7,7 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 
 ## 选择入口
 
-工具、页面选择、审批及历史回放沿用正式业务操作。多项必要权限须全部检查，并用 `resolveDataScope(actor, actions)` 取交集。快照保存实际读取边界，缺失或缩权时拒绝复用。诊断成员权限等敏感查询使用 `currentTurnOnly`。
+先查[安全不变量](../../../docs/security.md#业务数据助手与文件)。工具、页面选择、审批及历史回放沿用正式业务操作，按[模块边界](../../../AGENTS.md#模块边界)核对多项权限和数据范围。快照保存实际读取边界，缺失或缩权时拒绝复用。诊断成员权限等敏感查询使用 `currentTurnOnly`。
 
 - 查询和写入由所属业务切片贡献。参考[用户查询与更新](../../../apps/api/src/features/users/ai.ts)、[参数白名单与更新提案](../../../apps/api/src/features/params/ai.ts)或[公告创建提案](../../../apps/api/src/features/notices/ai.ts)。
 - 页面导航和上下文读取按页面实际需要接入。仅新增普通 CRUD 页面或接口时，使用 `admin-crud-page` 或 `new-vertical-slice`。
@@ -45,7 +45,7 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 ## 查询工具
 
 - 用 `defineReadTool` 声明 Zod 输入、业务读权限与工具执行，复用业务 Service 的权限和数据范围。输入选项对应不同权限时，参考现有工具同步裁剪模型可见选项并在执行时校验。
-- 模型所见字段用构造器的投影能力控制，卡片参数另按展示需要投影。偏移分页查询在 `ai.ts` 使用 `offsetFields` 指定逐行字段，卡片和模型共用基础白名单，额外只给卡片的既有字段用 `cardOnlyFields`。回放不得从卡片扩充模型历史。分页保留 page、pageSize、total、totalPages。游标和自定义聚合须显式适配。可恢复的参数错误或歧义沿用已有结构化错误。疑似敏感字段按根 `AGENTS.md` 的人工闸门处理。
+- 模型所见字段用构造器的投影能力控制，卡片参数另按展示需要投影。偏移分页查询在 `ai.ts` 使用 `offsetFields` 指定逐行字段，卡片和模型共用基础白名单，额外只给卡片的既有字段用 `cardOnlyFields`。回放不得从卡片扩充模型历史。分页保留 page、pageSize、total、totalPages。游标和自定义聚合须显式适配。可恢复的参数错误或歧义沿用已有结构化错误。疑似敏感字段按[核心工程约定](../../../AGENTS.md#核心工程约定)与用户确认处理方式。
 - 依赖其他成员当前授权的诊断可以声明 `currentTurnOnly: true`。参考[菜单权限核对](../../../apps/api/src/features/users/ai.service.ts)，先查目标可见性，再按目标的有效主体求值。该轮不留存诊断正文和回答，历史回放需要重新查询。
 
 ## 随领域提供业务技能
@@ -73,6 +73,6 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 
 ## 验收
 
-- 收尾按根指引统一运行 verify，确认覆盖生成一致性与相关类型检查。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
+- 按[验证约定](../../../AGENTS.md#验证)选择检查范围，确认覆盖生成一致性与相关类型检查。用 `pnpm context ai --json` 查看当前测试。安装部门与导入导出模块时可复用 `eval.test.ts` 的确定性评估，页面交互参考 [AI 助手 E2E](../../../apps/admin/e2e/ai-assistant.spec.ts)。
 - 查询核对无权调用、行级范围和模型出站字段。写操作核对审批前无业务写入、批准后记录业务审计、目标或权限变化时拒绝执行、重复批准只写一次。页面能力核对无权路由及切换标签后的上下文归属。
 - 离线原型用 `pnpm test apps/api/src/features/ai/eval-pilot.test.ts`。字典页用 `pnpm --filter @verluma/admin test:e2e e2e/ai-dict-run.spec.ts`。真模型评估会产生出站请求和费用，按已获授权的模型、样本及预算执行，见 [AI 评估与 OTel 链路](../../../docs/ai-workflow.md#ai-评估与-otel-链路)。

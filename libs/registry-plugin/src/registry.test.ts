@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { runCli } from './cli.ts'
 import {
+  readApplicationIndex,
   readDomainIndex,
   RegistryValidationError,
   syncRegistries,
@@ -47,19 +48,6 @@ const outputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
-  'apps/admin/src/config/proposals.gen.ts',
-  'apps/admin/src/config/external.gen.ts',
-  'apps/admin/src/config/external-notices.gen.ts',
-  'apps/admin/src/config/oauth.gen.ts',
-  'libs/contract/src/extensions/external-audit.gen.ts',
-  'apps/admin/src/config/ai.gen.ts',
-  'apps/admin/src/config/approvals.gen.ts',
-  'apps/admin/src/config/departments.gen.ts',
-  'apps/admin/src/config/exports.gen.ts',
-  'apps/admin/src/config/ops.gen.ts',
-  'apps/admin/src/config/printing.gen.ts',
-  'libs/contract/src/extensions/printing-audit.gen.ts',
-  'libs/contract/src/extensions/export-audit.gen.ts',
 ]
 const outputPathsWithAi = [...outputPaths.slice(0, 4), aiNavigationOutput, ...outputPaths.slice(4)]
 const scopeSource = [
@@ -76,6 +64,17 @@ async function addFile(path: string, content = '') {
   const target = join(rootDir, path)
   await mkdir(dirname(target), { recursive: true })
   await writeFile(target, content)
+}
+
+function addProvider(provider: 'ai' | 'external') {
+  return addFile(
+    `${featuresPath}/${provider}/module.ts`,
+    `export const moduleManifest = { id: '${provider}', registry: { provider: '${provider}' } }`,
+  )
+}
+
+function addBinding(path: string) {
+  return Promise.all([addFile(path + '.installed.ts'), addFile(path + '.absent.ts')])
 }
 
 function read(path: string) {
@@ -116,7 +115,7 @@ describe('注册表同步', () => {
         ['router.ts', 'tasks.ts', 'ai.ts'],
       ),
       addSlice('accounts', ['public']),
-      addFile(featuresPath + '/ai/service.ts'),
+      addProvider('ai'),
       addFile(featuresPath + '/maintenance/cleanup/ai.ts'),
     ])
 
@@ -151,7 +150,7 @@ describe('注册表同步', () => {
       'const publicImpl = implement(publicContract).$context<AppRouterContext>()',
     )
     expect(routers).toContain('templateProbe: templateProbe_clientRouter')
-    expect(routers).toContain('satisfies Record<ContractScope, AnyRouter>')
+    expect(routers).toContain('satisfies Record<ContractScope, Router<AppRouterContext>>')
     expect(tasks).toContain(
       "import { createTasks as create_templateProbe_tasks } from '#features/acceptance/template-probe/tasks'",
     )
@@ -390,7 +389,7 @@ describe('注册表同步', () => {
 
   it('校验模式识别缺失和滞后的 AI 能力注册表', async () => {
     await addSlice('audit-logs', ['admin'])
-    await addFile(featuresPath + '/ai/service.ts')
+    await addProvider('ai')
     await syncRegistries({ rootDir })
     const original = await read(aiCapabilitiesOutput)
     await rm(join(rootDir, aiCapabilitiesOutput))
@@ -418,7 +417,7 @@ describe('注册表同步', () => {
     const output = 'apps/api/src/composition/external.gen.ts'
     const file = featuresPath + '/external/skills/order-lookup/SKILL.md'
     await Promise.all([
-      addFile(featuresPath + '/external/service.ts'),
+      addProvider('external'),
       addFile(featuresPath + '/sales/orders/external.ts'),
       addFile(featuresPath + '/internal/ai.ts'),
       addFile(file, skillSource),
@@ -440,11 +439,7 @@ describe('注册表同步', () => {
   it('业务技能按切片生成，内容变化更新版本，停用和移除模块均不留下正文', async () => {
     const feature = featuresPath + '/sales/orders'
     const file = feature + '/skills/order-lookup/SKILL.md'
-    await Promise.all([
-      addFile(featuresPath + '/ai/service.ts'),
-      addFile(feature + '/ai.ts'),
-      addFile(file, skillSource),
-    ])
+    await Promise.all([addProvider('ai'), addFile(feature + '/ai.ts'), addFile(file, skillSource)])
     await syncRegistries({ rootDir })
     const generated = await read(aiCapabilitiesOutput)
     expect(generated).toContain("name: 'order-lookup'")
@@ -476,7 +471,7 @@ describe('注册表同步', () => {
     const skill = '/skills/order-lookup/SKILL.md'
     const file = featuresPath + '/orders' + skill
     await Promise.all([
-      addFile(featuresPath + '/ai/service.ts'),
+      addProvider('ai'),
       addFile(featuresPath + '/orders/ai.ts'),
       addFile(featuresPath + '/users/ai.ts'),
       addFile(featuresPath + '/users' + skill, skillSource),
@@ -499,6 +494,7 @@ describe('注册表同步', () => {
 
   it('从各切片 ai.ts 的 pages 派生前端 navigation.gen.ts', async () => {
     await Promise.all([
+      addProvider('ai'),
       addSlice('ai', ['admin'], ['service.ts', 'router.ts']),
       addSlice('users', ['admin']),
       addFile(
@@ -582,7 +578,7 @@ describe('助手能力注册门禁', () => {
           'item:read': {mutating: false}, 'item:write': {mutating: true}
         }`,
       ),
-      addFile(featuresPath + '/external/service.ts'),
+      addProvider('external'),
     ])
   })
 
@@ -598,7 +594,7 @@ describe('助手能力注册门禁', () => {
     })`
 
   it('只装配已启用的 CRUD，前端仅接收表单白名单，外部入口不发布', async () => {
-    await addFile(featuresPath + '/ai/service.ts')
+    await addProvider('ai')
     await addFile(pagePath + '.example', crud)
     await syncRegistries({ rootDir })
     await expect(read(aiNavigationOutput)).resolves.not.toContain('/system/dicts')
@@ -627,7 +623,7 @@ describe('助手能力注册门禁', () => {
     ['execute: list', 'execute: list, external: true', 'external'],
     ['#shared/ai-crud', './custom.ts', 'defineCrudAi'],
   ])('拒绝违规 CRUD 声明 %s → %s', async (from, to, reason) => {
-    await addFile(featuresPath + '/ai/service.ts')
+    await addProvider('ai')
     await addFile(pagePath, crud.replace(from, to))
     await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
   })
@@ -640,7 +636,7 @@ describe('助手能力注册门禁', () => {
     await expect(read(external)).resolves.toContain('#features/dicts/agent')
     await expect(read(templateOutputPaths.modules)).resolves.toContain(agentPath)
     await expect(read(aiCapabilitiesOutput)).rejects.toMatchObject({ code: 'ENOENT' })
-    await addFile(featuresPath + '/ai/service.ts')
+    await addProvider('ai')
     await addFile(agentPath, query())
     await addFile(pagePath, page('edit'))
     await syncRegistries({ rootDir })
@@ -692,7 +688,7 @@ describe('助手能力注册门禁', () => {
         output: { id }, required: 'dict:read'
       })`
     await Promise.all([
-      addFile(featuresPath + '/ai/service.ts'),
+      addProvider('ai'),
       addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;'),
       addFile(agentPath, source),
       addFile(file, shared),
@@ -771,10 +767,8 @@ describe('助手能力注册门禁', () => {
   it('撤掉字典适配后仅保留独立外部查询，交接路由和前端入口一并撤下', async () => {
     const external = 'apps/api/src/composition/external.gen.ts'
     const frontend = 'apps/admin/src/config/external.gen.ts'
-    await addFile(
-      featuresPath + '/external/module.ts',
-      "export const moduleManifest = { id: 'external' }",
-    )
+    await addBinding('apps/admin/src/config/external')
+    await addBinding('apps/admin/src/config/external-notices')
     await addFile(
       agentPath,
       query("external: true, resource: 'dict_type', externalAdapter: 'external-dicts'"),
@@ -789,13 +783,13 @@ describe('助手能力注册门禁', () => {
     await addSlice('external-notices', ['admin'])
     await addFile(
       featuresPath + '/external-notices/module.ts',
-      "export const moduleManifest = { id: 'external-notices', deps: ['external'] }",
+      "export const moduleManifest = { id: 'external-notices', registry: { bindings: ['admin:external-notices'] }, deps: ['external'] }",
     )
     await addFile(featuresPath + '/external-notices/external.ts')
     await addSlice('external-dicts', ['admin'])
     await addFile(
       featuresPath + '/external-dicts/module.ts',
-      "export const moduleManifest = { id: 'external-dicts', deps: ['external', 'dicts'] }",
+      "export const moduleManifest = { id: 'external-dicts', registry: { bindings: ['admin:external'] }, deps: ['external', 'dicts'] }",
     )
     await addFile(featuresPath + '/external-dicts/external.ts')
     await syncRegistries({ rootDir })
@@ -856,7 +850,7 @@ describe('助手能力注册门禁', () => {
     [page('edit').replace('verify: check', 'execute: write, verify: check'), 'execute'],
     [page('other'), 'form'],
   ])('拒绝越界页面和表单声明 %s', async (source, reason) => {
-    await addFile(featuresPath + '/ai/service.ts')
+    await addProvider('ai')
     await addFile(pagePath, source)
     await expect(syncRegistries({ rootDir })).rejects.toThrow(reason)
   })
@@ -892,10 +886,11 @@ describe('注册表源文件校验', () => {
   })
 
   it('打印模块共享 JSON 输入并通过 HTTP 提供 PDF，不生成空的 RPC 路由', async () => {
+    await addBinding('apps/admin/src/config/printing')
     await addSlice('printing', [], [])
     await addFile(
       featuresPath + '/printing/module.ts',
-      "export const moduleManifest = {id: 'printing'}",
+      "export const moduleManifest = {id: 'printing', registry: {schemaOnly:true, assetDirectories:['templates','examples'], bindings:['admin:printing']}, contributes:{httpPlugins:[plugin]}}",
     )
     await addFile(featuresPath + '/printing/templates/dict-items.typ')
     await addFile(featuresPath + '/printing/examples/main.ts')
@@ -1003,6 +998,149 @@ describe('注册表源文件校验', () => {
     await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
       violations: expect.arrayContaining([expect.stringContaining(message)]),
     })
+  })
+})
+
+describe('模块声明驱动的静态入口', () => {
+  const admin = 'apps/admin/src/config/preview'
+  const contract = 'libs/contract/src/extensions/document-audit'
+  const module = featuresPath + '/documents/module.ts'
+
+  it('新增独立 HTTP 模块、撤掉依赖和彻底移除入口，索引与模板跟随装配变化', async () => {
+    await Promise.all([
+      addBinding(admin),
+      addBinding(contract),
+      addSlice('documents', [], []),
+      addFile(featuresPath + '/storage/service.ts'),
+      addFile(featuresPath + '/documents/assets/form.txt'),
+      addFile(templateSourcePaths.guards, '{{GUARD_EXEMPT_CLAUSE}}'),
+      addFile(
+        module,
+        `throw new Error('不可执行')
+        export const moduleManifest = {id:'documents', deps:['storage'],
+          files:['${featuresPath}/documents/**','${domainsPath}/documents/**'],
+          registry: {bindings:['admin:preview','contract:document-audit'], schemaOnly:true, assetDirectories:['assets']},
+          contributes:{httpPlugins:[plugin]}}`,
+      ),
+    ])
+    await syncRegistries({ rootDir })
+    const index = await readApplicationIndex(rootDir)
+    expect(index.driftedFiles).toEqual([])
+    expect(index.modules).toMatchObject([
+      {
+        id: 'documents',
+        dependencies: ['storage'],
+        capabilities: ['httpPlugins'],
+        registry: { bindings: [admin, contract] },
+      },
+    ])
+    expect(await read(domainsOutput)).toContain('documents/schema.ts')
+    expect(await read(routersOutput)).not.toContain('documents')
+    const template = await read(templateOutputPaths.modules)
+    for (const base of [admin, contract]) {
+      expect(template).toContain(base + '.installed.ts')
+      expect(template).not.toContain(base + '.absent.ts')
+    }
+    expect(await read(admin + '.gen.ts')).toContain('./preview.installed.ts')
+    expect(await read(contract + '.gen.ts')).toContain('./document-audit.installed.ts')
+
+    await rm(join(rootDir, featuresPath, 'storage'), { recursive: true })
+    await syncRegistries({ rootDir })
+    expect((await readApplicationIndex(rootDir)).modules).toEqual([])
+    expect(await readDomainIndex(rootDir)).toEqual([])
+    expect(await read(domainsOutput)).not.toContain('documents')
+    expect(await read(outputPaths[7]!)).not.toContain('#features/documents')
+    expect(await read(admin + '.gen.ts')).toContain('./preview.absent.ts')
+
+    await Promise.all([
+      rm(join(rootDir, featuresPath, 'documents'), { recursive: true }),
+      rm(join(rootDir, domainsPath, 'documents'), { recursive: true }),
+      rm(join(rootDir, admin + '.installed.ts')),
+      rm(join(rootDir, contract + '.installed.ts')),
+      rm(join(rootDir, contract + '.absent.ts')),
+      addFile('apps/admin/src/config/local.gen.ts', '// 私有文件'),
+    ])
+    expect((await syncRegistries({ rootDir, check: true })).driftedFiles).toContain(
+      contract + '.gen.ts',
+    )
+    expect(await read(contract + '.gen.ts')).toContain('absent')
+    await syncRegistries({ rootDir })
+    expect(await read(templateOutputPaths.modules)).not.toContain('documents')
+    expect(await read(outputPaths[7]!)).not.toContain('documents')
+    expect(await read(admin + '.gen.ts')).toContain('./preview.absent.ts')
+    await expect(read(contract + '.gen.ts')).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await read('apps/admin/src/config/local.gen.ts')).toBe('// 私有文件')
+    expect((await syncRegistries({ rootDir })).changedFiles).toEqual([])
+  })
+
+  it.each([
+    ["bindings:['admin:../escape']", '非法绑定'],
+    ["bindings:['other:preview']", '非法绑定'],
+    ['bindings: computed', '字符串字面量数组'],
+    ["bindings:['admin:preview','admin:preview']", '重复'],
+    ["bindings:['contract:missing']", '缺少绑定实现'],
+    ["assetDirectories:['skills']", 'assetDirectories'],
+    ["assetDirectories:['missing']", '缺少声明的资源目录'],
+    ['schemaOnly: true', 'httpPlugins'],
+    ['schemaOnly: false', 'schemaOnly'],
+    ["provider:'missing'", 'provider'],
+    ['unknown:true', 'registry.unknown'],
+  ])('拒绝非法声明 %s，校验失败不写盘', async (registry, message) => {
+    await addBinding(admin)
+    await addFile(module, `export const moduleManifest={id:'documents',registry:{${registry}}}`)
+    await expect(syncRegistries({ rootDir })).rejects.toThrow(message)
+    await expect(read(admin + '.gen.ts')).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('可选模块不能带走核心的缺省实现', async () => {
+    await addBinding(admin)
+    await addFile(
+      module,
+      `export const moduleManifest = { id:'documents',
+        files:['${module}','${admin}.absent.ts'], registry:{bindings:['admin:preview']} }`,
+    )
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('必须随核心交付')
+  })
+
+  it('跨模块绑定冲突、重复的聚合入口与缺失的缺省实现均报错', async () => {
+    const declare = (id: string) =>
+      addFile(
+        featuresPath + '/' + id + '/module.ts',
+        `export const moduleManifest = { id:'${id}', registry:{provider:'ai', bindings:['admin:preview']} }`,
+      )
+    await Promise.all([addBinding(admin), declare('documents'), declare('viewer')])
+    await expect(syncRegistries({ rootDir })).rejects.toMatchObject({
+      violations: expect.arrayContaining([
+        expect.stringContaining('只能有一个模块'),
+        expect.stringContaining('重复'),
+      ]),
+    })
+    await rm(join(rootDir, featuresPath, 'viewer'), { recursive: true })
+    await rm(join(rootDir, admin + '.absent.ts'))
+    await expect(syncRegistries({ rootDir })).rejects.toThrow('.absent.ts')
+  })
+
+  it('Vite 监听新增的缺省入口，提交检查也追踪动态生成物', async () => {
+    await syncRegistries({ rootDir })
+    const git = (...args: string[]) => promisify(execFile)('git', args, { cwd: rootDir })
+    await git('init', '--quiet')
+    await git('add', '--all')
+    const plugin = verlumaRegistryPlugin({ rootDir })
+    const file = admin + '.absent.ts'
+    await addFile(file)
+    if (typeof plugin.hotUpdate !== 'function') {
+      throw new Error('缺少热更新钩子')
+    }
+    await Reflect.apply(plugin.hotUpdate, {}, [{ file: join(rootDir, file) }])
+    expect(await read(admin + '.gen.ts')).toContain('./preview.absent.ts')
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      expect(await runCli(['--root', rootDir, '--staged'])).toBe(1)
+      expect(stderr.mock.calls.flat().join('')).toContain(admin + '.gen.ts')
+      expect(stderr.mock.calls.flat().join('')).toContain(file)
+    } finally {
+      stderr.mockRestore()
+    }
   })
 })
 
@@ -1190,6 +1328,7 @@ describe('模块裁剪与数据库聚合', () => {
         domainsPath + '/dicts/permissions.ts',
         "export const permissions = {'dict:read': {}}",
       ),
+      addProvider('ai'),
       addSlice('ai', ['admin']),
       addFile(pluginDir + '/a2a.module.ts', manifest('a2a', ['dicts'])),
       addFile(pluginDir + '/consumer.module.ts', manifest('consumer', ['a2a'])),

@@ -3,7 +3,7 @@ import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
-import { cachedJson, invalidateCacheKeys, invalidateCachePrefix } from '#shared/cache'
+import { cachedJson, invalidateCacheKeys } from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
@@ -44,11 +44,7 @@ import {
 const PARAM_CACHE_TTL_SECONDS = 300
 const PARAM_NULL_TTL_SECONDS = 30
 const PARAM_STARTUP_CACHE_KEY = 'cache:param:startup'
-const PARAM_PUBLIC_LIST_PREFIX = 'cache:param:public-list:'
-
-function publicParamListCacheKey(input: PublicParamsInput): string {
-  return `${PARAM_PUBLIC_LIST_PREFIX}${input.limit ?? 'all'}:${input.cursor ?? ''}`
-}
+const PARAM_PUBLIC_LIST_CACHE_KEY = 'cache:param:public-list'
 
 function publicParamCacheKey(key: string): string {
   return `cache:param:public:${key}`
@@ -59,35 +55,30 @@ function paramByKeyCacheKey(key: string): string {
 }
 
 function invalidateParamCache(key: string) {
-  return Effect.all(
-    [
-      invalidateCacheKeys(
-        paramByKeyCacheKey(key),
-        publicParamCacheKey(key),
-        ...(key === SITE_NAME_PARAM_KEY ? [PARAM_STARTUP_CACHE_KEY] : []),
-      ),
-      invalidateCachePrefix(PARAM_PUBLIC_LIST_PREFIX),
-    ],
-    { discard: true },
+  return invalidateCacheKeys(
+    paramByKeyCacheKey(key),
+    publicParamCacheKey(key),
+    PARAM_PUBLIC_LIST_CACHE_KEY,
+    ...(key === SITE_NAME_PARAM_KEY ? [PARAM_STARTUP_CACHE_KEY] : []),
   )
 }
 
 export const listPublicParams = Effect.fn('params.listPublic')(function* (
   input: PublicParamsInput = {},
 ) {
+  // 游标组合没有上限，按前缀限量清理可能留下已转私有的值。仅缓存固定键的完整列表。
+  if (input.limit !== undefined) {
+    const rows = yield* listPublicParamsRepo(input)
+    const items = rows.slice(0, input.limit).map(toClientParam)
+    return rows.length > input.limit
+      ? { items, nextCursor: items[items.length - 1]!.key }
+      : { items }
+  }
   const result = yield* cachedJson(
-    publicParamListCacheKey(input),
+    PARAM_PUBLIC_LIST_CACHE_KEY,
     PublicParamsOutputSchema,
     { ttlSeconds: PARAM_CACHE_TTL_SECONDS },
-    listPublicParamsRepo(input).pipe(
-      Effect.map((rows) => {
-        if (input.limit !== undefined && rows.length > input.limit) {
-          const items = rows.slice(0, input.limit).map(toClientParam)
-          return { items, nextCursor: items[items.length - 1]!.key }
-        }
-        return { items: rows.map(toClientParam) }
-      }),
-    ),
+    listPublicParamsRepo({}).pipe(Effect.map((rows) => ({ items: rows.map(toClientParam) }))),
   )
   return result!
 })

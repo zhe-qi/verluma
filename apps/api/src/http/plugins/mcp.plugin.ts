@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import { DEFAULT_MAX_REQUEST_BODY_SIZE } from '@modelcontextprotocol/server'
 import { type AnyRouter } from '@orpc/server'
 import { type Context } from 'effect'
 import { type FastifyInstance } from 'fastify'
@@ -15,6 +16,7 @@ export interface McpPluginOptions extends Pick<HttpContextDeps, 'getWideEvent'> 
   readonly routers: Record<ContractScope, AnyRouter>
   readonly effectRuntime: EffectRuntimeLike
   readonly baseContext?: Context.Context<never>
+  readonly maxBodySize: number
 }
 
 /**
@@ -47,19 +49,19 @@ export async function mcpPlugin(app: FastifyInstance, options: McpPluginOptions)
     await handler.close()
   })
 
-  app.post('/api/mcp', async (request, reply) => {
+  // 无状态入口没有独立事件流或可终止的会话。
+  app.route({
+    method: ['GET', 'DELETE'],
+    url: '/api/mcp',
+    handler: async (_request, reply) => reply.header('allow', 'POST').code(405).send(),
+  })
+  // 传入 parsedBody 时 SDK 不再读取和限长，由 Fastify 对原始请求执行两者中更小的上限。
+  const bodyLimit = Math.min(options.maxBodySize, DEFAULT_MAX_REQUEST_BODY_SIZE)
+  app.post('/api/mcp', { bodyLimit }, async (request, reply) => {
     const traceId = String(reply.getHeader('x-trace-id') ?? 'mcp-call')
-    const headers = toWebHeaders(request)
-    // 官方 transport 要求同时声明 JSON 与 SSE 能力；服务端固定以 JSON 响应，故这里只补声明
-    if (!headers.get('accept')?.includes('text/event-stream')) {
-      headers.set('accept', 'application/json, text/event-stream')
-    }
-
-    const body = request.body === undefined ? undefined : JSON.stringify(request.body)
     const webRequest = new Request(new URL(request.url, 'http://internal'), {
       method: 'POST',
-      headers,
-      ...(body !== undefined ? { body } : {}),
+      headers: toWebHeaders(request),
     })
 
     const context = createPublicContextFromBase(
@@ -67,7 +69,9 @@ export async function mcpPlugin(app: FastifyInstance, options: McpPluginOptions)
       traceId,
       options.getWideEvent?.(request),
     )
-    const response = await requestContext.run(context, () => handler.fetch(webRequest))
+    const response = await requestContext.run(context, () =>
+      handler.fetch(webRequest, { parsedBody: request.body }),
+    )
 
     reply.code(response.status)
     response.headers.forEach((value, key) => {

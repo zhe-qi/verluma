@@ -4,7 +4,6 @@ import { encodeCursor } from '@verluma/contract'
 
 import {
   isValidParamValueForType,
-  parseAiConversationRetentionDays,
   parseParamCursor,
   sanitizeParamSnapshot,
   toParam,
@@ -28,14 +27,6 @@ describe('params 纯函数核心', () => {
 
     expect(isValidParamValueForType('{"enabled":true}', 'json')).toBe(true)
     expect(isValidParamValueForType('{invalid', 'json')).toBe(false)
-  })
-
-  it('AI 会话保留期使用独立的 180 天默认值，并限制正整数的范围', () => {
-    expect(parseAiConversationRetentionDays(undefined)).toBe(180)
-    expect(parseAiConversationRetentionDays('1e3')).toBe(180)
-    expect(parseAiConversationRetentionDays(' 30 ')).toBe(30)
-    expect(parseAiConversationRetentionDays('6')).toBe(7)
-    expect(parseAiConversationRetentionDays('3651')).toBe(3650)
   })
 
   it('sanitizeParamSnapshot 对私有参数值脱敏，公开参数原样返回', () => {

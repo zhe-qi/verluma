@@ -8,7 +8,6 @@ import { getToolOrDynamicToolName, isToolUIPart } from 'ai/ui'
 import type { z } from 'zod'
 
 import {
-  AiToolCardSchema,
   AiToolExecutionOutputSchema,
   WorkbenchReceiptSchema,
   type AiMessageSchema,
@@ -37,12 +36,7 @@ function getLiveToolOutput(part: AiUiMessage['parts'][number]): AiToolExecutionO
   if (!isToolUIPart(part) || part.state !== 'output-available') {
     return undefined
   }
-  const output = AiToolExecutionOutputSchema.safeParse(part.output)
-  if (output.success) {
-    return output.data
-  }
-  const card = AiToolCardSchema.safeParse(part.output).data
-  return card ? { kind: 'card', card } : undefined
+  return AiToolExecutionOutputSchema.safeParse(part.output).data
 }
 
 export function getLiveToolCard(part: AiUiMessage['parts'][number]) {

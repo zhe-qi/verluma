@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -21,7 +21,7 @@ const admResources = implement(adminContract.resources)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const clientRouter = cliResources.router({
+export const clientRouter = {
   presignUpload: cliResources.presignUpload.handler(
     handlerGen(function* ({ input }) {
       return yield* presignResourceUpload(input)
@@ -37,9 +37,9 @@ export const clientRouter = cliResources.router({
       return yield* presignResourceDownload(input, 'client')
     }),
   ),
-})
+} satisfies ContractedRouter<typeof clientContract.resources, AppRouterContext>
 
-export const adminRouter = admResources.router({
+export const adminRouter = {
   list: admResources.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listResources(input)
@@ -70,4 +70,4 @@ export const adminRouter = admResources.router({
       return yield* removeResource(input.id)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.resources, AppRouterContext>

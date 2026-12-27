@@ -6,7 +6,7 @@ icon: Rocket
 
 ## 环境前置
 
-准备 Node.js 26 或更高版本和 pnpm 12.30.1。用 `node -v` 和 `pnpm -v` 检查版本。缺少 pnpm 时，可运行 `npm install --global pnpm@12.30.1`。
+准备 Node.js 26 或更高版本和 pnpm 12.31.0。用 `node -v` 和 `pnpm -v` 检查版本。缺少 pnpm 时，可运行 `npm install --global pnpm@12.31.0`。
 
 第一次试用建议走[轻量启动](#轻量启动)。要分别运行 API 和 Worker、用 `psql` 连库或验证并发写入，准备好 Docker 和 Docker Compose，按[五步启动](#五步启动)操作。两种方式各用自己的数据库，切换时看不到另一边刚创建的数据。
 
@@ -42,7 +42,7 @@ pnpm dev:lite
 
 ## 五步启动
 
-这条路线会用 Docker 启动 PostgreSQL 18、Valkey 8.1、S3 兼容存储和 Hatchet Lite。新环境使用 `versitygw` 和独立数据卷，原有本地 Silo 仍使用 `minio` 服务。
+这条路线默认用 Docker 启动 PostgreSQL 18、Valkey 8.1、VersityGW 和 Hatchet Lite。自备 S3 或原有 Silo 需自行启动并配置私有桶和 CORS。VersityGW 使用独立数据卷，禁止挂载 Silo 数据卷。
 
 如果你刚试过轻量模式，先退出开发服务，从第 3 步继续。
 
@@ -117,7 +117,7 @@ pnpm dev
 
 ### 精简 Docker / 外部基础设施
 
-**使用内嵌引擎。** 运行 `pnpm run setup` 时省略 `--workflows`。开发入口将缺省值和原有 `stub` 设置解析为 Embedded，使用 `APP_ROLE=all`。新开发库可设 `STATE_PROVIDER=postgres` 并删除 `REDIS_URL`，setup 会跳过 Valkey。
+**使用内嵌引擎。** 运行 `pnpm run setup` 时省略 `--workflows`。开发入口默认使用 Embedded，设置 `APP_ROLE=all`。已有 `HATCHET_PROVIDER` 设置时，请改为 `embedded`。新开发库可设 `STATE_PROVIDER=postgres` 并删除 `REDIS_URL`，setup 会跳过 Valkey。
 
 **已经有开发用的 PostgreSQL、Redis 兼容服务和 S3 兼容对象存储。** 先参照 `.env.example` 配好连接，再执行 `pnpm run setup --no-docker`。它会迁移开发数据库、写入演示数据。请自行准备外部私有桶和 CORS。`--no-docker` 与 `--workflows` 不能同时使用。
 

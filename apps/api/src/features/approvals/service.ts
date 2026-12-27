@@ -48,6 +48,7 @@ import {
   signalTask,
   executeTask,
 } from './ports.ts'
+import { assertInstanceReadable } from './queries.ts'
 import { approvalRepo, type InstanceRow, type NodeRow, type VersionRow } from './repo.ts'
 
 const invalid = (reason: string) => appError('UNPROCESSABLE_ENTITY', { reason })
@@ -609,6 +610,7 @@ export const retry = Effect.fn('approvals.retry')(function* (input: { id: string
   if (!actor.isSuperAdmin && instance.applicantId !== actor.id) {
     return yield* appError('FORBIDDEN', { action: 'approval:retry' })
   }
+  yield* assertInstanceReadable(actor, instance)
   if (instance.status === 'pending' || instance.executionStatus !== 'failed') {
     return yield* conflict('只能重试终态审批的失败执行')
   }

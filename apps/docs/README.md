@@ -6,7 +6,7 @@
 
 ## 本地开发
 
-使用 Node.js 26 和 pnpm 12.30.1，从仓库根目录进入文档站。
+使用 Node.js 26 和 pnpm 12.31.0，从仓库根目录进入文档站。
 
 ```bash
 cd apps/docs
@@ -29,3 +29,16 @@ pnpm preview
 ```
 
 在预览里从侧栏进入你改过的页面，确认标题、代码块和跨页链接都指向预期内容。
+
+## 中文分享图
+
+修改标题或摘要后，可打开对应的分享图（例如 `/og/docs/quickstart/image.webp`）检查文字和换行。服务端按需加载 [中文字体子集](src/assets/og-sc.woff2)，覆盖 GB 2312 的 6763 个汉字和常用标点。字体来自 [Noto Sans CJK SC Regular 2.004](https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004)，保留 [SIL OFL 1.1 许可](src/assets/OFL.txt)。
+
+如需补字，在 `apps/docs` 下用 FontTools 和 Brotli 重新生成字体。将 `$font` 指向原版 `NotoSansCJKsc-Regular.otf`，把新增字符追加到 `hanzi` 即可。日常构建无需安装这些工具。
+
+```bash
+hanzi=$(python3 -c 'print("".join(chr(c) for c in range(0x4e00, 0xa000) if chr(c).encode("gb2312", "ignore")))')
+pyftsubset "$font" --text="$hanzi" \
+  --unicodes=U+00B7,U+2010-2027,U+3000-303F,U+FF01-FF60 \
+  --layout-features='' --no-hinting --flavor=woff2 --output-file=src/assets/og-sc.woff2
+```

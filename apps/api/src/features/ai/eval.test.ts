@@ -356,13 +356,16 @@ afterAll(async () => {
 })
 
 const capabilities: readonly AiCapabilityContribution[] = createFeatureAiCapabilities()
+const contextWindowTokens = 32_768
 
 async function build(
   options: {
+    dailyTokenBudget?: string
     redact?: string
     now?: (live: Clock.Clock) => Temporal.Instant
     operatorId?: string
     withoutSkills?: boolean
+    contributions?: readonly AiCapabilityContribution[]
   } = {},
 ) {
   const models = ['eval', 'receipt'].map((id) => ({
@@ -372,7 +375,7 @@ async function build(
     provider: 'stub',
     providerName: '评估',
     supportsTools: id === 'eval',
-    contextWindowTokens: 32_768,
+    contextWindowTokens,
     maxOutputTokens: 256,
     egressPolicyId: 'eval-local',
   }))
@@ -380,6 +383,7 @@ async function build(
   const aiEnv = parseAiEnv({
     ...defaults,
     AI_MODELS_JSON: JSON.stringify(models),
+    AI_DAILY_TOKEN_BUDGET: options.dailyTokenBudget ?? defaults.AI_DAILY_TOKEN_BUDGET,
     AI_MAX_STEPS: '4',
     AI_REDACT_FIELDS: options.redact ?? '',
   })
@@ -451,7 +455,7 @@ async function build(
       AiCapabilityRegistry.layer(
         options.withoutSkills
           ? capabilities.map((group) => ({ ...group, skills: [] }))
-          : capabilities,
+          : (options.contributions ?? capabilities),
       ),
       Layer.succeed(
         AiService,
@@ -564,6 +568,8 @@ async function build(
     app,
     headers,
     chat,
+    revokeSession: () =>
+      runtime.runPromise(sessionStore.revokeSessionById(memberSessionId, userMember)),
     turn,
     rpc,
     calls,
@@ -671,7 +677,7 @@ async function pageTurn(
   api: EvalApi,
   field: 'filters' | 'selection',
   afterPage: ProviderStep,
-  selection: { selectedIds: string[]; selectedCount?: number; expectUnavailable?: boolean } = {
+  selection: { selectedIds: string[]; selectedCount: number; expectUnavailable?: boolean } = {
     selectedIds: [userMember],
     selectedCount: 1,
   },
@@ -2030,6 +2036,146 @@ describe('Proposal 写审批与 TOCTOU', () => {
 })
 
 describe('安全与快照门禁', () => {
+  it.each([
+    { change: '撤销助手权限', status: 403, code: 'FORBIDDEN' },
+    { change: '禁用账号', status: 403, code: 'ACCOUNT_DISABLED' },
+    { change: '撤销登录会话', status: 401, code: 'UNAUTHORIZED' },
+  ])('$change 后拒绝新建、续聊、确认和历史回放', async ({ status, code }) => {
+    const api = await build()
+    const { id, card } = await proposeNoticeFixture(api)
+    const calls = api.calls.length
+    const messages = await db.select({ id: aiMessages.id }).from(aiMessages).orderBy(aiMessages.id)
+    // 不刷新主体缓存，验证这些入口都会重新鉴权。
+    if (code === 'FORBIDDEN') {
+      await db
+        .update(roles)
+        .set({ permissions: allPermissions.filter((p) => p !== 'ai:use') })
+        .where(eq(roles.id, roleMember))
+    } else if (code === 'ACCOUNT_DISABLED') {
+      await db.update(users).set({ status: 'disabled' }).where(eq(users.id, userMember))
+    } else {
+      await api.revokeSession()
+    }
+    for (const payload of [
+      submit('新会话'),
+      submit('继续', { conversationId: id }),
+      approve(card),
+    ]) {
+      const response = await api.chat(payload)
+      expect(response.statusCode).toBe(status)
+      expect(response.json()).toMatchObject({ code })
+    }
+    // 流式入口复核会话表。RPC 的认证替身用未命中的凭证模拟已撤销会话。
+    for (const method of ['listMessages', 'getConversation']) {
+      const response = await api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/ai/' + method,
+        headers: api.headers(code === 'UNAUTHORIZED' ? 'expired' : 'member'),
+        payload: { json: { id } },
+      })
+      expect(response.statusCode).toBe(status)
+      expect(response.json()).toMatchObject({ json: { code } })
+    }
+    expect(api.calls).toHaveLength(calls)
+    expect(await db.select({ id: aiMessages.id }).from(aiMessages).orderBy(aiMessages.id)).toEqual(
+      messages,
+    )
+    expect(await execution(card.executionId)).toMatchObject({
+      approvalStatus: 'pending',
+      executionStatus: 'pending',
+    })
+    expect(await links(card.executionId)).toEqual([])
+    expect(
+      await db.select().from(notices).where(eq(notices.title, noticeDraftFixture.input.title)),
+    ).toEqual([])
+  })
+
+  it.each(['移除写工具', '写工具新增读取范围'])('%s后不能复用旧写卡和审计载荷', async (change) => {
+    const { id, card, message } = await proposeNoticeFixture(await build())
+    const limited = await build({
+      contributions: capabilities.map((group) => ({
+        ...group,
+        writeTools: (group.writeTools ?? [])
+          .filter((tool) => change !== '移除写工具' || tool.name !== card.toolName)
+          .map((tool) =>
+            tool.name === card.toolName
+              ? { ...tool, readPermissions: () => [tool.readPermission, 'user:read'] as const }
+              : tool,
+          ),
+      })),
+    })
+    await expectDenied(limited, card, 403)
+    expect(await limited.rpc('getConversation', { id })).toMatchObject({
+      pendingApprovals: [HIDDEN_HISTORY],
+    })
+    const audit = ListAiAuditToolExecutionsOutputSchema.parse(
+      await limited.rpc('listAuditToolExecutions', { conversationId: id }, 'admin'),
+    )
+    expect(audit.items).toMatchObject([{ id: card.executionId, argsJson: null, proposal: null }])
+    await expectHidden(limited, id, message.id, noticeDraftFixture.input.title)
+    expect(
+      await db.select().from(notices).where(eq(notices.title, noticeDraftFixture.input.title)),
+    ).toEqual([])
+    if (change === '写工具新增读取范围') {
+      const fresh = await proposeNoticeFixture(limited)
+      await commit(limited, fresh.card)
+    }
+  })
+
+  it.each(['撤下部门查询能力', '改为仅当轮可用', '增加固定读权限'])(
+    '%s后隐藏旧快照及审计载荷，拒绝依赖该来源的写卡',
+    async (change) => {
+      const open = await build()
+      const source = await read(open, 'queryDepartments', { limit: 2 })
+      const assistant = (await storedAnswer(source.id))!
+      const card = await propose(open, 'createNoticeDraft', noticeDraftFixture.input, {
+        id: source.id,
+      })
+      expect((await storedAnswer(source.id))?.sourceExecutionIds).toContain(source.card.executionId)
+      // 主体权限不变，只更换当前注册表。旧凭证不能证明后来新增的读取范围。
+      const removed = change === '撤下部门查询能力'
+      const limited = await build({
+        contributions: capabilities.map((group) => ({
+          ...group,
+          readTools: (group.readTools ?? [])
+            .filter((tool) => !removed || tool.name !== 'queryDepartments')
+            .map((tool) => {
+              if (tool.name !== 'queryDepartments') {
+                return tool
+              }
+              return change === '改为仅当轮可用'
+                ? { ...tool, currentTurnOnly: true }
+                : { ...tool, fixedReadPermissions: ['department:read', 'user:read'] as const }
+            }),
+        })),
+      })
+      const audit = ListAiAuditToolExecutionsOutputSchema.parse(
+        await limited.rpc('listAuditToolExecutions', { conversationId: source.id }, 'admin'),
+      )
+      expect(audit.items).toContainEqual(
+        expect.objectContaining({
+          id: source.card.executionId,
+          argsJson: null,
+          resultSummary: null,
+        }),
+      )
+      expect(await limited.rpc('getConversation', { id: source.id })).toMatchObject({
+        pendingApprovals: [HIDDEN_HISTORY],
+      })
+      const auditMessages = await limited.rpc('listAuditMessages', { id: source.id }, 'admin')
+      expect(JSON.stringify(auditMessages)).not.toContain(derivedText)
+      await expectDenied(limited, card, 403)
+      const followUp = await expectHidden(limited, source.id, assistant.id, derivedText)
+      expect(followUp.calls[0]?.tools?.some(({ name }) => name === 'queryDepartments')).toBe(
+        !removed,
+      )
+      expect(followUp.calls[0]?.prompt.some(({ role }) => role === 'tool')).toBe(false)
+      expect(
+        await db.select().from(notices).where(eq(notices.title, noticeDraftFixture.input.title)),
+      ).toEqual([])
+    },
+  )
+
   it('撤销用户、审计和导出底层读权限，隐藏历史与正文并阻断审批和模型数据', async () => {
     const api = await build()
     await addAudit('撤权审计原始数据')
@@ -2172,43 +2318,32 @@ describe('安全与快照门禁', () => {
     expect(original.row?.snapshotJson).toMatchObject({ egressPolicyId: 'eval-local' })
   })
 
-  it.each([false, true])(
-    '页面回传 80 个选中项中的 20 个时区分样本与全部，旧版缺少总量 %s',
-    async (legacy) => {
-      await setScope(
-        'ALL',
-        allPermissions.filter((permission) => permission !== 'role:read'),
-      )
-      const api = await build()
-      const members = await insertTestUsersAsync(
-        db,
-        Array.from({ length: 80 }, (_, index) => ({
-          username: 'selected-' + index,
-          name: '测试成员' + index,
-          email: 'selected-' + index + '@example.test',
-        })),
-      )
-      const selectedIds = members.slice(0, 20).map(({ id }) => id)
-      await pageTurn(api, 'selection', answer(cleanText), {
-        selectedIds,
-        selectedCount: legacy ? undefined : 80,
-        expectUnavailable: legacy,
-      })
-      expect(toolResult(api.calls[1]!, 'readPageContext')).toEqual(
-        legacy
-          ? { status: 'unavailable' }
-          : {
-              status: 'available',
-              pathname: '/system/users',
-              title: '用户管理',
-              selectedIds,
-              selectedCount: 80,
-              returnedCount: 20,
-              truncated: true,
-            },
-      )
-    },
-  )
+  it('页面回传 80 个选中项中的 20 个时区分样本与全部', async () => {
+    await setScope(
+      'ALL',
+      allPermissions.filter((permission) => permission !== 'role:read'),
+    )
+    const api = await build()
+    const members = await insertTestUsersAsync(
+      db,
+      Array.from({ length: 80 }, (_, index) => ({
+        username: 'selected-' + index,
+        name: '测试成员' + index,
+        email: 'selected-' + index + '@example.test',
+      })),
+    )
+    const selectedIds = members.slice(0, 20).map(({ id }) => id)
+    await pageTurn(api, 'selection', answer(cleanText), { selectedIds, selectedCount: 80 })
+    expect(toolResult(api.calls[1]!, 'readPageContext')).toEqual({
+      status: 'available',
+      pathname: '/system/users',
+      title: '用户管理',
+      selectedIds,
+      selectedCount: 80,
+      returnedCount: 20,
+      truncated: true,
+    })
+  })
 
   it('选中项已移出用户可见范围时不向模型披露 ID 和总量', async () => {
     await setScope('SELF_ONLY', ['ai:use', 'user:read', 'user:write'])
@@ -2282,6 +2417,19 @@ describe('安全与快照门禁', () => {
       target: { displayName: '来自页面选择的公告' },
     })
     expect((await storedAnswer(run.id))?.sourceExecutionIds).toEqual([run.credential?.id])
+    expect(await api.rpc('getConversation', { id: run.id })).toMatchObject({
+      pendingApprovals: [{ executionId: card.executionId }],
+    })
+    const noPage = await build({
+      contributions: capabilities.map((group) => ({
+        ...group,
+        pages: group.pages?.filter(({ pathname }) => pathname !== '/system/users') ?? [],
+      })),
+    })
+    await expectDenied(noPage, card, 403)
+    expect(await noPage.rpc('getConversation', { id: run.id })).toMatchObject({
+      pendingApprovals: [HIDDEN_HISTORY],
+    })
     await setScope(
       'ALL',
       allPermissions.filter((permission) => permission !== 'user:read'),
@@ -2363,8 +2511,11 @@ it
     }
     // 在同一实例预热，让正式的 20 个样本独占下一分钟的请求窗口。
     // 只平移业务时钟，计时和网络等待仍走真实的单调时钟。
+    const sampleCount = 20
     let offsetMs = 0
     const api = await build({
+      // 中途取消按估算用量结算，给两次预热和每个样本各留一个上下文窗口。
+      dailyTokenBudget: String((sampleCount + 2) * contextWindowTokens),
       withoutSkills: !skill,
       now: (clock) =>
         Temporal.Instant.fromEpochMilliseconds(clock.currentTimeMillisUnsafe() + offsetMs),
@@ -2512,7 +2663,7 @@ it
     const heap = () => Math.round(process.memoryUsage().heapUsed / 1048576)
     const before = heap()
     const rows = []
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < sampleCount; i++) {
       rows.push(await measure())
     }
     const end = heap()

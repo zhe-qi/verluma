@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -18,7 +18,7 @@ const admNotifications = implement(adminContract.notifications)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admNotifications.router({
+export const adminRouter = {
   unreadSummary: admNotifications.unreadSummary.handler(
     handlerGen(function* () {
       return yield* getUnreadSummary()
@@ -54,4 +54,4 @@ export const adminRouter = admNotifications.router({
       return yield* markMyNoticeRead(input.noticeId)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.notifications, AppRouterContext>

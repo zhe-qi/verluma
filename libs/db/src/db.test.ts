@@ -538,6 +538,27 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(await db.select().from(schema.accounts)).toHaveLength(2)
     })
 
+    it('共享库检查识别旧版预置密码，跳过缺段或多段的凭据且不改写原值', async ({ pg }) => {
+      const db = drizzle({ client: pg })
+      await seedDatabase(db)
+      const admin = eq(schema.accounts.userId, SEED_IDS.userSuperAdmin)
+      const member = eq(schema.accounts.userId, SEED_IDS.userMember)
+      const [account] = await db.select().from(schema.accounts).where(admin)
+      const [salt, key] = account!.password!.split(':')
+      await db.update(schema.accounts).set({ password: 'missing-key' }).where(member)
+      await db
+        .update(schema.accounts)
+        .set({ password: `${salt}:${key!.toUpperCase()}` })
+        .where(admin)
+      await expect(seedDatabase(db, { includeDemoAccounts: false })).rejects.toThrow(/超管账号/)
+
+      const malformed = `${account!.password}:extra`
+      await db.update(schema.accounts).set({ password: malformed }).where(admin)
+      await seedDatabase(db, { includeDemoAccounts: false })
+      const [unchanged] = await db.select().from(schema.accounts).where(admin)
+      expect(unchanged?.password).toBe(malformed)
+    })
+
     it('显式轮换超管密码与会话撤销同事务，仅清理该账号的设备和两步验证记录', async ({ pg }) => {
       const db = drizzle({ client: pg })
       const userId = SEED_IDS.userSuperAdmin

@@ -46,6 +46,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           range: DashboardOverviewInputSchema.shape.range,
         },
         required: ({ scope }) => PermissionSchema.parse(dashboardAccess[scope]),
+        projectCardArgs: ({ scope }) => (scope === 'ops' ? { scope } : null),
         inputSchema(allowed, baseSchema) {
           const scopes = dashboardScopes.filter((scope) =>
             allowed.has(PermissionSchema.parse(dashboardAccess[scope])),

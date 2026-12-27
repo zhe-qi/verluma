@@ -11,7 +11,7 @@ import { DeltaBadge } from '@/features/dashboard/delta-badge'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Inbox } from 'lucide-react'
-import { useId, type ReactNode } from 'react'
+import { useId } from 'react'
 import {
   Area,
   AreaChart,
@@ -137,10 +137,8 @@ export function KpiSparkline({ values }: { readonly values: readonly number[] })
 export function TrendCard({
   trend,
   scoped,
-  rangePicker,
 }: {
   readonly trend: DashboardTrend
-  readonly rangePicker?: ReactNode
   readonly scoped: boolean
 }) {
   const { accessibility } = useTheme()
@@ -162,7 +160,6 @@ export function TrendCard({
             <DeltaBadge delta={trend.delta} unit="percent" />
           </div>
         </div>
-        {rangePicker}
       </div>
 
       <div className="flex flex-1 flex-col px-2 pt-3">

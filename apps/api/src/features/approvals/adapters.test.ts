@@ -526,6 +526,26 @@ describe('审批示例与站内信集成', () => {
               .where(eq(departments.id, department)),
           )
           yield* approveStep(id, 'first')
+          // 已办结的节点不能重复投票或被申请人撤回，业务执行仍由原来的任务推进。
+          for (const decision of ['approve', 'reject'] as const) {
+            const error = yield* Effect.flip(
+              asUser(reviewer, vote({ id, nodeId, decision, reason: '迟到的表决' })),
+            )
+            assert.strictEqual(error.code, 'CONFLICT')
+          }
+          assert.strictEqual((yield* Effect.flip(asUser(owner, withdraw({ id })))).code, 'CONFLICT')
+          const decisions = yield* db.use((d) =>
+            d
+              .select({ action: auditLogs.action })
+              .from(auditLogs)
+              .where(eq(auditLogs.resourceId, id)),
+          )
+          assert.deepEqual(
+            decisions.filter(
+              ({ action }) => action === 'approval:vote' || action === 'approval:withdraw',
+            ),
+            [{ action: 'approval:vote' }],
+          )
           yield* executeResult(id, true, 0)
           const published = yield* asUser(owner, getNoticeById(draft.id))
           assert.strictEqual(published.status, 'published')
@@ -892,6 +912,62 @@ describe('审批示例与站内信集成', () => {
           )
           assert.strictEqual(failed?.status, 'failed')
           assert.isNull(failed?.resourceId)
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
+  it.effect('重试须能查看该单，撤销读权限的申请人和未参与的超管均不能重新入队', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* createDefinition('notice.publish')
+          const draft = yield* asUser(
+            owner,
+            createNotice(CreateNoticeInputSchema.parse({ title: '审批权限', content: '正文' })),
+          )
+          const instance = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
+          yield* approveStep(instance.id, 'first')
+          yield* asUser(owner, updateNotice({ id: draft.id, title: '改稿导致执行失败' }))
+          yield* executeResult(instance.id, true, 0)
+          const queued = db.use((d) =>
+            d.$count(outboxEvents, eq(outboxEvents.subjectId, instance.id)),
+          )
+          const before = yield* queued
+          const outsider = randomUUID()
+          yield* db.use((d) =>
+            d
+              .insert(users)
+              .values({ id: outsider, username: outsider, name: '未参与', isSuperAdmin: true }),
+          )
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({ permissions: ['approval:retry'] })
+              .where(eq(roles.id, reviewerRole)),
+          )
+          yield* db.use((d) => d.insert(userRoles).values({ userId: owner, roleId: reviewerRole }))
+          yield* db.use((d) =>
+            d.update(users).set({ isSuperAdmin: false }).where(eq(users.id, owner)),
+          )
+          for (const [id, code] of [
+            [owner, 'FORBIDDEN'],
+            [outsider, 'NOT_FOUND'],
+          ] as const) {
+            assert.equal((yield* Effect.flip(asUser(id, detail(instance)))).code, code)
+            assert.equal((yield* Effect.flip(asUser(id, retry(instance)))).code, code)
+            assert.equal(yield* queued, before)
+          }
+          yield* db.use((d) =>
+            d.update(users).set({ isSuperAdmin: true }).where(eq(users.id, reviewer)),
+          )
+          assert.isTrue((yield* asUser(reviewer, detail(instance))).canRetry)
+          yield* asUser(reviewer, retry(instance))
+          assert.equal(yield* queued, before + 1)
         }),
       )
       .pipe(Effect.provide(testLayer())),

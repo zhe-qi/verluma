@@ -3,9 +3,11 @@ import { type Page } from '@playwright/test'
 import {
   createWorkbenchPreset,
   isPermission,
+  type AuthUser,
   type DashboardAuditStatsOutput,
   type DashboardOpsStatsOutput,
   type DashboardOverviewOutput,
+  type DictType,
 } from '@verluma/contract'
 
 export type MockRole = 'admin' | 'member'
@@ -18,8 +20,10 @@ export const ADMIN_PROFILE = {
     name: '系统超管',
     avatarUrl: null,
     status: 'active',
+    mustChangePassword: false,
+    twoFactorEnabled: false,
     createdAt: '2026-11-25T00:00:00Z',
-  },
+  } satisfies AuthUser,
   department: {
     id: '0195b4e2-0000-7000-8000-000000000001',
     code: 'HQ',
@@ -50,8 +54,10 @@ export const MEMBER_PROFILE = {
     name: '研发成员',
     avatarUrl: null,
     status: 'active',
+    mustChangePassword: false,
+    twoFactorEnabled: false,
     createdAt: '2026-11-25T00:00:00Z',
-  },
+  } satisfies AuthUser,
   department: {
     id: '0195b4e2-0000-7000-8000-000000000002',
     code: 'RD',
@@ -139,8 +145,8 @@ const dashboardAudit = {
   clientDistribution: {
     total: 200,
     items: [
-      { key: 'desktop_web', count: 140, share: 70 },
-      { key: 'mobile', count: 60, share: 30 },
+      { key: 'desktop_web', label: '桌面浏览器', count: 140, share: 70 },
+      { key: 'mobile', label: '移动端', count: 60, share: 30 },
     ],
   },
   moduleActivity: { ...dashboardOverview.moduleActivity, total: 76 },
@@ -148,6 +154,7 @@ const dashboardAudit = {
   recentActivities: [
     {
       ...dashboardOverview.recentActivities[0],
+      kind: 'audit',
       id: 'activity-later',
       title: '发布字典',
       createdAt: '2026-11-25T06:30:00.123457Z',
@@ -186,7 +193,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
   }
 
   let currentRole: MockRole = initialRole
-  const dictItems = [
+  const dictItems: DictType[] = [
     {
       id: '0195b4e2-0000-7000-8000-000000000301',
       code: 'record_status',
@@ -415,7 +422,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
         })
         return
       }
-      const created = {
+      const created: DictType = {
         id: '0195b4e2-0000-7000-8000-000000000399',
         code: input.code ?? 'new_code',
         name: input.name ?? '新建字典',
@@ -483,7 +490,7 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       if (path === 'auditLogs/getById') {
         const input: { json: { id: string } } = route.request().postDataJSON()
         if (currentRole === 'member' || input.json.id !== auditLog.id) {
-          await fail(403, 'FORBIDDEN', '无权查看该业务审计日志')
+          await fail(403, 'FORBIDDEN', '无权查看该业务审计日志', { traceId: 'trace-e2e-403' })
           return
         }
         await ok({

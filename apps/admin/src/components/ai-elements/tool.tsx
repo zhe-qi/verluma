@@ -47,7 +47,6 @@ export function Tool({
   name,
   state,
   card,
-  input,
   note,
   failure,
   onOpen,
@@ -55,7 +54,6 @@ export function Tool({
   readonly name: string
   readonly state: keyof typeof toolStates
   readonly card?: AiToolCard
-  readonly input?: unknown
   readonly note?: string
   readonly failure?: AiActionableToolError
   readonly onOpen?: (target: AiToolTarget) => void
@@ -63,7 +61,7 @@ export function Tool({
   if (card?.visibility === 'hidden') {
     return <HiddenHistory />
   }
-  const args = card?.args ?? input
+  const args = card?.args
   const result = card?.result
   const status = card?.executionStatus ?? state
   const candidates = failure?.candidates ?? []

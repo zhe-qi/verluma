@@ -52,6 +52,7 @@ const settings = {
 }
 const config = parseExternalConfig(env, settings)!
 const url = '/api/admin/mcp'
+const accept = 'application/json, text/event-stream'
 const draft = { code: 'p3_order', name: '订单状态' }
 
 function read(body: string) {
@@ -161,7 +162,7 @@ describe('管理端 MCP 独立委托', () => {
       app.inject({
         method: 'POST',
         url,
-        headers: { authorization: 'Bearer delegated' },
+        headers: { authorization: 'Bearer delegated', accept },
         payload: { jsonrpc: '2.0', id: 1, method, params },
       })
     const call = (name: string, args: unknown) => request('tools/call', { name, arguments: args })
@@ -329,7 +330,29 @@ describe('管理端 MCP 独立委托', () => {
     }
   })
 
-  it('旧版初始化、目录及 GET 探测，支持单次无状态请求', async () => {
+  it('工具收到 SDK 校验并转换后的参数，不再把输出当作原始输入解析', async () => {
+    const { call, close } = await setup()
+    const registrar = vi
+      .spyOn(externalRegistrars[0], 'register')
+      .mockImplementation(({ publish }) => {
+        publish(
+          { resource: 'dict_type', required: ['dict:read'], scopes: ['dict:read'] },
+          'measureCode',
+          '计算编码长度',
+          z.strictObject({ code: z.string().transform((value) => value.length) }),
+          ({ code }) => Effect.succeed({ length: code }),
+        )
+      })
+    try {
+      const result = read((await call('measureCode', { code: 'status' })).body)
+      expect(result.content[0].text).toBe('{"length":6}')
+    } finally {
+      registrar.mockRestore()
+      await close()
+    }
+  })
+
+  it('旧版初始化、目录及 GET 和 DELETE 探测，支持单次无状态请求', async () => {
     const { app, request, close } = await setup()
     try {
       const init = await request('initialize', {
@@ -339,10 +362,24 @@ describe('管理端 MCP 独立委托', () => {
       })
       expect(init.statusCode).toBe(200)
       expect(read(init.body).protocolVersion).toBe('2025-06-18')
-      const headers = { authorization: 'Bearer delegated', 'mcp-protocol-version': '2025-06-18' }
+      const headers = {
+        authorization: 'Bearer delegated',
+        'mcp-protocol-version': '2025-06-18',
+        accept,
+      }
+      const jsonOnly = await app.inject({
+        method: 'POST',
+        url,
+        headers: { ...headers, accept: 'application/json' },
+        payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+      })
+      expect(jsonOnly.statusCode).toBe(406)
       const get = await app.inject({ method: 'GET', url, headers })
       expect(get.statusCode).toBe(405)
       expect(get.headers.allow).toBe('POST')
+      const terminate = await app.inject({ method: 'DELETE', url, headers })
+      expect(terminate.statusCode).toBe(405)
+      expect(terminate.headers.allow).toBe('POST')
       const payload = JSON.stringify({ jsonrpc: '2.0', id: 12, method: 'tools/list', params: {} })
       const post = (size: number) =>
         app.inject({
@@ -375,6 +412,7 @@ describe('管理端 MCP 独立委托', () => {
         url,
         headers: {
           authorization: 'Bearer delegated',
+          accept,
           'mcp-protocol-version': version,
           'mcp-method': 'tools/call',
           'mcp-name': tool,
@@ -397,6 +435,7 @@ describe('管理端 MCP 独立委托', () => {
     try {
       const result = await post()
       expect(result.statusCode).toBe(200)
+      expect(result.headers['content-type']).toContain('application/json')
       expect(read(result.body).structuredContent).toEqual({ status: null, available: 0 })
       expect(JSON.parse(read(result.body).content[0].text)).toEqual(
         read(result.body).structuredContent,

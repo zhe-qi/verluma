@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -12,19 +12,27 @@ import { readDomainIndex } from '@verluma/registry-plugin'
 import { checkDocumentLinks, checkRootGuide } from '../dev/agent-check.ts'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { trustReport } from '../dev/toolchain.ts'
-import { readUnitSummary } from '../dev/verify-report.ts'
-import { plan as planVerification } from '../dev/verify.ts'
+import { readUnitSummary } from '../verify/verify-report.ts'
+import { plan as planVerification } from '../verify/verify.ts'
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 import { selectScopeTests } from './test-scopes.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 function run(script, ...args) {
   return JSON.parse(
-    execFileSync(process.execPath, ['scripts/dev/' + script + '.ts', ...args, '--json'], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: 'pipe',
-    }),
+    execFileSync(
+      process.execPath,
+      [
+        script === 'verify' ? 'scripts/verify/verify.ts' : 'scripts/dev/' + script + '.ts',
+        ...args,
+        '--json',
+      ],
+      {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: 'pipe',
+      },
+    ),
   )
 }
 // 规划用例共用本批只读源码索引，参数解析、Git、解释和报告仍走真实 CLI。
@@ -208,11 +216,13 @@ it('真实依赖对照只读，不改变执行计划或把未记录测试列为�
   expect(run('verify', 'docs/security.md', '--compare-tests').comparison).toBeNull()
 })
 
-it('本地和 PR 单独改动业务代码时，均选中跨领域的实际消费者', () => {
+it('本地和 PR 单独改动业务代码时，均选中目录或逻辑层之外的实际消费者', () => {
   const cases = [
     ['exports/tasks', 'http/app', 'features/slices'],
     ['exports/service', 'http/app', 'features/slices'],
-    ['users/service', 'features/slices'],
+    ['users/service', 'features/slices', 'features/roles/service', 'features/system-closed-loop'],
+    ['notices/service', 'features/notifications/notice-visibility'],
+    ['params/logic', 'features/params/service'],
     ['departments/repo', 'features/slices'],
     ['resources/router', 'features/slices'],
     ['imports/service', 'features/slices'],
@@ -232,6 +242,22 @@ it('本地和 PR 单独改动业务代码时，均选中跨领域的实际消费
       .soft(selectScopeTests(consumers, planTemplateMatrix([path]).testScopes), path)
       .toEqual(consumers)
   }
+})
+
+it('补选业务回归不改变夹具交付，也不扩大无关纯逻辑的测试范围', () => {
+  const tests = [
+    'apps/api/src/features/roles/service.test.ts',
+    'apps/api/src/features/notifications/notice-visibility.test.ts',
+    'apps/api/src/features/params/service.test.ts',
+  ]
+  const loop = 'apps/api/src/features/system-closed-loop.test.ts'
+  expect(selectTemplateFiles([...tests, loop], new Set())).toEqual(tests)
+  const logic = plan('apps/api/src/features/users/logic.ts')
+  expect(logic.steps.find(([cmd]) => cmd === 'test')).toEqual([
+    'test',
+    'apps/api/src/features/users/logic.property.test.ts',
+    'apps/api/src/features/users/logic.test.ts',
+  ])
 })
 
 it('表格适配器和助手状态变化时，本地与 PR 都覆盖直接调用者', () => {
@@ -372,7 +398,7 @@ it('无效参数、路径或基线在 stdout 留下可解析的失败阶段', ()
     ['paths', '../package.json'],
     ['git', '--changed', '--base', 'bad..ref..invalid'],
   ]) {
-    const result = spawnSync(process.execPath, ['scripts/dev/verify.ts', '--json', ...args], {
+    const result = spawnSync(process.execPath, ['scripts/verify/verify.ts', '--json', ...args], {
       cwd: root,
       encoding: 'utf8',
     })
@@ -387,35 +413,89 @@ it('无效参数、路径或基线在 stdout 留下可解析的失败阶段', ()
   }
 })
 
-it('只启用导出提案或试点负载时，Vitest 接收配置且任务图禁用单测缓存', () => {
-  // 用独立进程覆盖开发机的 .env，避免预设的测试库掩盖单个开关漏配。
-  const result = execFileSync(
-    process.execPath,
-    [
-      '--input-type=module',
-      '-e',
-      `
-        import config from './vitest.config.ts'
-        const env = () => config({ mode: 'test' }).test.env
-        for (const key of Object.keys(env())) process.env[key] = ''
-        const cache = async (tag) =>
-          (await import('./vite.config.ts?' + tag)).default.run.tasks['check:graph'].cache
-        const result = { defaultCache: await cache('default') !== false }
-        for (const name of ['VERLUMA_PROPOSAL_TEST_DATABASE_URL', 'VERLUMA_PILOT_LOAD']) {
-          process.env[name] = '1'
-          result[name] = { enabled: env()[name] === '1', cache: await cache(name) }
-          process.env[name] = ''
-        }
-        console.log(JSON.stringify(result))
-      `,
-    ],
-    { cwd: root, stdio: 'pipe', encoding: 'utf8' },
-  )
-  expect(JSON.parse(result)).toEqual({
-    defaultCache: true,
-    VERLUMA_PROPOSAL_TEST_DATABASE_URL: { enabled: true, cache: false },
-    VERLUMA_PILOT_LOAD: { enabled: true, cache: false },
-  })
+it('Vitest 和任务缓存只认专用测试配置，连接开发服务时在启动前报错', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-test-env-'))
+  try {
+    await mkdir(join(dir, 'scripts/dev'), { recursive: true })
+    await symlink(join(root, 'node_modules'), join(dir, 'node_modules'), 'junction')
+    const files = ['package.json', 'vite.config.ts', 'vitest.config.ts', 'scripts/dev/test-env.ts']
+    await Promise.all(files.map((file) => copyFile(join(root, file), join(dir, file))))
+    await writeFile(
+      join(dir, '.env'),
+      'DATABASE_URL=postgres://app:secret@localhost/dev\nVERLUMA_TEST_POSTGRES_URL=postgres://localhost/dev',
+    )
+    await writeFile(
+      join(dir, '.env.local'),
+      'REDIS_URL=redis://localhost\nVERLUMA_TEST_REDIS_URL=redis://localhost',
+    )
+    await writeFile(join(dir, '.env.test'), 'VERLUMA_PILOT_LOAD=1')
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^(VERLUMA_|DATABASE_|REDIS_|PGPORT)/.test(key),
+      ),
+    )
+    const probe = (overrides = {}) =>
+      JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `
+            import config from './vitest.config.ts'
+            import vite from './vite.config.ts'
+            try {
+              const { env } = config({ mode: 'test' }).test
+              console.log(JSON.stringify({ env, cached: vite.run.tasks['check:graph'].cache !== false }))
+            } catch (error) {
+              console.log(JSON.stringify({ error: error.message }))
+            }
+          `,
+          ],
+          { cwd: dir, env: { ...env, ...overrides }, stdio: 'pipe', encoding: 'utf8' },
+        ),
+      )
+    expect(probe()).toEqual({ env: {}, cached: true })
+    for (const vars of [
+      { VERLUMA_PROPOSAL_TEST_DATABASE_URL: 'postgres://localhost/proposal_test' },
+      { VERLUMA_PILOT_LOAD: '1' },
+    ]) {
+      expect(probe(vars)).toEqual({ env: vars, cached: false })
+    }
+    await writeFile(
+      join(dir, '.env.test.local'),
+      'VERLUMA_AUTH_TEST_REDIS_URL=redis://[::1]:6379/0',
+    )
+    expect(probe().error).toMatch(/VERLUMA_AUTH_TEST_REDIS_URL.*REDIS_URL/)
+    const vars = { VERLUMA_AUTH_TEST_REDIS_URL: 'redis://localhost/1' }
+    expect(probe(vars)).toEqual({ env: vars, cached: false })
+    expect(probe({ VERLUMA_AUTH_TEST_REDIS_URL: '' }).cached).toBe(true)
+    const { error } = probe({
+      ...vars,
+      DATABASE_URL: 'postgres://localhost/other',
+      VERLUMA_TEST_POSTGRES_URL: 'postgresql://owner:hidden@127.0.0.1:5432/%64ev?sslmode=disable',
+    })
+    expect(error).toMatch(/VERLUMA_TEST_POSTGRES_URL.*DATABASE_URL/)
+    expect(error).not.toMatch(/secret|hidden|:\/\/|localhost/)
+    await writeFile(
+      join(dir, '.env.development.local'),
+      'DATABASE_MIGRATE_URL=postgres://db.invalid/migrate',
+    )
+    expect(
+      probe({ ...vars, VERLUMA_AI_TEST_DATABASE_URL: 'postgres://DB.invalid.:5432/migrate' }).error,
+    ).toMatch(/VERLUMA_AI_TEST_DATABASE_URL.*DATABASE_MIGRATE_URL/)
+    for (const address of [
+      'postgres://localhost',
+      'postgres://localhost/test?dbname=dev',
+      'invalid',
+    ]) {
+      expect(probe({ ...vars, VERLUMA_TEST_IMPORT_DATABASE_URL: address }).error).toMatch(
+        /VERLUMA_TEST_IMPORT_DATABASE_URL.*无法确定/,
+      )
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('复跑清单包括加载失败的文件，环境线索只给出跳过文件中的变量名', async () => {
@@ -529,6 +609,7 @@ it('领域索引包含权限、真实测试与共用任务中心，支持路由�
   expect(users.permissions).toContain('user:write')
   expect(users.tests).toContain('apps/api/src/features/users/service.test.ts')
   expect(users.extraTests).toContain('apps/api/src/features/crud-query-cost.test.ts')
+  expect(users.extraTests).toContain('apps/api/src/features/roles/service.test.ts')
   expect(users.guides).toContain('apps/admin/AGENTS.md')
   expect(users.skills).toContain('optimize-query')
   expect(users.versions.node).toBe(process.version)
@@ -551,6 +632,7 @@ it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运�
     'test',
     'apps/api/src/features/params/logic.property.test.ts',
     'apps/api/src/features/params/logic.test.ts',
+    'apps/api/src/features/params/service.test.ts',
   ])
   const permissions = plan('libs/contract/src/domains/users/permissions.ts')
   expect(permissions.steps.flat()).toEqual(
@@ -587,16 +669,30 @@ it('合并路径时保留独立验证，未归属的代码回退全量，升级�
   expect(unknown.steps).toContainEqual(['test'])
   expect(unknown.fallbackPaths).toEqual(['apps/api/src/server.ts'])
   const tooling = plan(
-    'scripts/dev/upgrade-patch.ts',
+    'scripts/upgrade/upgrade-patch.ts',
     'scripts/codegen/rename.ts',
     'scripts/splinter.sql',
+    'scripts/dev/operation-context.ts',
+    'scripts/verify/compare-tests.ts',
   )
   expect(tooling.steps.flat()).toEqual(
     expect.arrayContaining([
       'scripts/template/upgrade.test.mjs',
       'scripts/template/verluma.test.mjs',
       'scripts/template/splinter.test.mjs',
+      'scripts/template/operation-context.test.mjs',
+      'scripts/template/direct-tests.test.mjs',
     ]),
+  )
+  const service = plan('apps/api/src/features/users/service.ts')
+  expect(service.steps).toContainEqual([
+    'exec',
+    'node',
+    'scripts/dev/agent-check.ts',
+    '--operations-only',
+  ])
+  expect(plan('apps/api/src/features/imports/repo.ts').steps.flat()).toContain(
+    'scripts/template/state-transitions.test.mjs',
   )
   const userRepo = plan('apps/api/src/features/users/repo.ts')
   expect(userRepo.steps.flat()).toContain('apps/api/src/features/crud-query-cost.test.ts')
@@ -609,7 +705,7 @@ it('变更计划读取暂存、工作区、删除和未跟踪文件，不受空�
     JSON.parse(
       execFileSync(
         process.execPath,
-        [join(root, 'scripts/dev/verify.ts'), '--changed', '--plan', '--json'],
+        [join(root, 'scripts/verify/verify.ts'), '--changed', '--plan', '--json'],
         { cwd, encoding: 'utf8' },
       ),
     )
@@ -781,7 +877,7 @@ it('任务评测区分人工干预、未知用量和缺失任务，拒绝无证�
       passRate: 1,
       firstPassRate: 0.5,
       meanTokens: 120,
-      missingTasks: ['crud', 'job', 'slim'],
+      missingTasks: ['crud', 'job', 'slim', 'role-cap', 'notice-push', 'site-name', 'printing'],
     })
     await writeFile(
       file,
@@ -812,6 +908,82 @@ it('任务评测区分人工干预、未知用量和缺失任务，拒绝无证�
   }
 })
 
+const executedTests = {
+  status: 'passed',
+  steps: [['test']],
+  executions: [{ exitCode: 0, signal: null, durationMs: 21 }],
+  completed: 1,
+  unitResults: { files: 1, passed: 10, failed: 0, skipped: 0, failedFiles: [], skippedFiles: [] },
+}
+
+it.each([
+  ['scope', 'apps/api/src/shared/scope-sql.test.ts'],
+  ['role-cap', 'apps/api/src/features/roles/service.test.ts'],
+  ['role-cap', 'apps/api/src/features/system-closed-loop.test.ts'],
+  ['notice-push', 'apps/api/src/features/notifications/notice-visibility.test.ts'],
+  ['site-name', 'apps/api/src/features/params/logic.ts'],
+  ['printing', 'apps/api/src/http/plugins/printing.plugin.test.ts'],
+])('评测 %s 允许在 %s 修改或补回归', async (task, path) => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-task-scope-'))
+  const file = join(dir, 'verify.json')
+  try {
+    await writeFile(file, JSON.stringify({ ...executedTests, changes: [{ path, status: 'A' }] }))
+    expect(run('agent-eval', '--task', task, '--variant', 'v1', '--artifact', file)).toMatchObject({
+      task,
+      execution: 'passed',
+      verification: 'passed',
+      missingScope: [],
+    })
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+it('操作评测拒绝缺失变更或将用户服务验证借给无关任务', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-task-scope-'))
+  const file = join(dir, 'verify.json')
+  const capture = (task) => run('agent-eval', '--task', task, '--variant', 'v1', '--artifact', file)
+  const save = (path, status = 'M') =>
+    writeFile(file, JSON.stringify({ ...executedTests, changes: [{ path, status }] }))
+  try {
+    await writeFile(file, JSON.stringify(executedTests))
+    expect(() => capture('scope')).toThrow(/changes/)
+    await writeFile(file, JSON.stringify({ ...executedTests, changes: [] }))
+    expect(() => capture('scope')).toThrow(/changes/)
+    await save('apps/api/src/features/users/service.ts')
+    for (const task of ['scope', 'job', 'filter']) {
+      expect(capture(task)).toMatchObject({
+        execution: 'passed',
+        verification: 'incomplete',
+        missingScope: [expect.any(String)],
+      })
+    }
+    const mismatch = capture('job')
+    await writeFile(
+      file,
+      JSON.stringify([
+        {
+          task: 'job',
+          passed: true,
+          attempts: 1,
+          interventions: 0,
+          tokens: null,
+          misses: [],
+          evidence: '命令通过',
+          receipt: { ...mismatch, verification: 'passed' },
+        },
+      ]),
+    )
+    expect(() => run('agent-eval', '--report', file)).toThrow(/冲突/)
+    await save('apps/api/src/features/users/service.test.ts', 'D')
+    expect(capture('scope').verification).toBe('incomplete')
+    await save('apps/api/src/features/users/../users/service.test.ts')
+    expect(capture('scope').verification).toBe('incomplete')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移，保留人工独立判定', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'verluma-evidence-'))
   const file = join(dir, 'verify.json')
@@ -820,11 +992,11 @@ it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移�
   const capture = () => run('agent-eval', '--task', 'filter', '--variant', 'v1', '--artifact', file)
   const compare = () => run('agent-eval', '--baseline', before, '--report', after)
   const report = {
-    status: 'passed',
-    steps: [['test', 'example.test.ts']],
-    executions: [{ exitCode: 0, signal: null, durationMs: 21 }],
-    completed: 1,
-    unitResults: { files: 1, passed: 10, failed: 0, skipped: 0, failedFiles: [], skippedFiles: [] },
+    ...executedTests,
+    changes: [
+      { path: 'apps/api/src/shared/users-list-filters.ts', status: 'M' },
+      { path: 'apps/admin/src/features/system/users/saved-views.ts', status: 'M' },
+    ],
   }
   try {
     await writeFile(
@@ -850,6 +1022,8 @@ it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移�
     expect(capture().verification).toBe('incomplete')
     await writeFile(file, JSON.stringify({ ...report, steps: [['lint']] }))
     expect(capture).toThrow(/不一致/)
+    await writeFile(file, JSON.stringify({ ...report, steps: [['lint']], unitResults: null }))
+    expect(capture().verification).toBe('incomplete')
     const failedUnits = { ...report.unitResults, failed: 1, failedFiles: ['example.test.ts'] }
     await writeFile(file, JSON.stringify({ ...report, unitResults: failedUnits }))
     expect(capture).toThrow(/不一致/)
@@ -901,6 +1075,16 @@ it('验收摘要拒绝计划、失败冒充通过、重复变体和环境漂移�
     await writeFile(after, JSON.stringify([{ ...row, receipt: partial }]))
     expect(() => run('agent-eval', '--report', after)).toThrow(/冲突/)
     await writeFile(before, await readFile(after))
+    await writeFile(
+      after,
+      JSON.stringify([{ ...row, receipt: { ...receipt, missingScope: undefined } }]),
+    )
+    expect(() => run('agent-eval', '--report', after)).toThrow(/重新生成/)
+    await writeFile(
+      after,
+      JSON.stringify([{ ...row, task: 'job', receipt: { ...receipt, task: 'job' } }]),
+    )
+    expect(() => run('agent-eval', '--report', after)).toThrow(/冲突/)
     await writeFile(after, JSON.stringify([row]))
     expect(compare).toThrow(/冲突/)
     await writeFile(before, JSON.stringify([row]))

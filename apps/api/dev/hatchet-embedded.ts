@@ -14,16 +14,16 @@ import { devAssets, embeddedVersion } from './hatchet-assets.ts'
 import type { EngineReady } from './hatchet-engine.ts'
 
 export function selectDevHatchet(env: NodeJS.ProcessEnv) {
-  if (
-    env.NODE_ENV === 'development' &&
-    (!env.HATCHET_PROVIDER || env.HATCHET_PROVIDER === 'stub')
-  ) {
+  if (env.NODE_ENV === 'development' && env.HATCHET_PROVIDER === 'stub') {
+    throw new Error('普通开发请使用 embedded 或 real，无需工作流时请运行 pnpm dev:lite')
+  }
+  if (env.NODE_ENV === 'development' && !env.HATCHET_PROVIDER) {
     env.HATCHET_PROVIDER = 'embedded'
   }
   if (env.HATCHET_PROVIDER === 'embedded') {
     if (env.NODE_ENV !== 'development' || (env.APP_ROLE && env.APP_ROLE !== 'all')) {
       throw new Error(
-        'Hatchet Embedded 仅支持单进程开发模式 APP_ROLE=all，拆分请使用 pnpm setup --workflows',
+        'Hatchet Embedded 仅支持单进程开发模式 APP_ROLE=all，拆分请使用 pnpm run setup --workflows',
       )
     }
     // gRPC 会读取小写的 https_proxy，保持原有例外并避免把回环服务发给外部代理。

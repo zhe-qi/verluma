@@ -7,6 +7,8 @@ description: 在 Verluma 做跨文件 AST 结构化搜索/改写时使用。符�
 
 ## 工具分工
 
+按[核心工程约定](../../../AGENTS.md#核心工程约定)区分符号操作与语法迁移。
+
 | 场景 | 首选工具 |
 | :--- | :--- |
 | 改一个符号（函数/类型/字段）的名称 | MCP `references` → `rename`（显式传 `dry_run: true` 预览） |
@@ -21,7 +23,7 @@ description: 在 Verluma 做跨文件 AST 结构化搜索/改写时使用。符�
 
 1. 用 `references` 查看调用点。传入 `file`、`line`、`character` 时，行和列从 0 开始。
 2. 调用 `rename`，传入定位参数、`new_name` 和 `dry_run: true`。核对预览文件及已有 diff；省略 `dry_run` 会直接写盘。
-3. 核对后对同一目标显式传 `dry_run: false` 执行，审查 diff，运行 `pnpm typecheck` 和相关测试。
+3. 核对后对同一目标显式传 `dry_run: false` 执行，审查 diff 后按[验证约定](../../../AGENTS.md#验证)检查受影响的调用点。
 
 ## AST 批量改写流程（ast-grep）
 
@@ -34,16 +36,13 @@ pnpm codemod --pattern 'z.string().uuid()' --rewrite 'z.uuid()' --lang ts --json
 
 # 3. 确认后写盘
 pnpm codemod --pattern 'z.string().email()' --rewrite 'z.email()' --lang ts --glob 'libs/**/*.ts' --apply
-
-# 4. 验证
-pnpm typecheck && pnpm test && pnpm lint
 ```
 
 - 模式是 **tree-sitter AST pattern**，不是正则；用 `$A`、`$$$ARGS` 等元变量。
 - 先缩小 `--path` / `--glob`；跨包迁移再放宽到 `apps/` + `libs/`。
 - 不确定匹配边界时加 `--strictness ast|relaxed|signature` 对比结果。
 - 禁止用 ast-grep 做符号重命名（会漏掉重导出/同名字段）；改符号名用 MCP。
-- `--apply` 前检查已有的暂存和未暂存改动。执行后对照预览审查 diff，需要撤销时仅反向应用本次补丁。
+- `--apply` 前检查已有的暂存和未暂存改动。执行后对照预览审查 diff，按改动范围验证。需要撤销时仅反向应用本次补丁。
 
 ## 典型安全迁移
 

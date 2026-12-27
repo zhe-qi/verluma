@@ -4,9 +4,9 @@
 
 ## Go 1.27.5 标准库和运行时
 
-- golang.org/x/crypto v0.58.0
-- golang.org/x/net v0.62.0
-- golang.org/x/text v0.43.0
+- golang.org/x/crypto v0.62.0
+- golang.org/x/net v0.65.0
+- golang.org/x/text v0.45.0
 
 ```text
 Copyright 2009 The Go Authors.
@@ -61,7 +61,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ```
 
-## github.com/richardlehane/mscfb v1.0.9
+## github.com/richardlehane/mscfb v1.0.10
 
 - github.com/richardlehane/msoleps v1.0.6
 

@@ -83,7 +83,7 @@ export const ResourceIdInputSchema = z.object({
 
 /**
  * 申请短有效期 S3 直传预签名 URL。
- * 服务端强制锁死 `Content-Type` 与 `Content-Length-Range`，并生成随机对象 Key。
+ * 服务端生成随机对象键，签名约束上传字节数和仅新建条件。上传方声明的类型不能作为内容校验依据。
  */
 export const PresignUploadInputSchema = z.object({
   originalName: resourceFields.originalName,

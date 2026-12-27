@@ -10,7 +10,12 @@ import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { webhookEvents } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
-import { invalidateAuthzCache, listCacheKeys, listWebhookEvents } from './service.ts'
+import {
+  getRuntimeStatus,
+  invalidateAuthzCache,
+  listCacheKeys,
+  listWebhookEvents,
+} from './service.ts'
 
 describe('管理运维服务', () => {
   const actor: AuthenticatedUser = {
@@ -22,6 +27,13 @@ describe('管理运维服务', () => {
     isDisabled: false,
     roles: [],
   }
+
+  it.effect('首次采集运行状态时，事件循环最小延迟不超过最大延迟', () =>
+    Effect.gen(function* () {
+      const { eventLoop } = yield* getRuntimeStatus()
+      assert.isAtMost(eventLoop.minMs, eventLoop.maxMs)
+    }),
+  )
 
   it.effect('验证码键名对列表与关键词查询均不可见，并发失效返回相邻版本', () =>
     Effect.gen(function* () {

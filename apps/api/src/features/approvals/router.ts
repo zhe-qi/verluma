@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -23,7 +23,7 @@ const approvals = implement(adminContract.approvals)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = approvals.router({
+export const adminRouter = {
   catalog: approvals.catalog.handler(
     handlerGen(function* () {
       return yield* catalog()
@@ -119,4 +119,4 @@ export const adminRouter = approvals.router({
       return yield* counts()
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.approvals, AppRouterContext>

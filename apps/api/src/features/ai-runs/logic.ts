@@ -107,7 +107,7 @@ export function resolveGoal(intent: string, proposal: unknown) {
     return null
   }
   const goal = parsed.data
-  const tokens = intent.split(/[^A-Za-z0-9_.:-]+/).filter((part) => code.safeParse(part).success)
+  const tokens = intent.split(/[^A-Za-z0-9_.:-]+/).filter((part) => code.validate(part))
   const order = goal.code === 'order_status' && intent.includes('订单状态')
   const explicit = goal.code && tokens.includes(goal.code)
   // 业务别名只作缺省值。若用户给出了其他编码，不能以模型选出的一个候选代替澄清。

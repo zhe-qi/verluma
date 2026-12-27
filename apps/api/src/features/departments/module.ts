@@ -5,11 +5,11 @@ import { departmentScopeStrategy } from './scope-strategy.ts'
 
 export const moduleManifest = {
   id: 'departments',
+  registry: { bindings: ['admin:departments'] },
   files: [
     'apps/api/src/features/departments/**',
     'libs/contract/src/domains/departments/**',
     'libs/db/src/schema/departments*.ts',
-    'apps/admin/src/config/departments.installed.ts',
     'apps/admin/src/features/system/departments/**',
     'apps/admin/src/routes/_authenticated/system/departments.tsx',
   ],

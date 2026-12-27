@@ -9,8 +9,8 @@ import { parseArgs } from 'node:util'
 
 import { Effect } from 'effect'
 
-import { readMatrixChanges } from '../dev/ci.mjs'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
+import { readMatrixChanges } from '../verify/ci.mjs'
 import { moduleDeliverables } from './modules.gen.mjs'
 import { anyOfModules, guardExemptTables, planTemplateMatrix, requiredModules } from './modules.mjs'
 
@@ -259,7 +259,13 @@ const verify = Effect.fnUntraced(function* (
     'apps/admin/src/config/module-fallbacks.test.ts',
     'apps/api/src/features/dashboard/core.test.ts',
     ...(selected.includes('external') ? ['apps/api/src/http/plugins/external.plugin.test.ts'] : []),
-    ...(selected.includes('ai') ? ['apps/api/src/features/dict-health/ai.test.ts'] : []),
+    ...(selected.includes('ai')
+      ? [
+          'apps/api/src/features/dict-health/ai.test.ts',
+          'apps/api/src/features/users/ai.test.ts',
+          'apps/api/src/features/ai/logic.property.test.ts',
+        ]
+      : []),
     ...scopeTests,
   )
   // check:static 的 check:registry 已执行 gen:check，注册表漂移会使该步骤失败。

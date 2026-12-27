@@ -1,7 +1,7 @@
 import { Context, Effect, Layer } from 'effect'
 
-import type { DbService } from '#infra/db.layer'
 import {
+  DEFAULT_AI_RETENTION_DAYS,
   type AiCapabilityContribution,
   type AiPageCapability,
   type AiReadToolCapability,
@@ -46,7 +46,7 @@ export interface AiCapabilityRegistryShape {
   readonly verifyAuditLogAccess: (
     auditLogId: string,
   ) => Effect.Effect<void, AppError, AiToolServices>
-  readonly resolveRetentionDays: () => Effect.Effect<number, AppError, DbService>
+  readonly resolveRetentionDays: NonNullable<AiCapabilityContribution['resolveRetentionDays']>
 }
 
 export function createAiCapabilityRegistry(
@@ -114,7 +114,8 @@ export function createAiCapabilityRegistry(
       return tool.readPermissions ? tool.readPermissions(args) : [tool.readPermission]
     },
     verifyAuditLogAccess: (auditLogId) => audit?.verifyAuditLogAccess?.(auditLogId) ?? Effect.void,
-    resolveRetentionDays: () => retention?.resolveRetentionDays?.() ?? Effect.succeed(180),
+    resolveRetentionDays: () =>
+      retention?.resolveRetentionDays?.() ?? Effect.succeed(DEFAULT_AI_RETENTION_DAYS),
   }
 }
 

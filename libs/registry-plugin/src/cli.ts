@@ -7,6 +7,7 @@ import { parseArgs, promisify } from 'node:util'
 
 import {
   RegistryValidationError,
+  bindingRoots,
   registryOutputPaths,
   registrySourcePaths,
   syncRegistries,
@@ -22,6 +23,9 @@ async function findUnstagedRegistryPaths(rootDir: string): Promise<readonly stri
       ...Object.values(registrySourcePaths),
       ...Object.values(templateSourcePaths),
       ...registryOutputPaths,
+      ...Object.values(bindingRoots).flatMap((root) =>
+        ['absent', 'installed', 'gen'].map((kind) => `:(glob)${root}/*.${kind}.ts`),
+      ),
       ...Object.values(templateOutputPaths),
     ]
     const { stdout } = await execFileAsync(

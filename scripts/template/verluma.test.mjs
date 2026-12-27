@@ -16,9 +16,9 @@ import { parseEnv } from 'node:util'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { templateBaseline } from '../dev/verluma.ts'
+import { templateBaseline } from '../upgrade/verluma.ts'
 
-const cli = join(import.meta.dirname, '../dev/verluma.ts')
+const cli = join(import.meta.dirname, '../upgrade/verluma.ts')
 let temp, template, adopter, baseline
 
 function git(cwd, ...args) {
@@ -190,17 +190,36 @@ it('新增和删除按文件存在性判断，包括空文件和特殊路径字�
   expect(diff(file, '--to', 'HEAD').stdout).toContain('双方都改（结果相同）')
 })
 
-function renameProject(files) {
+function renameProject(files, name = 'acme-cloud') {
   const root = join(import.meta.dirname, '../..')
   for (const path of files) {
     mkdirSync(dirname(join(adopter, path)), { recursive: true })
     cpSync(join(root, path), join(adopter, path))
   }
-  execFileSync(process.execPath, [join(root, 'scripts/codegen/rename.ts'), 'acme-cloud'], {
+  execFileSync(process.execPath, [join(root, 'scripts/codegen/rename.ts'), name], {
     cwd: adopter,
   })
   return (path) => readFileSync(join(adopter, path), 'utf8')
 }
+
+it('改名参数误写或与数据库预留名称冲突时拒绝写入', () => {
+  put(adopter, '# Verluma\n', 'README.md')
+  const script = join(import.meta.dirname, '../codegen/rename.ts')
+  for (const args of [
+    ['acme-cloud', '--dryrun'],
+    ['acme-cloud', 'other-name'],
+    ['postgres'],
+    ['template0'],
+    ['template1'],
+    ['hatchet'],
+    ['pg'],
+    ['pg-app'],
+  ]) {
+    const result = spawnSync(process.execPath, [script, ...args], { cwd: adopter })
+    expect(result.status).toBe(1)
+    expect(readFileSync(join(adopter, 'README.md'), 'utf8')).toBe('# Verluma\n')
+  }
+})
 
 it('带连字符的项目名保持注册表和 Redis 命令的 TypeScript 标识符有效', () => {
   const files = [
@@ -240,13 +259,31 @@ it('导入导出包随项目改名，Go 命令路径与 Cargo 产物仍匹配源
 
 it('带连字符的项目名使 Compose、连接 URL 和数据库初始化授权保持一致', async () => {
   const sql = 'scripts/docker/postgres/init-roles.sql'
-  const read = renameProject(['.env.example', 'docker-compose.yml', sql])
+  const init = 'scripts/deploy/compose/init.sql'
+  const compose = 'scripts/deploy/compose/compose.yml'
+  const smoke = 'scripts/docker/smoke-api.ts'
+  const read = renameProject(['.env.example', 'docker-compose.yml', sql, init, compose, smoke])
   const env = parseEnv(read('.env.example'))
   const { username, pathname } = new URL(env.DATABASE_URL)
   expect(username).toBe('acme_cloud_app')
   expect(pathname).toBe('/acme-cloud')
   expect(new URL(env.DATABASE_MIGRATE_URL).pathname).toBe(pathname)
-  expect(read('docker-compose.yml')).toContain('POSTGRES_DB: ' + pathname.slice(1))
+  const database = pathname.slice(1)
+  expect(read('docker-compose.yml')).toContain(`POSTGRES_DB: '${database}'`)
+  const owner = 'acme_cloud_owner'
+  const setup = read(init)
+  expect(setup).toContain(`CREATE DATABASE "${database}" OWNER ${owner};`)
+  expect(setup).toContain(`REVOKE ALL ON DATABASE "${database}" FROM PUBLIC;`)
+  expect(setup).toContain(`GRANT CONNECT ON DATABASE "${database}" TO ${username};`)
+  expect(setup).toContain(`\\connect ${database}\n`)
+  for (const source of [read(compose), read(smoke)]) {
+    const connections = source
+      .replaceAll(/\$\{[^}]+\}/g, 'fixture')
+      .match(/postgres:\/\/[^\s'"`]+/g)
+    const endpoints = connections.map((value) => new URL(value))
+    expect(new Set(endpoints.map((url) => url.username))).toEqual(new Set([username, owner]))
+    expect(new Set(endpoints.map((url) => url.pathname))).toEqual(new Set([pathname]))
+  }
 
   const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
   const { PGlite } = dbPackage('@electric-sql/pglite')
@@ -265,6 +302,47 @@ it('带连字符的项目名使 Compose、连接 URL 和数据库初始化授权
   }
 })
 
+it('短项目名也能创建开发存储卷并按脚本原有标记重复启动', () => {
+  const script = 'scripts/deploy/storage/volume.sh'
+  const read = renameProject(['docker-compose.yml', script], 'ab')
+  const compose = read('docker-compose.yml')
+  const id = compose.match(/VGW_VOLUME_ID: (\S+)/)[1]
+  expect(id).toMatch(/^ab-/)
+  expect(id.length).toBeGreaterThanOrEqual(16)
+  const marker = compose.match(/! -e \/store\/(\S+) /)[1]
+  expect(read(script)).toContain(`$dir/${marker}`)
+})
+
+it('改名后复验说明、客户端和服务端使用相同的请求头', () => {
+  const spec = 'apps/api/src/http/admin-rpc-spec.ts'
+  const client = 'apps/admin/src/lib/orpc.ts'
+  const context = 'apps/api/src/http/context.ts'
+  const read = renameProject([spec, client, context])
+  const header = read(spec)
+    .toLowerCase()
+    .match(/x-[\w-]+-step-up/)[0]
+  expect(read(client)).toContain(`'${header}'`)
+  expect(read(context)).toContain(`'${header}'`)
+})
+
+it('改名后仍按上游包名裁剪修复中的可选依赖', () => {
+  renameProject(['scripts/dev/template-project.ts'])
+  const script = `
+    import { readFileSync } from 'node:fs'
+    import { projectTemplateFile } from './scripts/dev/template-project.ts'
+    process.stdout.write(projectTemplateFile('apps/api/package.json', readFileSync(0), new Set()))
+  `
+  const projected = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: adopter,
+    input: readFileSync(join(import.meta.dirname, '../../apps/api/package.json')),
+  })
+  const dependencies = Object.keys(JSON.parse(projected).dependencies)
+  expect(dependencies).toContain('@verluma/db')
+  for (const name of ['@verluma/csv', '@verluma/excelize', '@verluma/typst']) {
+    expect(dependencies).not.toContain(name)
+  }
+})
+
 it('改名后工具入口、基线文件和上游定位保持可用，lint 插件随工作区解析', () => {
   const guide = '.agents/skills/admin-crud-page/SKILL.md'
   for (const dir of ['.agents', '.cache']) {
@@ -274,18 +352,21 @@ it('改名后工具入口、基线文件和上游定位保持可用，lint 插�
   const read = renameProject([
     'package.json',
     '.oxlintrc.json',
+    'AGENTS.md',
     'README.md',
     'docs/assets/verluma-banner.jpg',
     guide,
-    'scripts/dev/verluma.ts',
+    'scripts/upgrade/verluma.ts',
+    'scripts/dev/dev-console-binary.ts',
+    'scripts/verify/verify.ts',
     'scripts/oxlint-verluma-plugin.mjs',
   ])
   const pkg = JSON.parse(read('package.json'))
   expect(pkg.name).toBe('acme-cloud')
-  expect(pkg.scripts.verluma).toBe('node scripts/dev/verluma.ts')
+  expect(pkg.scripts.verluma).toBe('node scripts/upgrade/verluma.ts')
   const result = execFileSync(
     process.execPath,
-    [join(adopter, 'scripts/dev/verluma.ts'), 'diff', 'example.txt', '--to', 'HEAD'],
+    [join(adopter, 'scripts/upgrade/verluma.ts'), 'diff', 'example.txt', '--to', 'HEAD'],
     { cwd: adopter, encoding: 'utf8', env: { ...process.env, VERLUMA_UPSTREAM: template } },
   )
   expect(result).toContain('仅上游改')
@@ -294,6 +375,10 @@ it('改名后工具入口、基线文件和上游定位保持可用，lint 插�
   expect(readme).toContain('pnpm verluma diff')
   expect(readme).toContain('verluma.lock')
   expect(readme).toContain('VERLUMA_UPSTREAM=../verluma')
+  expect(readme).toContain('`../verluma`')
+  expect(read('AGENTS.md')).toContain('pnpm run verluma updates --json')
+  expect(read('scripts/dev/dev-console-binary.ts')).toContain("'verluma-dev-console'")
+  expect(read('scripts/verify/verify.ts')).toContain('oxlint-verluma-plugin')
   expect(read(guide)).toContain('pnpm --filter @acme-cloud/admin typecheck')
   expect(read('.agents/private.md')).toBe('Verluma')
   expect(read('.cache/private.md')).toBe('Verluma')

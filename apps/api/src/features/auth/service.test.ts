@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnv } from 'node:util'
 
 import { assert, it as effectIt } from '@effect/vitest'
 import { and, eq } from 'drizzle-orm'
@@ -9,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { appError, type AppError } from '#shared/errors'
@@ -20,6 +23,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
@@ -367,6 +371,39 @@ describe('auth 密码重置与改密安全边界', () => {
     )
 
     expect(extractErrorCode(exit)).toBe('INVALID_CREDENTIALS')
+  })
+
+  it.each([
+    ['ACCOUNT_DISABLED', { status: 'disabled' }],
+    ['PASSWORD_CHANGE_REQUIRED', { mustChangePassword: true }],
+    ['TWO_FACTOR_REQUIRED', { twoFactorEnabled: false }],
+  ] as const)('更新个人资料前账号状态已变为 %s，拒绝写入且不记录成功审计', async (code, patch) => {
+    const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
+    const logs: AuditLogInput[] = []
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const where = eq(users.id, MEMBER_USER_ID)
+            yield* db.use((d) => d.update(users).set(patch).where(where))
+            const exit = yield* Effect.exit(updateProfile({ email: 'changed@example.test' }))
+            assert.strictEqual(extractErrorCode(exit), code)
+            const [profile] = yield* db.use((d) =>
+              d.select({ email: users.email }).from(users).where(where),
+            )
+            assert.strictEqual(profile?.email, 'member@verluma.dev')
+            assert.isEmpty(logs)
+          }),
+        )
+        .pipe(
+          Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
+          Effect.provide(
+            EnvService.layer({ ...defaults, NODE_ENV: 'test', AUTH_2FA_ROLES: 'member' }),
+          ),
+          Effect.provide(Layer.merge(harness.dbLayer, auditLayerStub(logs))),
+        ),
+    )
   })
 
   effectIt.effect('相同邮箱保留验证标记，修改邮箱原子清除验证标记', () =>

@@ -16,9 +16,13 @@ export function useAiPageSelection(
   const currentPath = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
   // 布局副作用重放不代表重新勾选。按原始选择生成一次截断样本，保留每次实际改选的引用差异。
   const snapshot = useMemo(() => {
-    const ids = new Set(
-      selectedIds.filter((id) => UuidSchema.safeParse(id).success).map((id) => id.toLowerCase()),
-    )
+    const ids = new Set<string>()
+    for (const value of selectedIds) {
+      const id = UuidSchema.safeParse(value).data
+      if (id) {
+        ids.add(id)
+      }
+    }
     return {
       selectedIds: [...ids].slice(0, AI_PAGE_SELECTION_LIMIT),
       selectedCount: ids.size,

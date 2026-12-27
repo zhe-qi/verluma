@@ -1,9 +1,8 @@
-import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { resolve } from 'node:path'
 import process from 'node:process'
 import { pathToFileURL } from 'node:url'
-import { promisify } from 'node:util'
 
+import { hashPassword, verifyPassword } from '@better-auth/utils/password'
 import {
   and,
   eq,
@@ -47,42 +46,6 @@ export const SEED_IDS = {
   dictUserStatus: '0195b4e2-0000-7000-8000-000000000301',
   dictDataScope: '0195b4e2-0000-7000-8000-000000000302',
 } as const
-
-/** 与 Better Auth `@better-auth/utils/password` 保持一致的异步 scrypt 哈希参数 */
-const SCRYPT_PARAMS = {
-  N: 16384,
-  r: 16,
-  p: 1,
-  maxmem: 128 * 16384 * 16 * 2,
-} as const
-
-// 显式选择带 options 的回调重载，生成与校验共用归一化和派生参数。
-const deriveCredentialKey = promisify(
-  (password: string, salt: string, done: (error: Error | null, key: Buffer) => void) =>
-    scrypt(password.normalize('NFKC'), salt, 64, SCRYPT_PARAMS, done),
-)
-
-/** 生成与 Better Auth 兼容的 `salt:derivedKey` scrypt 密码哈希 */
-async function hashCredentialPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString('hex')
-  const derivedKey = await deriveCredentialKey(password, salt)
-  return `${salt}:${derivedKey.toString('hex')}`
-}
-
-/** 校验给定明文密码是否匹配既有的 Better Auth `salt:derivedKey` scrypt 哈希 */
-async function verifyCredentialPassword(password: string, storedHash: string): Promise<boolean> {
-  const parts = storedHash.split(':')
-  if (parts.length !== 2) {
-    return false
-  }
-  const [salt, expectedHex] = parts
-  if (!salt || !expectedHex) {
-    return false
-  }
-  const derivedKey = await deriveCredentialKey(password, salt)
-  const expectedBuf = Buffer.from(expectedHex, 'hex')
-  return derivedKey.length === expectedBuf.length && timingSafeEqual(derivedKey, expectedBuf)
-}
 
 /** 仅限本地开发/测试的预置演示密码；共享库必须通过 `superAdminPassword` 显式注入 */
 const PRESET_SUPER_ADMIN_PASSWORD = 'VerlumaAdmin!2026'
@@ -147,15 +110,13 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
     superAdminPassword ?? (includeDemoAccounts ? PRESET_SUPER_ADMIN_PASSWORD : undefined)
   const superAdminPasswordHash =
     resolvedSuperAdminPassword !== undefined
-      ? await hashCredentialPassword(resolvedSuperAdminPassword)
+      ? await hashPassword(resolvedSuperAdminPassword)
       : undefined
   const memberPasswordHash = includeDemoAccounts
-    ? await hashCredentialPassword(PRESET_MEMBER_PASSWORD)
+    ? await hashPassword(PRESET_MEMBER_PASSWORD)
     : undefined
   const demoPasswordHash =
-    includeDemoData && includeDemoAccounts
-      ? await hashCredentialPassword(PRESET_DEMO_PASSWORD)
-      : undefined
+    includeDemoData && includeDemoAccounts ? await hashPassword(PRESET_DEMO_PASSWORD) : undefined
 
   await db.transaction(async (tx) => {
     await departmentSeeds.seedDepartments?.(tx, SEED_IDS)
@@ -393,7 +354,9 @@ async function seedAccounts<TRelations extends AnyRelations>(
         ),
       )
     for (const row of existingPresetRows) {
-      if (!row.password) {
+      // SDK 缺段时抛错、多段时只读前两段。沿用种子检查的完整格式，并兼容旧版大写十六进制摘要。
+      const [salt, key, extra] = row.password?.split(':') ?? []
+      if (!salt || !key || extra !== undefined) {
         continue
       }
       const presetPassword =
@@ -401,7 +364,7 @@ async function seedAccounts<TRelations extends AnyRelations>(
           ? PRESET_SUPER_ADMIN_PASSWORD
           : PRESET_MEMBER_PASSWORD
       // oxlint-disable-next-line no-await-in-loop -- 至多检查 2 个预置种子账号，串行 scrypt 避免峰值内存抖动
-      if (await verifyCredentialPassword(presetPassword, row.password)) {
+      if (await verifyPassword(`${salt}:${key.toLowerCase()}`, presetPassword)) {
         throw new Error(
           row.userId === SEED_IDS.userSuperAdmin
             ? '检测到共享库既有超管账号仍使用预置默认密码，请通过 --rotate-super-admin-password 与 SEED_SUPER_ADMIN_PASSWORD 显式轮换凭据'

@@ -4,8 +4,103 @@ import { isPermission } from '@verluma/contract/permissions'
 
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
-test('快捷键拒绝冲突、实时更新提示并在刷新后生效', async ({ page }) => {
+test.beforeEach(async ({ page }) => {
   await installMockApi(page, 'admin')
+})
+
+test('保存显示名称直接采用服务端回执，重新打开显示最新值', async ({ page }) => {
+  let profileReads = 0
+  let user = ADMIN_PROFILE.user
+  await page.route('**/api/rpc/admin/auth/me', (route) => {
+    profileReads++
+    return route.fulfill({ json: { json: { ...ADMIN_PROFILE, user } } })
+  })
+  await page.route('**/api/rpc/admin/auth/updateProfile', (route) => {
+    expect(route.request().postDataJSON().json.name.trim()).toBe('测试账号')
+    user = { ...user, name: '测试账号' }
+    return route.fulfill({ json: { json: user } })
+  })
+  await page.goto('/settings?section=profile')
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  const edit = settings.getByRole('button', { name: '编辑', exact: true })
+  const profile = page.getByRole('dialog', { name: '编辑个人资料' })
+  await edit.click()
+  await profile.getByLabel('显示名称').fill(' 测试账号 ')
+  await profile.getByRole('button', { name: '保存' }).click()
+  await expect(profile).toBeHidden()
+  await expect(settings.getByText('测试账号', { exact: true }).first()).toBeVisible()
+  expect(profileReads).toBe(1)
+  await edit.click()
+  await expect(profile.getByLabel('显示名称')).toHaveValue('测试账号')
+  await profile.getByLabel('显示名称').fill('未保存')
+  await profile.getByRole('button', { name: '取消' }).click()
+  await edit.click()
+  await expect(profile.getByLabel('显示名称')).toHaveValue('测试账号')
+})
+
+test('取消修改密码并重新打开后，不再回填旧输入', async ({ page }) => {
+  await page.goto('/settings?section=security')
+  const edit = page.getByRole('button', { name: '修改密码', exact: true })
+  const dialog = page.getByRole('dialog', { name: '修改登录密码' })
+  await edit.click()
+  const current = dialog.getByLabel('当前密码', { exact: true })
+  await current.fill('test-password')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await edit.click()
+  await expect(current).toHaveValue('')
+})
+
+test('关闭两步验证只刷新一次资料，迟到的改名回执不覆盖验证状态', async ({ page }) => {
+  let enabled = true
+  let profileReads = 0
+  let name = ADMIN_PROFILE.user.name
+  const saving = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/rpc/admin/auth/me', (route) => {
+    profileReads++
+    const user = { ...ADMIN_PROFILE.user, name, twoFactorEnabled: enabled }
+    return route.fulfill({ json: { json: { ...ADMIN_PROFILE, user } } })
+  })
+  await page.route('**/api/rpc/admin/auth/updateProfile', async (route) => {
+    name = '测试账号'
+    const user = { ...ADMIN_PROFILE.user, name, twoFactorEnabled: enabled }
+    saving.resolve()
+    await release.promise
+    return route.fulfill({ json: { json: user } })
+  })
+  await page.route('**/api/auth/two-factor/disable', (route) => {
+    enabled = false
+    return route.fulfill({ json: { status: true } })
+  })
+  await page.goto('/settings?section=profile')
+  const settings = page.getByRole('dialog', { name: '设置', exact: true })
+  await settings.getByRole('button', { name: '编辑', exact: true }).click()
+  const profile = page.getByRole('dialog', { name: '编辑个人资料' })
+  await profile.getByLabel('显示名称').fill('测试账号')
+  await profile.getByRole('button', { name: '保存' }).click()
+  await saving.promise
+  await page.keyboard.press('Escape')
+  await expect(profile).toBeHidden()
+  await settings.getByRole('button', { name: '账号安全' }).click()
+  const disable = page.getByRole('button', { name: '关闭两步验证' })
+  await disable.click()
+  const dialog = page.getByRole('dialog', { name: '关闭两步验证' })
+  await dialog.getByLabel('当前密码', { exact: true }).fill('未提交的密码')
+  await dialog.getByRole('button', { name: '取消' }).click()
+  await disable.click()
+  await expect(dialog.getByLabel('当前密码', { exact: true })).toHaveValue('')
+  await dialog.getByLabel('当前密码', { exact: true }).fill('test-password')
+  await dialog.getByRole('button', { name: '确认关闭' }).click()
+  const enable = page.getByRole('button', { name: '开启两步验证' })
+  await expect(enable).toBeVisible()
+  expect(profileReads).toBe(2)
+  release.resolve()
+  await expect(page.getByText('个人资料已更新')).toBeVisible()
+  await expect(enable).toBeVisible()
+})
+
+test('快捷键拒绝冲突、实时更新提示并在刷新后生效', async ({ page }) => {
   await page.goto('/settings?section=shortcuts')
 
   const dialog = page.getByRole('dialog', { name: '设置', exact: true })
@@ -30,7 +125,6 @@ test('快捷键拒绝冲突、实时更新提示并在刷新后生效', async ({
 })
 
 test('普通公告和成功的任务可静默，安全公告与任务失败仍弹出', async ({ page }) => {
-  await installMockApi(page, 'admin')
   await page.addInitScript(() => {
     class TestEventSource extends EventTarget {
       private forward = (event: Event) => {
@@ -102,7 +196,6 @@ test('普通公告和成功的任务可静默，安全公告与任务失败仍�
 
 test('用户视图保存状态和显示，可设为默认并恢复普通视图', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 })
-  await installMockApi(page, 'admin')
   await page.goto('/system/users')
 
   await page.getByRole('combobox', { name: '全部状态' }).click()
@@ -171,7 +264,6 @@ test('用户视图保存状态和显示，可设为默认并恢复普通视图',
 })
 
 test('重新生成恢复码验证当前密码，关闭弹窗后清除明文', async ({ page }) => {
-  await installMockApi(page, 'admin')
   await page.route('**/api/rpc/admin/auth/me', (route) =>
     route.fulfill({
       json: { json: { ...ADMIN_PROFILE, user: { ...ADMIN_PROFILE.user, twoFactorEnabled: true } } },

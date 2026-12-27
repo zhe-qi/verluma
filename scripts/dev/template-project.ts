@@ -24,8 +24,8 @@ export const projectedFiles = [
   'scripts/deploy/bundle.mjs',
   'scripts/deploy/verify.mjs',
   'scripts/docker/smoke-api.ts',
-  'scripts/dev/test-impact.ts',
-  'scripts/dev/verify.ts',
+  'scripts/verify/test-impact.ts',
+  'scripts/verify/verify.ts',
   'docs/versions.md',
   'docs/third-party-notices.md',
   'apps/admin/package.json',
@@ -83,8 +83,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'scripts/deploy/bundle.mjs':
     case 'scripts/deploy/verify.mjs':
     case 'scripts/docker/smoke-api.ts':
-    case 'scripts/dev/test-impact.ts':
-    case 'scripts/dev/verify.ts':
+    case 'scripts/verify/test-impact.ts':
+    case 'scripts/verify/verify.ts':
       return Buffer.from(
         content
           .toString('utf8')

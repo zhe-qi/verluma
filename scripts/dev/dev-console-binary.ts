@@ -51,7 +51,7 @@ export function consoleExecutable() {
       return path
     }
   }
-  const sourceBuild = join(workspace, 'tools/dev-console/target/release', executable)
+  const sourceBuild = join(workspace, 'libs/dev-console/target/release', executable)
   return existsSync(sourceBuild) && compatible(sourceBuild) ? sourceBuild : undefined
 }
 
@@ -61,7 +61,7 @@ function digest(bytes: Uint8Array) {
 
 // 只有维护者打包时读取 Cargo 元数据。依赖升级后缺少声明文件就停止打包，留给人工核对。
 function collectNotices() {
-  const cwd = join(workspace, 'tools/dev-console')
+  const cwd = join(workspace, 'libs/dev-console')
   const host = execFileSync('rustc', ['--print', 'host-tuple'], { cwd, encoding: 'utf8' }).trim()
   const metadata = execFileSync(
     'cargo',
@@ -165,8 +165,8 @@ function installBytes(bytes: Uint8Array, expected: string, directory: string) {
 if (import.meta.main) {
   const [action, input, sha, scope] = process.argv.slice(2)
   if (action === 'pack') {
-    const file = join(workspace, 'tools/dev-console/target/release', executable)
-    const manifest = readFileSync(join(workspace, 'tools/dev-console/Cargo.toml'), 'utf8')
+    const file = join(workspace, 'libs/dev-console/target/release', executable)
+    const manifest = readFileSync(join(workspace, 'libs/dev-console/Cargo.toml'), 'utf8')
     if (!manifest.includes(`\nversion = "${consoleVersion}"\n`)) {
       throw new Error('版本号不一致')
     }

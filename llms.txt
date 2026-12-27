@@ -2,7 +2,7 @@
 
 > AI Harness for TypeScript development with source context, project Skills, local TypeScript MCP and change-based verification. The optional business assistant uses explicitly registered tools.
 
-TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app (Base UI + TanStack). Use pnpm 12.30.1.
+TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Cedar and a React admin app (Base UI + TanStack). Use pnpm 12.31.0.
 
 ## Design philosophy
 

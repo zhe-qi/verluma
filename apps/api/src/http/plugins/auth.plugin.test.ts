@@ -31,7 +31,7 @@ import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { appError, type AppError } from '#shared/errors'
-import { loadSseAccountState } from '#shared/principal-loader'
+import { loadAccountAccessState } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import { solveCapChallenge } from '#testing/cap-solver'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -133,7 +133,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       BETTER_AUTH_SECRET: testSecret,
       DATABASE_URL: 'postgres://localhost/test',
       STATE_PROVIDER: stateUrl ? 'postgres' : 'redis',
-      REDIS_URL: stateUrl ? undefined : (testRedisUrl ?? 'redis://localhost'),
+      REDIS_URL: stateUrl ? undefined : testRedisUrl || 'redis://localhost',
       S3_ENDPOINT: authOrigin,
       S3_BUCKET: 'test',
       S3_ACCESS_KEY_ID: 'test',
@@ -349,7 +349,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
         twoFactorRequired: true,
         user: { twoFactorEnabled: false },
       })
-      expect((await runtime.runPromise(loadSseAccountState(adminId)))?.enrollmentRequired).toBe(
+      expect((await runtime.runPromise(loadAccountAccessState(adminId)))?.enrollmentRequired).toBe(
         true,
       )
       const blocked = await rpc('auth/listSessions', headers)
@@ -360,7 +360,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       const bound = await post('two-factor/verify-totp', { code }, headers)
       expect(bound.statusCode).toBe(200)
       const current = { authorization: 'Bearer ' + bound.headers['set-auth-token'] }
-      expect((await runtime.runPromise(loadSseAccountState(adminId)))?.enrollmentRequired).toBe(
+      expect((await runtime.runPromise(loadAccountAccessState(adminId)))?.enrollmentRequired).toBe(
         false,
       )
       const nextLogin = await post('sign-in/username', admin, {

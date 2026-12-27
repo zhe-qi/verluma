@@ -123,8 +123,24 @@ export function useApprovalOutcomes(
   const pending = (detail?.pendingApprovals ?? []).flatMap((card) =>
     card.visibility === 'current' && isPendingApproval(card) ? [card.executionId] : [],
   )
+  // 消息已按当前权限复核。只补查未加载到的执行单或尚未结束的操作。
+  const settledCards = history?.pages.flatMap(({ items }) =>
+    items.flatMap(({ toolCards }) =>
+      toolCards.filter(
+        (card): card is ApprovalCard =>
+          card.visibility === 'current' &&
+          card.riskTier === 'write' &&
+          card.conversationId === id &&
+          card.executionStatus !== 'pending' &&
+          card.executionStatus !== 'running',
+      ),
+    ),
+  )
   const pendingIds = new Set(pending)
-  const missingIds = observedIds.filter((executionId) => !pendingIds.has(executionId))
+  const settledIds = new Set(settledCards?.map((card) => card.executionId))
+  const missingIds = observedIds.filter(
+    (executionId) => !pendingIds.has(executionId) && !settledIds.has(executionId),
+  )
   const outcomes = useQuery({
     queryKey: ['ai-approval-outcomes', id, missingIds] as const,
     enabled: detail !== undefined && missingIds.length > 0,
@@ -154,16 +170,13 @@ export function useApprovalOutcomes(
   })
 
   useEffect(() => {
-    if (!id || !detail || !history) {
+    if (!id || !detail || !settledCards) {
       return
     }
-    const cards = history.pages.flatMap(({ items }) => items.flatMap(({ toolCards }) => toolCards))
-    for (const card of cards) {
-      if (card.visibility === 'current' && card.riskTier === 'write') {
-        invalidateSuccessfulExecution(queryClient, card)
-      }
+    for (const card of settledCards) {
+      invalidateSuccessfulExecution(queryClient, card)
     }
-    const settled = new Set<string>()
+    const settled = new Set(settledIds)
     if (outcomes.isSuccess && outcomes.fetchStatus === 'idle') {
       for (const outcome of outcomes.data) {
         invalidateSuccessfulExecution(queryClient, outcome)
@@ -176,7 +189,8 @@ export function useApprovalOutcomes(
   }, [
     id,
     detail,
-    history,
+    settledCards,
+    settledIds,
     queryClient,
     outcomes.data,
     outcomes.fetchStatus,

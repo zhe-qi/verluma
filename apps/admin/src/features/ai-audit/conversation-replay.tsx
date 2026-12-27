@@ -45,7 +45,7 @@ export function ConversationReplay({
     (row) =>
       row.visibility === 'visible' &&
       (row.auditLogIds.length > 0 ||
-        row.parts.some((part) => AiStoredToolPartSchema.safeParse(part).success)),
+        row.parts.some((part) => AiStoredToolPartSchema.validate(part))),
   )
   const tools = useInfiniteQuery({
     ...orpc.ai.listAuditToolExecutions.infiniteOptions({

@@ -457,23 +457,20 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
 ) {
   const { actor: viewerActor, sessionId } = yield* trustedProposalSession()
   const viewer = viewerActor.id
-  const initial = yield* readProposalRepo(id)
-  if (!initial || (initial.actorId !== viewer && initial.reviewerId !== viewer)) {
-    return yield* missing()
-  }
   const db = yield* Database.DbService
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const row = yield* readProposalRepo(id, true)
+      const row = yield* readProposalRepo(id, viewer)
+      if (!row) {
+        return yield* missing()
+      }
       if (
-        !row ||
-        row.digest !== initial.digest ||
         row.revision !== revision ||
-        !ProposedChangeSchema.safeParse(row.change).success ||
-        !ProposalDiffSchema.safeParse(row.diff).success ||
+        !ProposedChangeSchema.validate(row.change) ||
+        !ProposalDiffSchema.validate(row.diff) ||
         row.change.kind !== row.diff.kind ||
         binding(row) !== row.digest ||
-        !ProposalResultSchema.nullable().safeParse(row.result).success
+        (row.result !== null && !ProposalResultSchema.validate(row.result))
       ) {
         return yield* conflict()
       }
@@ -527,7 +524,8 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
           if (!(
             row.state === 'review' &&
             input.decision.action === 'submit' &&
-            input.decision.reviewerId === row.reviewerId &&
+            input.version === row.version - 1 &&
+            input.decision.reviewerId.toLowerCase() === row.reviewerId &&
             viewer === row.actorId &&
             !expired
           )) {

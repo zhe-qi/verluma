@@ -41,32 +41,24 @@ RUN if [ "$TYPST_OFFLINE" != 1 ] && [ ! -d "libs/typst/offline/linux-$(node -p p
 FROM node:26-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
-RUN npm install --global pnpm@12.30.1
+RUN npm install --global pnpm@12.31.0
 WORKDIR /app
 
 FROM base AS builder
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY libs/contract/package.json libs/contract/
-# module:exports
-COPY libs/excelize/package.json libs/excelize/
-COPY libs/csv/package.json libs/csv/
-# endmodule
-# module:printing
-COPY libs/typst/package.json libs/typst/
-# endmodule
-COPY libs/authz/package.json libs/authz/
-COPY libs/db/package.json libs/db/
-COPY libs/db-comments/package.json libs/db-comments/
-COPY libs/registry-plugin/package.json libs/registry-plugin/
-COPY libs/runtime/package.json libs/runtime/
-COPY apps/api/package.json apps/api/
-COPY apps/admin/package.json apps/admin/
+# API 会编译管理台的公开字典 MCP 界面，先复用管理台镜像的依赖预取层。
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm fetch --filter '{.}...' --filter '{apps/admin}...'
+RUN pnpm fetch --filter '{apps/api}...'
 
-RUN pnpm install --frozen-lockfile
+COPY --parents package.json apps/*/package.json libs/*/package.json ./
+RUN --network=none pnpm install --offline --frozen-lockfile
 
-COPY . .
+# 提前装配运行依赖，API 源码变动时复用 workspace 包和部署清单。
+COPY --exclude=*/offline libs/ libs/
+RUN pnpm --filter @verluma/api deploy --prod --legacy /prod/api
+
 # module:exports
-RUN --mount=type=bind,from=rust-tools,source=/usr/local/rustup,target=/usr/local/rustup \
+RUN --network=none --mount=type=bind,from=rust-tools,source=/usr/local/rustup,target=/usr/local/rustup \
     --mount=type=bind,from=rust-tools,source=/usr/local/cargo/bin,target=/opt/rust/bin \
     --mount=type=bind,from=rust-tools,source=/usr/local/cargo/registry,target=/opt/rust/registry,rw \
     CARGO_HOME=/opt/rust CARGO_NET_OFFLINE=true RUSTUP_HOME=/usr/local/rustup \
@@ -76,8 +68,8 @@ RUN --mount=type=bind,from=rust-tools,source=/usr/local/rustup,target=/usr/local
 COPY --from=typst-builder /printing /printing
 ENV TYPST_BIN_PATH=/printing/typst TYPST_FONT_DIR=/printing/fonts
 # endmodule
-RUN pnpm --filter @verluma/api build \
-  && pnpm --filter @verluma/api deploy --prod --legacy /prod/api
+COPY --parents apps/api apps/admin/src/mcp-apps tsconfig*.json ./
+RUN --network=none pnpm --filter @verluma/api build
 
 FROM node:26-slim AS runtime
 RUN apt-get update \
@@ -91,7 +83,7 @@ ENV APP_HOST=0.0.0.0
 ENV APP_PORT=3000
 
 WORKDIR /app
-COPY --from=builder /app/LICENSE ./LICENSE
+COPY LICENSE ./LICENSE
 # module:exports
 ENV EXCELIZE_BIN_PATH=/app/bin/verluma-excelize
 ENV VERLUMA_CSV_ASSET_DIR=/app/apps/api/dist/csv
@@ -105,7 +97,7 @@ COPY --from=typst-builder --chmod=0555 /printing/typst /app/bin/typst
 COPY --from=typst-builder --chmod=a=rX /printing/fonts/ /app/share/printing/fonts/
 COPY --from=builder --chmod=a=rX /app/libs/typst/LICENSES.md ./libs/typst/LICENSES.md
 # endmodule
-COPY --from=builder --chmod=a=rX /app/docs/third-party-notices.md ./docs/third-party-notices.md
+COPY --chmod=a=rX docs/third-party-notices.md ./docs/third-party-notices.md
 COPY --from=builder --chown=node:node /prod/api/package.json ./apps/api/package.json
 COPY --from=builder --chown=node:node \
 # module:exports

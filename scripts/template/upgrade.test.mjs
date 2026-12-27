@@ -7,10 +7,10 @@ import { promisify } from 'node:util'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { changedPaths } from '../dev/upgrade-catalog.ts'
-import { templateBaseline } from '../dev/verluma.ts'
+import { changedPaths } from '../upgrade/upgrade-catalog.ts'
+import { templateBaseline } from '../upgrade/verluma.ts'
 
-const cli = join(import.meta.dirname, '../dev/verluma.ts')
+const cli = join(import.meta.dirname, '../upgrade/verluma.ts')
 let temp, upstream, project, lock, catalog
 const first = 'fix-a'
 const second = 'fix-b'
@@ -49,9 +49,18 @@ function put(where, file, data) {
 const read = (file) => readFileSync(join(project, file), 'utf8')
 const args = (...params) => [cli, ...params, '--upstream', upstream, '--json']
 
-function run(...params) {
-  const result = spawnSync(process.execPath, args(...params), { cwd: project, encoding: 'utf8' })
+function invoke({ command, args }) {
+  const result = spawnSync(command, args, {
+    cwd: project,
+    encoding: 'utf8',
+    // CLI 故意保留补丁和冲突证据，测试结束时随各自的夹具清理。
+    env: { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp },
+  })
   return { code: result.status, json: JSON.parse(result.stdout), stderr: result.stderr }
+}
+
+function run(...params) {
+  return invoke({ command: process.execPath, args: args(...params) })
 }
 
 function publish() {
@@ -281,6 +290,14 @@ it('拒绝过期计划，重新生成后才应用整份补丁', () => {
   expect(read(path)).toContain('b-fixed')
 })
 
+it('应用文本修复时保留 Git 检出的 CRLF 与位置无关的本地改动', () => {
+  git(project, 'config', 'core.autocrlf', 'true')
+  const local = original.replace('line-12', 'business').replaceAll('\n', '\r\n')
+  put(project, path, local)
+  expect(run('patch', second, '--apply', patch(second)).json.reason).toBe('patch_applied')
+  expect(read(path)).toBe(local.replace('b-old', 'b-fixed'))
+})
+
 it('返回冲突的三方证据，人工解决后按行为确认', () => {
   put(project, path, original.replace('b-old', 'business replacement'))
   const conflict = run('patch', second)
@@ -332,6 +349,8 @@ it('处理模块、前置依赖、无效基线和参数错误，JSON 始终只�
     code: 1,
     json: { reason: 'invalid_arguments' },
   })
+  put(project, 'verluma.lock', JSON.stringify({ ...lock, sourceDirty: undefined }))
+  expect(run('updates')).toMatchObject({ code: 2, json: { reason: 'baseline_unverified' } })
   put(project, 'verluma.lock', JSON.stringify({ ...lock, baselineTree: '0'.repeat(40) }))
   expect(run('updates')).toMatchObject({
     code: 2,
@@ -366,4 +385,23 @@ it('从干净的新基线识别已随模板交付的修复', () => {
     { status: 'accepted', reason: 'included_in_baseline' },
     { status: 'accepted', reason: 'included_in_baseline' },
   ])
+})
+
+it('有未提交改动的模板已包含修复时先验证行为，验证失败仍可重新生成补丁', () => {
+  put(upstream, 'uncommitted.md', '本地说明')
+  const dirty = templateBaseline(upstream, ['departments'])
+  put(project, 'verluma.lock', JSON.stringify(dirty))
+  put(project, path, original.replace('b-old', 'b-fixed with local changes'))
+  const item = run('updates').json.updates.find(({ id }) => id === second)
+  expect(item.status).toBe('available')
+  expect(item.next.args).toContain('--verify')
+  expect(invoke(item.next).json.reason).toBe('verified_awaiting_acceptance')
+  expect(JSON.parse(read('verluma.lock'))).toEqual(dirty)
+
+  put(project, path, original)
+  const retry = invoke(item.next)
+  expect(retry.json.reason).toBe('verification_failed')
+  const plan = invoke(retry.json.next).json
+  expect(plan.status).toBe('ready')
+  expect(readFileSync(plan.patchPath, 'utf8')).toContain('b-fixed')
 })

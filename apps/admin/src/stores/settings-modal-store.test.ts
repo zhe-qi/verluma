@@ -60,7 +60,7 @@ describe('设置弹窗状态管理', () => {
     const store = useSettingsModalStore.getState()
     store.openSettings('profile')
     store.selectSection('security')
-    store.closeSettings()
+    store.setOpen(false)
     expect(useSettingsModalStore.getState().open).toBe(false)
 
     store.openSettings()

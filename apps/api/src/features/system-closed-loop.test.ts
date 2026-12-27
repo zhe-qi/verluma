@@ -220,7 +220,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     await harness.close()
   })
 
-  function buildTestLayer(actor: AuthenticatedUser = adminActor, sessionId = randomUUID()) {
+  function buildTestLayer(actor: AuthenticatedUser = adminActor, sessionId: string = randomUUID()) {
     return Layer.mergeAll(
       harness.dbLayer,
       csvLayer,
@@ -247,7 +247,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   function runWithLayer<A, E>(
     effect: Effect.Effect<A, E, unknown>,
     actor: AuthenticatedUser = adminActor,
-    sessionId?: ReturnType<typeof randomUUID>,
+    sessionId?: string,
   ): Promise<A> {
     return Effect.runPromise(
       effect.pipe(Effect.provide(buildTestLayer(actor, sessionId))) as Effect.Effect<A, E, never>,
@@ -544,13 +544,23 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     const session = await Effect.runPromise(readSession)
     expect(session).toMatchObject({ userId: created.id, email: null })
 
-    // 更新个人资料
+    // 管理员重置密码后，当前会话须先完成强制改密，才能更新个人资料。
+    await runWithLayer(
+      changePassword({
+        currentPassword: 'AdminReset#789',
+        newPassword: 'AfterReset#123',
+        revokeOtherSessions: true,
+      }),
+      userActor,
+      session!.sessionId,
+    )
     const updatedProfile = await runWithLayer(
       updateProfile({
         name: '闭环用户已改名',
         email: 'closed_loop_new@verluma.dev',
       }),
       userActor,
+      session!.sessionId,
     )
     expect(updatedProfile.name).toBe('闭环用户已改名')
     expect(updatedProfile.email).toBe('closed_loop_new@verluma.dev')

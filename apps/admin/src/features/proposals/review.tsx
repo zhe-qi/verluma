@@ -15,7 +15,7 @@ import { invalidateNoticeQueries } from '@/lib/notice-query'
 import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
 import { ArrowLeft, ClipboardCheck, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -206,7 +206,10 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
     retry: false,
     gcTime: 0,
   })
+  const mutationKey = ['proposals', 'decide', userId, id]
+  const deciding = useIsMutating({ mutationKey })
   const decision = useMutation({
+    mutationKey,
     mutationFn: (input: ProposalDecision) => orpcClient.proposals.decide(input),
     retry: false,
     onSettled: async (receipt) => {
@@ -237,9 +240,14 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
   const reviewing = !owner && card.reviewerId === userId && card.state === 'review'
   const person = (actorId: string) =>
     actorId === userId ? m.proposal_me() : m.proposal_user({ id: shortId(actorId) })
-  const busy = decision.isPending || query.isFetching
-  const act = (action: ProposalDecision['decision']) =>
+  const busy = deciding > 0 || query.isFetching
+  const act = (action: ProposalDecision['decision']) => {
+    // 弹窗重开也共享提交状态。按钮禁用前的连续点击需同步检查。
+    if (busy || queryClient.isMutating({ mutationKey })) {
+      return
+    }
     decision.mutate({ id: card.id, digest: card.digest, version: card.version, decision: action })
+  }
   const detail = (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">

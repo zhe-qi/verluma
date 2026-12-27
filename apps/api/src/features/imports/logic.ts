@@ -1,4 +1,3 @@
-import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
 import { createRowMapper } from '#shared/row-types'
@@ -11,7 +10,6 @@ import {
   USER_IMPORT_FIELDS,
   USER_IMPORT_HEADERS,
   type UserImportIssue,
-  type ImportJob,
   type ImportJobStatus,
   type ImportJobType,
   type Permission,
@@ -52,25 +50,6 @@ export function importJobSourcesFor(target: ImportJobStatus): readonly ImportJob
     [ImportJobStatus, readonly ImportJobStatus[]]
   >
   return entries.filter(([, targets]) => targets.includes(target)).map(([from]) => from)
-}
-
-/** 导入错误报告下载资格决策（语义化 DU，避免壳层在 boolean 判断后二次断言 `resourceId`） */
-export type ImportErrorReportDecision =
-  | { readonly kind: 'ready'; readonly resourceId: string }
-  | { readonly kind: 'no_error_report' }
-
-/**
- * 纯函数核心：仅当任务已登记错误报告资源时才允许签发下载预签名。
- */
-export function evaluateImportErrorReportDownload(
-  job: Pick<ImportJob, 'errorResourceId'>,
-): ImportErrorReportDecision {
-  return match(job)
-    .with({ errorResourceId: P.string }, ({ errorResourceId }) => ({
-      kind: 'ready' as const,
-      resourceId: errorResourceId,
-    }))
-    .otherwise(() => ({ kind: 'no_error_report' as const }))
 }
 
 export { USER_IMPORT_HEADERS } from '@verluma/contract'

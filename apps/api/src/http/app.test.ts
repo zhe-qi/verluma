@@ -12,7 +12,11 @@ import postgres from 'postgres'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 
-import { A2A_EXPORT_FILE_TASK, executeExportJob } from '#features/exports/service'
+import {
+  A2A_EXPORT_FILE_TASK,
+  A2A_EXPORT_FILE_TASK_DESC,
+  executeExportJob,
+} from '#features/exports/service'
 import { createTasks as createExportHatchetTasks } from '#features/exports/tasks'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -44,7 +48,7 @@ import {
   publicProcedure,
 } from '@verluma/contract'
 import { users } from '@verluma/db/schema'
-import { seedDatabase } from '@verluma/db/seed'
+import { seedDatabase, SEED_IDS } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
 import { createHttpApp } from './app.ts'
@@ -639,7 +643,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     }
   })
 
-  it('根级 CORS 白名单归一化结尾斜杠：ADMIN_ORIGIN 配置带 `/` 时浏览器 Origin 仍被放行', async () => {
+  it('根级 CORS 归一化白名单结尾斜杠，提前响应的预检也有独立请求跟踪', async () => {
     // 浏览器 Origin 头从不带结尾 `/`，白名单必须归一化后再交给 @fastify/cors
     const { app, close } = await buildTestApp({
       env: {
@@ -656,6 +660,19 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       })
       expect(adminRes.statusCode).toBe(200)
       expect(adminRes.headers['access-control-allow-origin']).toBe('https://admin.example.test')
+
+      const preflight = await app.inject({
+        method: 'OPTIONS',
+        url: '/api/rpc/admin/auth/me',
+        headers: { origin: 'https://admin.example.test', 'access-control-request-method': 'POST' },
+      })
+      expect(preflight.statusCode).toBe(204)
+      expect(preflight.headers['access-control-allow-origin']).toBe('https://admin.example.test')
+      const traceId = preflight.headers['x-trace-id']
+      expect(traceId).toBeTruthy()
+      expect(emittedEvents.filter((event) => event.traceId === traceId)).toEqual([
+        expect.objectContaining({ method: 'OPTIONS', statusCode: 204 }),
+      ])
 
       const publicRes = await app.inject({
         method: 'GET',
@@ -1076,7 +1093,35 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       })
       expect(hugeRes.statusCode).toBe(413)
 
-      // 4. 官方 MCP transport 暴露只读演示工具（同源 Contract 三端输出）
+      // 4. 公开 MCP 没有独立事件流或可终止的会话，POST 仍受 Fastify 原始字节上限约束。
+      const probes = await Promise.all([
+        app.inject({ method: 'GET', url: '/api/mcp', headers: { accept: 'text/event-stream' } }),
+        app.inject({ method: 'DELETE', url: '/api/mcp' }),
+      ])
+      for (const probe of probes) {
+        expect(probe.statusCode).toBe(405)
+        expect(probe.headers.allow).toBe('POST')
+      }
+      const listPayload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      const jsonOnly = await app.inject({
+        method: 'POST',
+        url: '/api/mcp',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        payload: listPayload,
+      })
+      expect(jsonOnly.statusCode).toBe(406)
+      const oversized = await app.inject({
+        method: 'POST',
+        url: '/api/mcp',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        payload: listPayload.padEnd(129),
+      })
+      expect(oversized.statusCode).toBe(413)
+
+      // 5. 官方 MCP transport 暴露只读演示工具（同源 Contract 三端输出）
       const mcpListRes = await app.inject({
         method: 'POST',
         url: '/api/mcp',
@@ -1084,9 +1129,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
         },
-        payload: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+        payload: listPayload.padEnd(128),
       })
       expect(mcpListRes.statusCode).toBe(200)
+      expect(mcpListRes.headers['content-type']).toContain('text/event-stream')
       const listBody = parseMcpJsonRpc(mcpListRes.body) as {
         result: { tools: Array<{ name: string }> }
       }
@@ -1181,6 +1227,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
           method: 'POST',
           url: '/api/mcp',
           headers: {
+            accept: 'application/json, text/event-stream',
             'mcp-protocol-version': '2026-07-28',
             'mcp-method': 'tools/call',
             'mcp-name': 'dicts_getByCode',
@@ -1242,12 +1289,17 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         },
       ])
       const admin = { authorization: 'Bearer bearer-admin-ok', 'a2a-version': '1.0' }
-      function submit(headers: Record<string, string>, messageId = 'dict-export') {
+      async function submit(
+        headers: Record<string, string>,
+        messageId = 'dict-export',
+        returnImmediately?: boolean,
+      ) {
         return app.inject({
           method: 'POST',
           url: '/api/a2a/message:send',
           headers: { ...headers, 'content-type': 'application/a2a+json' },
           payload: JSON.stringify({
+            ...(returnImmediately !== undefined && { configuration: { returnImmediately } }),
             message: {
               role: 'ROLE_USER',
               messageId,
@@ -1270,11 +1322,11 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       } finally {
         vi.unstubAllEnvs()
       }
-      const created = await submit(admin)
+      const created = await submit(admin, 'dict-export', true)
       expect(created.statusCode).toBe(200)
       const task = created.json().task as { id: string; status: { state: string } }
       expect(task.status.state).toBe('TASK_STATE_SUBMITTED')
-      expect((await submit(admin)).json().task.id).toBe(task.id)
+      expect((await submit(admin, 'dict-export', true)).json().task.id).toBe(task.id)
       expect(stubHatchet.controller.enqueued).toMatchObject([
         { taskName: A2A_EXPORT_FILE_TASK, input: { exportJobId: task.id } },
       ])
@@ -1290,6 +1342,10 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
           .statusCode,
       ).toBe(403)
 
+      // 省略 returnImmediately 时，重复提交等待原任务，并在工作流完成后交付文件。
+      const hub = await a2aRuntime!.runPromise(SseHubService)
+      const waiting = submit(admin)
+      await vi.waitFor(() => expect(hub.getStats().totalConnections).toBe(1), { timeout: 3000 })
       const workerResult = await a2aRuntime!.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
@@ -1310,6 +1366,22 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         ),
       )
       expect(workerResult.outcome).toBe('succeeded')
+      await vi.waitFor(() => expect(hub.getStats().totalConnections).toBe(0), { timeout: 3000 })
+      const waited = await waiting
+      expect(waited.statusCode).toBe(200)
+      expect(waited.json().task).toMatchObject({
+        id: task.id,
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ parts: [{ mediaType: 'text/csv', url: expect.any(String) }] }],
+      })
+      const replayed = await submit(admin, 'dict-export', false)
+      expect(replayed.json().task).toMatchObject({
+        id: task.id,
+        status: { state: 'TASK_STATE_COMPLETED' },
+        artifacts: [{ artifactId: waited.json().task.artifacts[0].artifactId }],
+      })
+      expect(hub.getStats().totalConnections).toBe(0)
+      expect(stubHatchet.controller.enqueued).toHaveLength(1)
       const completed = await app.inject({ url, headers: admin })
       expect(completed.statusCode).toBe(200)
       expect(completed.json()).toMatchObject({
@@ -1328,7 +1400,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       })
       expect(completed.headers['cache-control']).toBe('no-store')
 
-      const second = await submit(admin, 'dict-export-next')
+      const second = await submit(admin, 'dict-export-next', true)
       expect(second.statusCode).toBe(200)
       const firstPage = await app.inject({ url: '/api/a2a/tasks?pageSize=1', headers: admin })
       expect(firstPage.statusCode).toBe(200)
@@ -1408,6 +1480,81 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
           }),
         ]),
       )
+    } finally {
+      await close()
+    }
+  })
+
+  it('A2A 等待超时、断连和账号停用都释放订阅，原消息重试不重复派发', async () => {
+    const { app, close, a2aRuntime, stubHatchet } = await buildTestApp({
+      includeAuthz: true,
+      includeA2aExport: true,
+    })
+    const hub = await a2aRuntime!.runPromise(SseHubService)
+    const connections = (count: number) =>
+      vi.waitFor(() => expect(hub.getStats().totalConnections).toBe(count), { timeout: 3000 })
+    const url = '/api/a2a/message:send'
+    const headers = {
+      authorization: 'Bearer bearer-admin-ok',
+      'content-type': 'application/a2a+json',
+    }
+    const payload = JSON.stringify({
+      configuration: { returnImmediately: false },
+      message: {
+        role: 'ROLE_USER',
+        messageId: 'dict-export-wait',
+        parts: [{ data: { action: 'export-dicts-csv' } }],
+      },
+    })
+    try {
+      const origin = await app.listen({ host: '127.0.0.1', port: 0 })
+      const controller = new AbortController()
+      const request = fetch(origin + url, {
+        method: 'POST',
+        headers,
+        body: payload,
+        signal: controller.signal,
+      })
+      await connections(1)
+      controller.abort()
+      await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+      await connections(0)
+
+      const submit = async () => app.inject({ method: 'POST', url, headers, payload })
+      const timeout = AbortSignal.timeout.bind(AbortSignal)
+      const deadline = vi
+        .spyOn(AbortSignal, 'timeout')
+        .mockImplementation((ms) => timeout(ms === 25_000 ? 1 : ms))
+      try {
+        const expired = await submit()
+        expect(expired.statusCode).toBe(504)
+        expect(expired.json().error.status).toBe('DEADLINE_EXCEEDED')
+        await connections(0)
+      } finally {
+        deadline.mockRestore()
+      }
+
+      const revoked = submit()
+      await connections(1)
+      const db = drizzle({ client: harness.pg })
+      const self = eq(users.id, SEED_IDS.userSuperAdmin)
+      await db.update(users).set({ status: 'disabled' }).where(self)
+      try {
+        const input = A2A_EXPORT_FILE_TASK_DESC.inputSchema.parse(
+          stubHatchet.controller.enqueued[0]!.input,
+        )
+        const job = await a2aRuntime!.runPromiseExit(executeExportJob(input, 'disabled-user'))
+        expect(job._tag).toBe('Failure')
+        await connections(0)
+        expect((await revoked).statusCode).toBe(403)
+      } finally {
+        await db.update(users).set({ status: 'active' }).where(self)
+      }
+      const failed = (await submit()).json().task
+      expect(failed.status.state).toBe('TASK_STATE_FAILED')
+      expect(failed).not.toHaveProperty('artifacts')
+      await connections(0)
+      expect(stubHatchet.controller.enqueued).toHaveLength(1)
     } finally {
       await close()
     }

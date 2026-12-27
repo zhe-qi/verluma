@@ -6,7 +6,5 @@ import { createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/_authenticated/system/dicts')({
   validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('dict:read'),
-  loader: ({ context, location }) => {
-    void prefetchDictsPage(context.queryClient, location.search)
-  },
+  loader: ({ context }) => context.prefetch(prefetchDictsPage),
 })

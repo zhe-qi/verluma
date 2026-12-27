@@ -6,7 +6,5 @@ import { createFileRoute } from '@tanstack/react-router'
 export const Route = createFileRoute('/_authenticated/system/audit-logs')({
   validateSearch: validateListSearch,
   beforeLoad: requireRoutePermission('audit:read'),
-  loader: ({ context, location }) => {
-    void prefetchAuditLogsPage(context.queryClient, location.search)
-  },
+  loader: ({ context }) => context.prefetch(prefetchAuditLogsPage),
 })

@@ -86,15 +86,21 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
             ),
           )
           const card = yield* as(owner, reviewProposal(id))
-          const review = yield* as(
-            owner,
-            reviewProposal(id, {
-              id,
-              digest: card.digest,
-              version: card.version,
-              decision: { action: 'submit', reviewerId: reviewer },
-            }),
-          )
+          const submit = (version: number, reviewerId: string = reviewer) =>
+            as(
+              owner,
+              reviewProposal(id, {
+                id,
+                digest: card.digest,
+                version,
+                decision: { action: 'submit', reviewerId },
+              }),
+            )
+          const review = yield* submit(card.version)
+          assert.deepEqual(yield* submit(card.version), review)
+          assert.deepEqual(yield* submit(card.version, reviewer.toUpperCase()), review)
+          assert.equal((yield* Effect.flip(submit(review.version + 1))).code, 'CONFLICT')
+          assert.deepEqual(yield* as(reviewer, reviewProposal(id)), review)
           const invalidated: string[] = []
           const disconnected: string[] = []
           const revoked: string[][] = []

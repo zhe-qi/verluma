@@ -21,6 +21,7 @@ import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { whileWriterHoldsLock } from '#testing/postgres-lock'
 import { hatchetLayerStub } from '#testing/stubs/index'
 import { CreateNoticeInputSchema, ProposedChangeSchema, type ProposalCard } from '@verluma/contract'
 import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
@@ -144,7 +145,10 @@ const fixture = Effect.fnUntraced(function* () {
   }
 })
 
-function decide({ id, digest, version }: ProposalCard, action: 'confirm' | 'reject' = 'confirm') {
+function decide(
+  { id, digest, version }: ProposalCard,
+  action: 'confirm' | 'reject' | 'cancel' = 'confirm',
+) {
   return reviewProposal(id, { id, digest, version, decision: { action } })
 }
 
@@ -194,7 +198,12 @@ describe('修改已有公告草稿', () => {
       assert.equal((yield* read).title, draft.title)
       assert.equal((yield* rows)[0]?.state, 'pending')
       assert.isEmpty(yield* audits)
+      using query = vi.spyOn(harness.pg, 'query')
       const confirmed = yield* confirm
+      assert.lengthOf(
+        query.mock.calls.filter(([sql]) => sql.includes('from "proposals"')),
+        1,
+      )
       const saved = yield* read
       assert.equal(confirmed.state, 'confirmed')
       assert.deepEqual(confirmed.result, {
@@ -278,7 +287,9 @@ describe('修改已有公告草稿', () => {
       yield* run(updateNotice({ id: draft.id, isPinned: false, expectedVersion }))
       const stale = run(updateNotice({ id: draft.id, title: '旧预填', expectedVersion }))
       assert.equal((yield* Effect.flip(stale)).code, 'OPTIMISTIC_LOCK_CONFLICT')
-      assert.equal((yield* run(decide(pending))).state, 'invalid')
+      const invalid = yield* run(decide(pending))
+      assert.deepInclude(invalid, { state: 'invalid', version: pending.version + 1, result: null })
+      assert.deepEqual(yield* run(decide(pending, 'cancel')), invalid)
       assert.equal((yield* read).title, draft.title)
       for (const status of ['published', 'revoked'] as const) {
         const f = yield* fixture()
@@ -339,6 +350,61 @@ describe('修改已有公告草稿', () => {
       assert.isEmpty(yield* draining.audits)
     }).pipe(Effect.provide(services(harness.dbLayer))),
   )
+
+  it.effect('版本冲突不领单，业务审计落库后刚好到期则连同改稿回滚', () =>
+    Effect.gen(function* () {
+      const { run, card, read, rows, audits } = yield* fixture()
+      const pending = yield* card
+      const before = yield* read
+      const mismatch = decide({ ...pending, version: pending.version + 1 })
+      assert.equal((yield* Effect.flip(run(mismatch))).code, 'CONFLICT')
+      assert.deepEqual(yield* run(reviewProposal(pending.id)), pending)
+
+      const audit = yield* AuditService
+      const late = run(decide(pending)).pipe(
+        Effect.provideService(AuditService, {
+          record: (resource, entry) =>
+            audit.record(resource, entry).pipe(Effect.tap(() => TestClock.adjust('15 minutes'))),
+        }),
+      )
+      assert.equal((yield* Effect.flip(late)).code, 'CONFLICT')
+      assert.deepEqual(yield* run(reviewProposal(pending.id)), { ...pending, state: 'expired' })
+      assert.deepInclude((yield* rows)[0], {
+        state: 'pending',
+        version: pending.version,
+        result: null,
+      })
+      assert.deepEqual(yield* read, before)
+      assert.isEmpty(yield* audits)
+    }).pipe(Effect.provide(services(harness.dbLayer))),
+  )
+
+  for (const first of ['confirm', 'cancel'] as const) {
+    it.live.skipIf(!url)(`PostgreSQL ${first} 先持锁，反向决定与刷新都返回真实终态`, () =>
+      Effect.gen(function* () {
+        const { run, card, read, rows, audits, draft, change, owner } = yield* fixture()
+        const pending = yield* card
+        const confirmed = first === 'confirm'
+        const receipt = yield* whileWriterHoldsLock(
+          run(decide(pending, first)),
+          run(decide(pending, confirmed ? 'cancel' : 'confirm')),
+        )
+        const saved = yield* read
+        assert.equal(saved.title, confirmed ? change.title : draft.title)
+        assert.deepInclude(receipt, {
+          state: confirmed ? 'confirmed' : 'cancelled',
+          version: pending.version + 1,
+          decidedBy: owner,
+          result: confirmed ? { kind: 'notice', id: draft.id, updatedAt: saved.updatedAt } : null,
+        })
+        assert.deepEqual(yield* run(decide(pending, first)), receipt)
+        assert.deepEqual(yield* run(reviewProposal(pending.id)), receipt)
+        const logs = yield* audits
+        assert.lengthOf(logs, confirmed ? 1 : 0)
+        assert.deepEqual((yield* rows)[0]?.auditIds, confirmed ? [logs[0]!.id] : null)
+      }).pipe(Effect.provide(services(DbService.layerPostgres(url!, { max: 2 })))),
+    )
+  }
 
   it.live.skipIf(!url)('PostgreSQL 两连接同键创建、并发确认仅保存一次', () =>
     Effect.gen(function* () {

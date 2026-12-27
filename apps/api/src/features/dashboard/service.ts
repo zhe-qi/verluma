@@ -310,8 +310,10 @@ const view = Effect.fnUntraced(function* (preview?: string | null) {
     readOnly: readOnly(),
   } satisfies WorkbenchView
 })
-export const workbench = () => view()
-export const workbenchPreview = ({ versionId }: { versionId: string | null }) => view(versionId)
+export const workbench = Effect.fn('dashboard.workbench')(() => view())
+export const workbenchPreview = Effect.fn('dashboard.workbenchPreview')(
+  ({ versionId }: { versionId: string | null }) => view(versionId),
+)
 
 export const workbenchHistory = Effect.fn('dashboard.workbenchHistory')(function* ({
   page,

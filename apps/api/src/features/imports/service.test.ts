@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnv } from 'node:util'
 
 import { assert, it as effectIt } from '@effect/vitest'
 import { eq, inArray } from 'drizzle-orm'
@@ -11,6 +13,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AuthzService } from '#infra/authz.layer'
 import { CsvService } from '#infra/csv'
 import { DbService, mapPgError } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService, type DeliveredUserNotification } from '#infra/inbox.layer'
 import { writeSpreadsheet } from '#infra/spreadsheet'
@@ -25,6 +28,7 @@ import {
   type RequestContext,
 } from '#shared/request-context'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { whileWriterHoldsLock } from '#testing/postgres-lock'
@@ -52,6 +56,7 @@ import { USER_IMPORT_HEADERS } from './logic.ts'
 import { moduleManifest } from './module.ts'
 import {
   claimImportJobAtomicRepo,
+  updateImportJobRepo,
   commitImportRowRepo,
   lockActiveImportRepo,
   createImportSourceTicketRepo,
@@ -60,6 +65,7 @@ import {
   insertImportedUserRepo,
 } from './repo.ts'
 import {
+  buildImportTemplate,
   confirmImport,
   cancelImport,
   listImportIssues,
@@ -358,6 +364,31 @@ describe('imports 服务失败路径与内容校验回归', () => {
     }).pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
   )
 
+  it('无版本导入源仅有弱 ETag 时不认领上传凭证', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const storage = yield* StorageService
+        const source = yield* uploadForValidation(
+          'weak.csv',
+          buildValidCsv('weak_etag'),
+          'text/csv',
+        )
+        const rejected = yield* preflightImport(source).pipe(
+          Effect.provideService(StorageService, {
+            ...storage,
+            headObject: (key) =>
+              storage
+                .headObject(key)
+                .pipe(Effect.map((head) => head && { ...head, versionId: null, etag: 'W/"weak"' })),
+          }),
+          Effect.flip,
+        )
+        assert.strictEqual(rejected.status, 422)
+        assert.strictEqual((yield* preflightImport(source)).status, 'pending')
+      }),
+    )
+  })
+
   effectIt.effect('拒绝将导入错误报告作为源文件，且不访问或删除报告对象', () =>
     Effect.gen(function* () {
       const db = yield* DbService
@@ -552,14 +583,21 @@ describe('imports 服务失败路径与内容校验回归', () => {
         const first = yield* claimImportJobAtomicRepo(job.id, 'commit', 'first-run', null)
         expect(first).not.toBeNull()
         expect(yield* claimImportJobAtomicRepo(job.id, 'commit', 'duplicate', null)).toBeNull()
-        expect(yield* cancelImport(job.id)).toMatchObject({
+        const receipt = yield* cancelImport(job.id)
+        expect(receipt).toMatchObject({
+          status: 'failed',
           stage: 'cancelled',
           errorCode: 'CANCELLED',
         })
-        expect(yield* cancelImport(job.id)).toMatchObject({
-          stage: 'cancelled',
-          errorCode: 'CANCELLED',
-        })
+        expect(yield* cancelImport(job.id)).toEqual(receipt)
+        // 允许过期清理也不能放宽状态表，再次读取的终态快照不能用于重启任务。
+        const [cancelled] = yield* db.use((d) =>
+          d.select().from(importJobs).where(eq(importJobs.id, job.id)),
+        )
+        expect(
+          (yield* Effect.flip(updateImportJobRepo(cancelled!, { status: 'pending' }, true))).code,
+        ).toBe('STATE_TRANSITION_CONFLICT')
+        expect(yield* getImportJobById(job.id)).toEqual(receipt)
         expect((yield* Effect.flip(lockActiveImportRepo(first!))).code).toBe(
           'STATE_TRANSITION_CONFLICT',
         )
@@ -1452,6 +1490,74 @@ describe('imports 服务失败路径与内容校验回归', () => {
       )
     },
   )
+
+  effectIt.effect('缓存命中的模板字节由调用者独占，修改后不污染下次下载', () =>
+    Effect.gen(function* () {
+      const template = buildImportTemplate('csv', yield* transferPolicy('imports'))
+      const original = yield* template
+      const second = yield* template
+      second.fill(0)
+      assert.deepEqual(yield* template, original)
+    }).pipe(Effect.provide(csvLayer)),
+  )
+
+  it('排队后启用双因素认证要求，预检不再读取未绑定账号的源文件', async () => {
+    const env = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const storage = yield* StorageService
+        const downloadTo = vi.fn<typeof storage.downloadTo>(storage.downloadTo)
+        const { id } = yield* preflightImport(
+          yield* uploadForValidation('enroll.csv', buildValidCsv('enroll_required'), 'text/csv'),
+        )
+        const denied = yield* runStage(id, 'preflight').pipe(
+          Effect.provide(EnvService.layer({ ...env, NODE_ENV: 'test', AUTH_2FA_POLICY: 'all' })),
+          Effect.provideService(StorageService, { ...storage, downloadTo }),
+          Effect.flip,
+        )
+        expect(denied).toMatchObject({ code: 'TWO_FACTOR_REQUIRED' })
+        expect(downloadTo).not.toHaveBeenCalled()
+      }),
+    )
+  })
+
+  it('导入读取权限撤销后，旧会话无法从任务或资源入口重新签发报告', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const body = Buffer.from([USER_IMPORT_HEADERS.join(','), 'invalid,,,,,,'].join('\n'))
+        const { id } = yield* preflightImport(
+          yield* uploadForValidation('revoked.csv', body, 'text/csv'),
+        )
+        yield* runStage(id, 'preflight')
+        const byId = presignImportErrorReportDownload(id)
+        assert.equal((yield* Effect.flip(byId)).code, 'STATE_TRANSITION_CONFLICT')
+        yield* runStage(id, 'report')
+        using query = vi.spyOn(harness.pg, 'query')
+        const { resourceId } = yield* byId
+        assert.lengthOf(
+          query.mock.calls.filter(([text]) => /^select/i.test(text)),
+          2,
+        )
+        yield* db.use((d) =>
+          d.update(users).set({ isSuperAdmin: false }).where(eq(users.id, adminActor.id)),
+        )
+        yield* db.use((d) =>
+          d.update(roles).set({ permissions: [] }).where(eq(roles.id, SEED_IDS.roleSuperAdmin)),
+        )
+        const sign = vi.fn<typeof storage.presignDownload>(storage.presignDownload)
+        for (const download of [byId, presignImportResourceDownload(resourceId)]) {
+          const denied = yield* download.pipe(
+            Effect.provideService(StorageService, { ...storage, presignDownload: sign }),
+            Effect.flip,
+          )
+          assert.equal(denied.code, 'FORBIDDEN')
+        }
+        expect(sign).not.toHaveBeenCalled()
+      }),
+    )
+  })
 
   it('无版本报告的两个下载入口签发前均核验对象长度和 ETag', async () => {
     await runScenario(undefined, () =>

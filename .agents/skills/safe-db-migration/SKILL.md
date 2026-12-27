@@ -9,7 +9,7 @@ description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查
 
 1. `libs/db/src/migrate.ts`（封装 Drizzle 官方迁移器 + `pg_advisory_lock` + `lock_timeout`/`statement_timeout`）。
 2. `.squawk.toml`（`squawk-cli` 原生 DDL 静态检查，由 `db:check-ddl` 调用）。
-3. `docs/security.md`。
+3. [核心工程约定](../../../AGENTS.md#核心工程约定)中的迁移门禁授权要求和[数据库与迁移边界](../../../docs/security.md#数据库与迁移边界)。
 4. `.agents/skills/drizzle/SKILL.md` 与 `.agents/skills/supabase-postgres-best-practices/SKILL.md`。
 
 ## 工作流
@@ -41,15 +41,13 @@ pnpm --filter @verluma/db db:migrate
 pnpm --filter @verluma/db db:seed
 ```
 
-6. 同步 PG 注释（按实际可用子命令）：
+6. 对照 PG 注释差异，确认目标库和改动后再应用，最后校验。
 
 ```bash
-pnpm exec verluma-db-comments diff --module libs/db/src/comments.ts
-pnpm exec verluma-db-comments check --module libs/db/src/comments.ts
-pnpm exec verluma-db-comments apply --module libs/db/src/comments.ts
+pnpm --filter @verluma/db db:comments:diff
+pnpm --filter @verluma/db db:comments:apply
+pnpm --filter @verluma/db db:comments:check
 ```
-
-> 亦可直接用 `pnpm --filter @verluma/db db:comments:diff|check|apply`（已在 `libs/db/package.json` 内置 `--module ./src/comments.ts`）。
 
 7. 用 PGlite 回归：`pnpm test libs/db/src/db.test.ts`（必要时加新断言）。
 
@@ -59,4 +57,4 @@ pnpm exec verluma-db-comments apply --module libs/db/src/comments.ts
 - 迁移使用 `DATABASE_MIGRATE_URL`（Owner），运行使用 `DATABASE_URL`（非 SUPERUSER / 非 BYPASSRLS）。
 - 金额/库存/状态字段变更必须同步检查条件原子 SQL 与 `*_TRANSITIONS` 真理表。
 - 不要手改已应用迁移；失败就新增修复迁移。
-- 未经用户确认不要新增列加密/脱敏逻辑（PII 人工闸门）。
+- 设计敏感列前按核心工程约定确认加密或脱敏需求。

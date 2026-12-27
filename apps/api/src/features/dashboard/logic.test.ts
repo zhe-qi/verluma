@@ -76,32 +76,21 @@ function makeAuditRow(
 ): AuditOperationRow {
   return {
     id,
-    actorId: 'actor-1',
     actorName,
     action: 'user:update',
     resourceType,
-    resourceId: null,
     occurredAt,
   }
 }
 
-function makeLoginRow(
-  id: string,
-  occurredAt: Temporal.Instant,
-  overrides: Partial<LoginActivityRow> = {},
-): LoginActivityRow {
+function makeLoginRow(id: string, occurredAt: Temporal.Instant): LoginActivityRow {
   return {
     id,
-    userId: `user-${id}`,
     username: `user${id}`,
     userName: '测试用户',
-    eventType: 'login_success',
-    status: 'success',
-    failureReason: null,
+    failureReason: '密码错误',
     ipAddress: '127.0.0.1',
-    userAgent: 'Mozilla/5.0 Chrome/120.0',
     occurredAt,
-    ...overrides,
   }
 }
 
@@ -400,11 +389,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
       makeAuditRow(`audit-${index}`, instantAt(window, 0.5 + index * 0.01), 'user'),
     )
     const recentFailedLoginRows = Array.from({ length: 12 }, (_, index) =>
-      makeLoginRow(`login-${index}`, instantAt(window, 0.2 + index * 0.01), {
-        eventType: 'login_failed',
-        status: 'failed',
-        failureReason: '密码错误',
-      }),
+      makeLoginRow(`login-${index}`, instantAt(window, 0.2 + index * 0.01)),
     )
     const recentNotices = Array.from({ length: 12 }, (_, index) =>
       makeNoticeRow(`notice-${index}`, instantAt(window, 0.35 + index * 0.01)),
@@ -449,12 +434,7 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
           { source: 'import', bucketIndex: 7, successCount: 1, failureCount: 0 },
         ],
         recentAuditRows: [makeAuditRow('a1', instantAt(window, 0.6), 'user')],
-        recentFailedLoginRows: [
-          makeLoginRow('l2', instantAt(window, 0.63), {
-            eventType: 'login_failed',
-            status: 'failed',
-          }),
-        ],
+        recentFailedLoginRows: [makeLoginRow('l2', instantAt(window, 0.63))],
         recentNotices: [makeNoticeRow('n1', instantAt(window, 0.64))],
         userCounts: { total: 10, active: 8 },
         noticeReach: { publishedCount: 2, expectedReads: 8, actualReads: 6 },

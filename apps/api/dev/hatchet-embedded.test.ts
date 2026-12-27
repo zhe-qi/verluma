@@ -7,11 +7,10 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { devAssets, embeddedAssets } from './hatchet-assets.ts'
 import { selectDevHatchet } from './hatchet-embedded.ts'
 
-it('普通开发把旧的 stub 升级为 Embedded，并保留明确指定的真实引擎', () => {
+it('普通开发默认使用 Embedded，保留明确指定的真实引擎并拒绝测试替身', () => {
   const env = {
     NODE_ENV: 'development',
-    HATCHET_PROVIDER: 'stub',
-    HATCHET_CLIENT_TOKEN: '旧令牌',
+    HATCHET_CLIENT_TOKEN: '本地令牌',
     no_proxy: 'internal',
   }
   selectDevHatchet(env)
@@ -28,6 +27,7 @@ it('普通开发把旧的 stub 升级为 Embedded，并保留明确指定的真�
   }
   selectDevHatchet(external)
   expect(external).toMatchObject({ HATCHET_PROVIDER: 'real', HATCHET_CLIENT_TOKEN: '外部令牌' })
+  expect(() => selectDevHatchet({ ...env, HATCHET_PROVIDER: 'stub' })).toThrow('dev:lite')
   expect(() => selectDevHatchet({ ...env, APP_ROLE: 'api' })).toThrow('仅支持单进程开发模式')
   expect(() => selectDevHatchet({ ...env, NODE_ENV: 'production' })).toThrow('仅支持单进程开发模式')
 })

@@ -44,7 +44,7 @@ pnpm context
 pnpm rename my-app --dry-run
 ```
 
-`pnpm context` 列出新工程实际安装的业务领域。最后一行会列出改名将修改的文件。名称长度为 2 至 31 位，以小写英文字母开头，只能包含小写英文字母、数字和连字符。想沿用原包名，可以跳过以下命令。
+`pnpm context` 列出新工程实际安装的业务领域。最后一行会列出改名将修改的文件。名称长度为 2 至 31 位，以小写英文字母开头，只能包含小写英文字母、数字和连字符。为避免数据库或角色名冲突，不能使用 `postgres`、`template0`、`template1`、`hatchet`、`pg` 或以 `pg-` 开头的名称。想沿用原包名，可以跳过以下命令。
 
 ```bash
 pnpm rename my-app
@@ -111,7 +111,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 生成后将源码和 `verluma.lock` 纳入 Git。锁文件保存模板基线提交、树哈希和已装模块。模板有未提交改动时，`sourceDirty` 会标记这次生成，复制的改动计入本地差异。
 
 1. 在派生工程的 Git 根目录运行 `pnpm verluma updates --json`。如已有完整模板克隆，可设 `VERLUMA_UPSTREAM=../verluma` 并先抓取正式标签。旧项目缺少命令时，按[正式发布说明](https://github.com/zhe-qi/verluma/releases)启动对应版本的 CLI。
-2. 从 `available` 项选择修复，运行 `pnpm verluma patch <修复 ID> --json`。如有前置依赖，按 `next` 先处理。此步生成补丁并预检，再执行返回的应用命令。
+2. 从 `available` 项选择修复，按 `next` 处理前置依赖和修复。如果 `sourceDirty` 为真且基线已包含修复，先执行 `--verify`，通过后直接到第 4 步。需要补丁时，运行 `pnpm verluma patch <修复 ID> --json` 生成并预检补丁，再执行返回的应用命令。
 3. 有冲突时对照基线、本地和上游三方内容，保留本地业务意图。按输出完成重建或增量迁移，执行 `pnpm verluma patch <修复 ID> --verify`。中断后可在同一工作树重跑 `patch`。
 4. 运行 `pnpm verluma patch <修复 ID> --accept` 复验并写入采纳记录。提交修复与锁文件，再跑 `updates` 核对剩余项目。
 

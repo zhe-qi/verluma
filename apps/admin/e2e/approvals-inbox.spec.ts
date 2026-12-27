@@ -260,6 +260,7 @@ test('公告启用审批时，只有公告写权限不能发起审批或直接�
 
 test('发起、催办、投票、撤回重提和执行重试使用同一详情', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批实例接口模拟')
+  await page.clock.install()
   await installApprovalsUser(page)
   const subjectId = uuid(91)
   const businessType = 'notice.publish'
@@ -268,6 +269,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   const restartedId = uuid(82)
   const operations: string[] = []
   let hasVote = false
+  let canWithdraw = true
   let withdrawn = false
   let retried = false
 
@@ -322,7 +324,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           events: [],
           canRemind: active,
           canVote: active && !hasVote,
-          canWithdraw: active,
+          canWithdraw: active && canWithdraw,
           canResubmit: withdrawn && !isResubmission,
           canRetry: isResubmission && !retried,
         })
@@ -380,6 +382,17 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   await detail.getByRole('button', { name: '投驳回票' }).click()
   await expect(detail.getByRole('button', { name: '投驳回票' })).toBeHidden()
   await detail.getByRole('button', { name: '撤回' }).click()
+  const confirm = page.getByRole('alertdialog')
+  await expect(confirm).toBeVisible()
+  // 节点交接期间暂不可撤回。后续节点恢复操作时也不能沿用前一节点的确认。
+  canWithdraw = false
+  await page.clock.fastForward(10_000)
+  await expect(confirm).toBeHidden()
+  canWithdraw = true
+  await page.clock.fastForward(10_000)
+  await expect(detail.getByRole('button', { name: '撤回' })).toBeVisible()
+  await expect(confirm).toBeHidden()
+  await detail.getByRole('button', { name: '撤回' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '撤回' }).click()
   await detail.getByRole('button', { name: '重新发起' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: '重新发起' }).click()
@@ -388,4 +401,68 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   await detail.getByRole('button', { name: '重试业务执行' }).click()
   await expect(detail.getByText('执行成功')).toBeVisible()
   expect(operations).toEqual(['start', 'remind', 'vote', 'withdraw', 'resubmit', 'retry'])
+})
+
+test('审批详情失去访问权时隐藏旧内容和操作，重试只重新读取详情', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用审批实例接口模拟')
+  await installApprovalsUser(page)
+  const instance = summary(83)
+  let denied = false
+  let attempts = 0
+  await page.route('**/api/rpc/admin/approvals/counts', (route) =>
+    ok(route, { pending: 0, unread: 0 }),
+  )
+  await page.route('**/api/rpc/admin/approvals/list', (route) =>
+    ok(route, { items: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } }),
+  )
+  await page.route('**/api/rpc/admin/approvals/detail', (route) =>
+    denied
+      ? route.fulfill({
+          status: 404,
+          json: { json: { defined: true, code: 'NOT_FOUND', status: 404, message: '审批不存在' } },
+        })
+      : ok(route, {
+          ...instance,
+          status: 'approved',
+          executionStatus: 'failed',
+          executionError: '旧的执行记录',
+          graph: { version: 3, steps: [], transitions: [] },
+          currentNodeId: null,
+          nodes: [],
+          events: [],
+          canVote: false,
+          canRemind: false,
+          canWithdraw: false,
+          canResubmit: false,
+          canRetry: true,
+        }),
+  )
+  await page.route('**/api/rpc/admin/approvals/retry', (route) => {
+    attempts++
+    denied = true
+    return attempts === 1
+      ? ok(route, { id: instance.id })
+      : route.fulfill({
+          status: 403,
+          json: { json: { defined: true, code: 'FORBIDDEN', status: 403, message: '无权重试' } },
+        })
+  })
+
+  await page.goto(`/approvals?id=${instance.id}`)
+  const drawer = page.getByRole('dialog', { name: '审批详情' })
+  const execute = drawer.getByRole('button', { name: '重试业务执行' })
+  const reload = drawer.getByRole('button', { name: '重试', exact: true })
+  await expect(drawer.getByText('旧的执行记录')).toBeVisible()
+  await execute.click()
+  await expect(reload).toBeVisible()
+  await expect(drawer.getByText(/旧的执行记录|发布流程/)).toHaveCount(0)
+  await expect(execute).toHaveCount(0)
+  denied = false
+  await reload.click()
+  await expect(execute).toBeVisible()
+  expect(attempts).toBe(1)
+  await execute.click()
+  await expect(reload).toBeVisible()
+  await expect(execute).toHaveCount(0)
+  expect(attempts).toBe(2)
 })

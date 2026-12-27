@@ -29,6 +29,14 @@ const binPath = join(
 const pulls = new AsyncLocalStorage()
 
 class TypeScriptClient extends LspClient {
+  // 上游单文件和批量同步都固定发送 typescript，首个打开的 TSX 会被当成普通 TS 解析。
+  notify(method, params) {
+    if (method === 'textDocument/didOpen' && params.textDocument.uri.endsWith('.tsx')) {
+      params.textDocument.languageId = 'typescriptreact'
+    }
+    return super.notify(method, params)
+  }
+
   async refreshOpenFiles(all) {
     // 先同步所有已打开的依赖，再请求消费方诊断。仅看消费方 mtime 会漏掉依赖变化。
     await Promise.all(

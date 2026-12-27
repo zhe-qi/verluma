@@ -4,7 +4,7 @@ import process from 'node:process'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { readMatrixChanges } from '../dev/ci.mjs'
+import { readMatrixChanges } from '../verify/ci.mjs'
 import { moduleDependencies } from './modules.gen.mjs'
 import { planTemplateMatrix, testModulesForPath } from './modules.mjs'
 

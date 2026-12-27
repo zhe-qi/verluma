@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuthService, type AuthSessionRecord } from '#infra/auth.layer'
 import { RedisService } from '#infra/redis.layer'
+import { appError } from '#shared/errors'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
@@ -74,7 +75,7 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
   })
 
   async function buildSseTestServer(options: {
-    readonly getSession: (headers: Headers) => Effect.Effect<AuthSessionRecord | null>
+    readonly getSession: AuthService['Service']['getSession']
     readonly getNowMs?: () => number
     readonly recheckIntervalMs?: number
     readonly onSubscribe?: (onSubscribed: () => void) => void
@@ -166,6 +167,22 @@ describe('http/plugins/sse.plugin（异步鉴权断连回收、会话到期踢�
       signal,
       headers: { accept: 'text/event-stream', cookie: 'better-auth.session_token=check' },
     })
+
+  it.each([1, 2])('建连时第 %i 次读取会话失败，返回 503 且不占用连接配额', async (attempt) => {
+    let reads = 0
+    const server = await buildSseTestServer({
+      getSession: () =>
+        ++reads === attempt ? appError('INTERNAL_SERVER_ERROR') : Effect.succeed(session),
+    })
+    try {
+      const response = await openStream(server.port, AbortSignal.timeout(3_000))
+      expect(response.status).toBe(503)
+      expect(await response.json()).toMatchObject({ code: 'SERVICE_UNAVAILABLE' })
+      expect(server.hub.getStats().totalConnections).toBe(0)
+    } finally {
+      await server.close()
+    }
+  })
 
   it('直接关闭 Fastify 时结束活跃流并释放配额，无需等待客户端断开', async () => {
     const server = await buildSseTestServer({ getSession: () => Effect.succeed(session) })

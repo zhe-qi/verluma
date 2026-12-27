@@ -1,14 +1,20 @@
 import '@/styles/index.css'
 
+import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
 import { AuditExecutionCard, type VisibleAuditExecution } from '@/features/ai-audit/audit-execution'
 import { m } from '@/paraglide/messages.js'
 import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { page } from 'vitest/browser'
 
-import type { AiActionableToolError, AiToolCard, AiWriteProposal } from '@verluma/contract'
+import type {
+  AiActionableToolError,
+  AiToolCard,
+  AiToolExecutionOutput,
+  AiWriteProposal,
+} from '@verluma/contract'
 
 import type { ApprovalCard } from './approval'
 import { HistoryChatMessage, LiveChatMessage, type ApprovalControls } from './chat-messages'
@@ -97,14 +103,9 @@ test.each(['实时', '历史'] as const)('%s消息保留空查询提示和后续
           message={{
             id: rootCard.executionId,
             role: 'assistant',
-            parts: shownCards.map((card) => ({
-              type: 'dynamic-tool',
-              toolName: card.toolName,
-              toolCallId: card.executionId,
-              state: 'output-available',
-              input: {},
-              output: card,
-            })),
+            parts: shownCards.map((card) =>
+              toolOutput(card.executionId, card.toolName, { kind: 'card', card }),
+            ),
           }}
           approval={approval}
           openPage={openPage}
@@ -169,7 +170,7 @@ function pendingCard(): ApprovalCard {
 function toolOutput(
   toolCallId: string,
   toolName: string,
-  output: unknown,
+  output: AiToolExecutionOutput,
 ): AiUiMessage['parts'][number] {
   return {
     type: 'dynamic-tool',
@@ -280,8 +281,8 @@ test('统计使用服务端独立总计，用户结果展示可用的用户和�
   }
   render(
     liveMessage([
-      toolOutput('metrics', metrics.toolName, metrics),
-      toolOutput('users', users.toolName, users),
+      toolOutput('metrics', metrics.toolName, { kind: 'card', card: metrics }),
+      toolOutput('users', users.toolName, { kind: 'card', card: users }),
     ]),
   )
   await expect.element(page.getByRole('button', { name: /组织指标统计/ })).toBeVisible()
@@ -290,6 +291,28 @@ test('统计使用服务端独立总计，用户结果展示可用的用户和�
   await expect.element(page.getByRole('row', { name: '审核员 reviewer 2' })).toBeVisible()
   await expect.element(page.getByRole('row', { name: '运营员 operator 2' })).toBeVisible()
   await expect.element(page.getByRole('row', { name: 'reviewer01 运营部 reviewer' })).toBeVisible()
+})
+
+test.each([
+  ['queryDashboardStats', { scope: 'ops' }, '/system/ops-monitor'],
+  ['queryOpsStatus', { kind: 'webhooks' }, '/system/webhooks'],
+] as const)('%s 按卡片投影打开对应来源页', async (toolName, args, pathname) => {
+  const render = mount()
+  const open = vi.fn<(target: AiToolTarget) => void>()
+  const card = { ...rootCard, toolName, args, result: { items: [] } }
+  render(
+    <LiveChatMessage
+      message={{
+        id: card.executionId,
+        role: 'assistant',
+        parts: [toolOutput('source', toolName, { kind: 'card', card })],
+      }}
+      approval={approval}
+      openPage={open}
+    />,
+  )
+  await page.getByRole('button', { name: m.ai_tool_open() }).click()
+  expect(open).toHaveBeenCalledExactlyOnceWith({ pathname })
 })
 
 test('审计详情只在服务端提供提案时展示差异', async () => {

@@ -7,7 +7,6 @@ interface SettingsModalState {
   readonly history: readonly SettingsSectionId[]
   readonly historyIndex: number
   readonly openSettings: (section?: SettingsSectionId) => void
-  readonly closeSettings: () => void
   readonly setOpen: (open: boolean) => void
   readonly selectSection: (section: SettingsSectionId) => void
   readonly goBack: () => void
@@ -46,7 +45,6 @@ export const useSettingsModalStore = create<SettingsModalState>()((set) => ({
       }
       return { open: true }
     }),
-  closeSettings: () => set({ open: false }),
   setOpen: (open) =>
     set((state) => {
       if (open === state.open) {

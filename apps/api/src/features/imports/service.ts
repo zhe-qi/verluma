@@ -5,11 +5,13 @@ import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
 import { spreadsheetTemplate, verifyStoredArtifact } from '#infra/spreadsheet'
-import { StorageService, normalizeObjectEtag } from '#infra/storage.layer'
+import { strongObjectEtag } from '#infra/storage-object'
+import { StorageService } from '#infra/storage.layer'
 import { transferPolicy, verifyTransferPolicy, type TransferPolicy } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
+import { reauthorizeActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import {
   USER_IMPORT_HEADERS,
@@ -27,7 +29,6 @@ import {
   IMPORT_JOB_WRITE_PERMISSION,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
   IMPORT_PROTOCOL_VERSION,
-  evaluateImportErrorReportDownload,
   evaluateImportFileType,
   toImportJob,
 } from './logic.ts'
@@ -38,8 +39,7 @@ import {
   createImportJobRepo,
   createImportSourceTicketRepo,
   findImportJobByIdRepo,
-  findImportJobByReportIdRepo,
-  findImportResourceRepo,
+  findImportReportRepo,
   inspectImportSourceTicketRepo,
   listImportJobsRepo,
   pageImportIssuesRepo,
@@ -193,7 +193,7 @@ const inspectImportSource = Effect.fnUntraced(function* (
       reason: '导入源文件类型或大小与上传凭证不一致',
     })
   }
-  const etag = head.etag ? normalizeObjectEtag(head.etag) : null
+  const etag = strongObjectEtag(head.etag)
   const versionId = head.versionId ?? null
   if (!etag && !versionId) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '无法绑定导入源文件的对象版本' })
@@ -204,43 +204,34 @@ const inspectImportSource = Effect.fnUntraced(function* (
 export const presignImportErrorReportDownload = Effect.fn('imports.presignErrorReport')(function* (
   jobId: string,
 ) {
-  const job = yield* findImportJobByIdRepo(jobId)
-  return yield* signImportReport(job)
+  return yield* signImportReport({ jobId })
 })
 
 export const presignImportResourceDownload = Effect.fnUntraced(function* (resourceId: string) {
-  yield* authorizeAction('import:read')
-  return yield* signImportReport(yield* findImportJobByReportIdRepo(resourceId))
+  return yield* signImportReport({ resourceId })
 })
 
 const signImportReport = Effect.fnUntraced(function* (
-  job: Effect.Success<ReturnType<typeof findImportJobByIdRepo>>,
+  lookup: Parameters<typeof findImportReportRepo>[0],
 ) {
+  yield* authorizeAction('import:read')
   const actor = yield* CurrentActor
-  if (!job) {
+  const report = yield* findImportReportRepo(lookup)
+  if (!report) {
     return yield* appError('NOT_FOUND', { resource: '导入任务' })
   }
+  const { job, resource } = report
   yield* assertImportOwnerAccess(actor, job.ownerId)
-
-  yield* authorizeAction('import:read')
-  const resourceId = yield* match(evaluateImportErrorReportDownload(job))
-    .with({ kind: 'ready' }, ({ resourceId: id }) => Effect.succeed(id))
-    .with({ kind: 'no_error_report' }, () =>
-      appError('STATE_TRANSITION_CONFLICT', {
-        resource: '导入错误报告',
-        from: job.status,
-        to: 'partial_failed',
-      }),
-    )
-    .exhaustive()
-
-  const resource = yield* findImportResourceRepo(resourceId)
-  if (
-    !resource ||
-    resource.purpose !== 'import_error_report' ||
-    resource.ownerId !== job.ownerId ||
-    job.reportStatus !== 'succeeded'
-  ) {
+  const principal = yield* reauthorizeActor(actor.id, 'import:read')
+  yield* assertImportOwnerAccess(principal, job.ownerId)
+  if (!job.errorResourceId) {
+    return yield* appError('STATE_TRANSITION_CONFLICT', {
+      resource: '导入错误报告',
+      from: job.status,
+      to: 'partial_failed',
+    })
+  }
+  if (!resource || job.reportStatus !== 'succeeded') {
     return yield* appError('NOT_FOUND', { resource: '导入错误报告文件' })
   }
 

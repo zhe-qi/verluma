@@ -35,6 +35,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
           keyword: aiKeywordSchema,
         },
         required: 'ops:read',
+        projectCardArgs: ({ kind }) => (kind === 'webhooks' ? { kind } : null),
         modelFields: [
           'id',
           'provider',

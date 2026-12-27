@@ -97,7 +97,6 @@ function LayoutHarness({
 function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
   const preferences = {
     layout_mode: mode,
-    layout_last_non_full_mode: 'sidebar-nav',
     layout_variant: 'inset',
     layout_collapsible: 'icon',
     layout_sidebar_theme: 'light',
@@ -157,9 +156,6 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
       </TooltipProvider>,
     )
   })
-  if (mode === 'full-content') {
-    flushSync(() => controls.current!.setLayoutMode(mode))
-  }
 
   return { host, controls }
 }
@@ -212,7 +208,7 @@ function StatefulProbe({ mounts }: { mounts: RefObject<number> }) {
   )
 }
 
-test('切遍七种布局和退出全屏时保留子组件及已输入的内容', async () => {
+test('切遍六种布局时保留子组件及已输入的内容', async () => {
   const mounts = { current: 0 }
   const { host, controls } = renderShell(<StatefulProbe mounts={mounts} />, 'header-mixed-nav')
   const field = page.getByRole('textbox', { name: '布局状态探针' })
@@ -228,23 +224,10 @@ test('切遍七种布局和退出全屏时保留子组件及已输入的内容',
     expect(field.element()).toHaveValue(value)
   }
 
-  const windowedModes = LAYOUT_MODES.filter((mode) => mode !== 'full-content')
-  for (const mode of windowedModes) {
+  for (const mode of LAYOUT_MODES) {
     flushSync(() => controls.current!.setLayoutMode(mode))
     expectPreservedState(mode)
   }
-
-  const previousMode = windowedModes.at(-1)!
-  flushSync(() => controls.current!.setLayoutMode('full-content'))
-  expectPreservedState('full-content')
-
-  const exitButton = host.querySelector('[data-slot="full-content-exit"] button')!
-  await page.elementLocator(exitButton).click()
-  await expect
-    .poll(() => host.querySelector('[data-slot="admin-shell"]')?.getAttribute('data-layout-mode'))
-    .toBe(previousMode)
-  expectPreservedState(previousMode)
-  expect(host.querySelector('[data-slot="full-content-exit"]')).toBeNull()
 })
 
 const layoutNames: Record<LayoutMode, string> = {
@@ -254,7 +237,6 @@ const layoutNames: Record<LayoutMode, string> = {
   'header-sidebar-nav': '内嵌侧边导航',
   'mixed-nav': '混合垂直布局',
   'header-mixed-nav': '混合双列',
-  'full-content': '内容全屏',
 }
 
 test.each(LAYOUT_MODES.map((mode) => ({ mode, name: layoutNames[mode] })))(

@@ -24,7 +24,7 @@ import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { AppError, appError, isAppErrorLike } from '#shared/errors'
 import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
-import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { reauthorizeActor } from '#shared/principal-loader'
 import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
@@ -947,7 +947,7 @@ const presignExportJobs = Effect.fnUntraced(function* (
   const files = []
   for (const { job, resourceId } of ready) {
     const resource = byId.get(resourceId)
-    if (!resource || resource.purpose !== 'export_artifact') {
+    if (!resource || resource.ownerId !== job.ownerId) {
       if (options?.skipMissing) {
         continue
       }
@@ -956,20 +956,9 @@ const presignExportJobs = Effect.fnUntraced(function* (
     files.push({ job, resource })
   }
 
-  const principal = yield* loadPrincipalFromDb(actor.id, true)
-  if (!principal) {
-    return yield* appError('UNAUTHORIZED')
-  }
-  if (principal.isDisabled) {
-    return yield* appError('ACCOUNT_DISABLED')
-  }
+  const principal = yield* reauthorizeActor(actor.id, 'export:read')
   const authz = yield* AuthzService
   const cedarPrincipal = toAuthzPrincipalSlice(principal)
-  yield* authz.authorize({
-    principal: cedarPrincipal,
-    action: 'export:read',
-    resource: GLOBAL_RESOURCE,
-  })
   const actions = new Set(jobs.map((job) => EXPORT_JOB_READ_PERMISSION[job.jobType]))
   for (const action of actions) {
     yield* authz.authorize({ principal: cedarPrincipal, action, resource: GLOBAL_RESOURCE })
@@ -1012,14 +1001,12 @@ const presignExportJobs = Effect.fnUntraced(function* (
 
 export const presignExportDownload = Effect.fn('exports.presignDownload')(function* (
   jobId: string,
-  expectedResourceId?: string,
 ) {
-  const actor = yield* CurrentActor
   const job = yield* findExportJobByIdRepo(jobId)
-  if (!job || (expectedResourceId !== undefined && job.resourceId !== expectedResourceId)) {
+  if (!job) {
     return yield* appError('NOT_FOUND', { resource: '导出任务' })
   }
-  const [download] = yield* presignExportJobs(actor, [job])
+  const [download] = yield* presignExportJobs(yield* CurrentActor, [job])
   return download!
 })
 
@@ -1029,6 +1016,7 @@ export const presignExportResourceDownload = Effect.fn('exports.presignResourceD
     if (!job) {
       return yield* appError('NOT_FOUND', { resource: '导出文件资源' })
     }
-    return yield* presignExportDownload(job.id, resourceId)
+    const [download] = yield* presignExportJobs(yield* CurrentActor, [job])
+    return download!
   },
 )

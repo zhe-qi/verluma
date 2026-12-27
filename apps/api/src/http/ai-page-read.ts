@@ -16,7 +16,6 @@ import { resolveDataScope } from '#shared/scope-plan'
 import { tupleKey } from '#shared/tuple-key'
 import {
   AI_NAVIGATION_TIMEOUT_MS,
-  AI_PAGE_SELECTION_LIMIT,
   OffsetPaginationMetaSchema,
   RecordStatusSchema,
   UuidSchema,
@@ -162,7 +161,7 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
     if (navigation?.waitFor === 'activated') {
       return { status: 'available' as const, pathname: page.pathname, title: page.title }
     }
-    const { activeFilters, selectedIds } = result
+    const { activeFilters, selectedIds, selectedCount } = result
     if (target.field === 'filters' && activeFilters !== undefined) {
       const projected = projectFilters(page, activeFilters)
       return navigation?.waitFor === 'list' &&
@@ -171,13 +170,8 @@ export const readAiBrowserPage = Effect.fn('ai.readBrowserPage')(
         ? { ...projected, listFailed: true as const }
         : projected
     }
-    if (target.field === 'selection' && selectedIds !== undefined) {
+    if (target.field === 'selection' && selectedIds !== undefined && selectedCount !== undefined) {
       const returnedCount = selectedIds.length
-      // 旧客户端到达上限后无法判断是否还有其他选中项，避免把样本误报为全部。
-      if (result.selectedCount === undefined && returnedCount === AI_PAGE_SELECTION_LIMIT) {
-        return unavailable
-      }
-      const selectedCount = result.selectedCount ?? returnedCount
       return {
         status: 'available' as const,
         pathname: page.pathname,

@@ -12,6 +12,7 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import {
   AiCapabilityRegistry,
   authorizeAiPageRead,
+  AI_READ_TOOL_VERSION,
   AI_TARGET_CHANGED_MESSAGE,
 } from '#shared/ai-capabilities'
 import {
@@ -424,7 +425,8 @@ export const recordAiFailedToolExecution = Effect.fn('ai.recordFailedToolExecuti
       snapshotJson?.requiredReadPermissions ?? [metadata.requiredPermission],
     )),
     ...metadata,
-    argsJson: {},
+    // 歧义凭证也记录读权版本，避免回放时猜测已脱敏的筛选条件。
+    argsJson: snapshotJson ? { toolVersion: AI_READ_TOOL_VERSION, input: {} } : {},
     ...(snapshotJson ? { snapshotJson } : {}),
     executionStatus: 'failed',
     approvalStatus: 'not_required',
@@ -521,7 +523,7 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
         return yield* Effect.failCause(read.cause)
       }
       const { snapshotJson, redactHits } = captureSnapshot(turn, permissions, {
-        cardArgs: tool.projectCardArgs?.(plan.args) ?? null,
+        cardArgs: plan.cardArgs,
         cardResult: tool.projectCardResult ? tool.projectCardResult(read.value) : read.value,
         modelArgs: plan.args,
         // 在快照层统一裁剪四种投影，保留模型结果中的脱敏命中计数。
@@ -535,7 +537,7 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
           ? { argsJson: {} }
           : {
               argsJson: {
-                toolVersion: tool.canReplayFilters ? 3 : 2,
+                toolVersion: AI_READ_TOOL_VERSION,
                 input: snapshotJson.modelArgs,
               },
               resultSummary: summarizeAiToolProjection(snapshotJson.modelOutput),
@@ -1033,6 +1035,10 @@ const CLEANUP_MAX_BATCHES = 20
 export const cleanupExpiredAiConversations = Effect.fn('ai.cleanupRetention')(function* () {
   const registry = yield* AiCapabilityRegistry
   const retentionDays = yield* registry.resolveRetentionDays()
+  if (retentionDays === null) {
+    yield* Effect.logWarning('AI 会话保留天数配置无效，已跳过会话和任务清理')
+    return { retentionDays, deletedCount: 0 }
+  }
   const now = yield* Clock.currentTimeMillis
   const cutoff = Temporal.Instant.fromEpochMilliseconds(now).subtract({
     hours: retentionDays * 24,

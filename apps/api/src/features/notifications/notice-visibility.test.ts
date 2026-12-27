@@ -1,13 +1,17 @@
 import { assert, it } from '@effect/vitest'
-import { Deferred, Effect, Fiber } from 'effect'
+import { Deferred, Effect, Fiber, Layer } from 'effect'
 import { beforeAll, vi } from 'vitest'
 
+import { createNotice, publishNotice, revokeNotice } from '#features/notices/service'
+import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { redisLayerStub } from '#testing/stubs/index'
+import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
+import { CreateNoticeInputSchema } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
 import { noticeReads, notices, users } from '@verluma/db/schema'
 
@@ -44,6 +48,55 @@ beforeAll(async () => {
   harness = await createPgliteTestHarness()
   return () => harness.close()
 })
+
+it.effect('直接发布和草稿发布均在推送前刷新收件人的未读汇总，撤回后扣减', () =>
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const admin = yield* CurrentActor
+    yield* db.use((d) =>
+      d.insert(users).values([
+        { id: member.id, username: 'member', name: member.name },
+        { id: admin.id, username: 'admin', name: '发布人', isSuperAdmin: true },
+      ]),
+    )
+    const summary = getUnreadSummary().pipe(
+      Effect.provideService(CurrentActor, member),
+      Effect.provideService(DbService, db),
+    )
+    const received: number[] = []
+    const hub = yield* SseHubService
+    const onPublish = Effect.provideService(SseHubService, {
+      ...hub,
+      publishNotice: () =>
+        summary.pipe(
+          Effect.map(({ noticeUnreadCount }) => {
+            received.push(noticeUnreadCount)
+          }),
+          Effect.orDie,
+        ),
+    })
+    const input = CreateNoticeInputSchema.parse({ title: '通知', content: '正文' })
+    assert.equal((yield* summary).noticeUnreadCount, 0)
+    const direct = yield* createNotice({ ...input, publishNow: true }).pipe(onPublish)
+    const draft = yield* createNotice(input)
+    yield* publishNotice(draft.id).pipe(onPublish)
+    assert.deepEqual(received, [1, 2])
+    yield* revokeNotice(direct.id)
+    assert.equal((yield* summary).noticeUnreadCount, 1)
+  }).pipe(
+    Effect.ensuring(Effect.promise(harness.truncateAllTables)),
+    Effect.provideService(CurrentActor, { ...member, id: id(2), isSuperAdmin: true }),
+    Effect.provide(
+      Layer.mergeAll(
+        harness.dbLayer,
+        AuthzService.layer,
+        auditLayerStub(),
+        redisLayerStub(),
+        SseHubService.layer(),
+      ),
+    ),
+  ),
+)
 
 it.effect('同一账号的未读请求在途时，移出部门后的请求不能复用旧受众的计数', () =>
   Effect.gen(function* () {
@@ -193,6 +246,10 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
       summary,
     )
     assert.isEmpty(query.mock.calls)
+    const hidden = yield* Effect.flip(
+      markMyNoticeRead(byRole).pipe(Effect.provideService(CurrentActor, { ...member, roles: [] })),
+    )
+    assert.include(hidden, { code: 'NOT_FOUND', status: 404 })
   }).pipe(
     Effect.ensuring(Effect.promise(harness.truncateAllTables)),
     Effect.provideService(CurrentActor, member),

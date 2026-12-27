@@ -30,9 +30,8 @@ coverage/
 reports/
 .stryker-tmp/
 
-# Scratch files (keep folder, ignore contents)
-scripts/temp/*
-!scripts/temp/.gitkeep
+# 临时脚本
+scripts/temp/
 
 # Databases & local volumes
 *.db

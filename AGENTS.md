@@ -16,6 +16,7 @@
 ## 模块边界
 
 - 用 `pnpm run context` 列出领域，`pnpm run context users --json` 查看切片、页面、权限、测试和相关 Skill。
+  已知操作时，用 `pnpm run context users --operation assignRoles --json` 查契约、路由和直接调用，按实际改动用 `verify --plan` 核对选测。
   新增、扩展或排障见[开发流程](docs/ai-workflow.md#按任务选择入口)，业务概念见[领域词汇](docs/glossary.md)。
 - 契约用相对路径，输出纯 JSON，日期传 ISO 字符串。`libs/*` 和 API 的相对导入带 `.ts` 后缀。
 - 默认单租户。改动认证、数据范围、AI 工具、上传或迁移前查阅[安全不变量](docs/security.md)。

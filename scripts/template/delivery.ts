@@ -102,10 +102,11 @@ export function isProjectFile(file: string) {
   if (
     file === 'libs/db/src/schema/legacy-sessions.ts' ||
     file === 'libs/db/src/schema/legacy-sessions.comments.ts' ||
+    file.startsWith('libs/dev-console/') ||
     file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
-    file.startsWith('scripts/fixtures/ai-harness/') ||
-    file.startsWith('docs/ai-harness-') ||
+    file === 'scripts/ai/page-protocol-baseline.md' ||
+    file === 'scripts/experiments/pg-trials.ts' ||
     file.startsWith('apps/api/dev/experiments/') ||
     file.startsWith('scripts/temp/') ||
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
@@ -142,7 +143,7 @@ export function isProjectFile(file: string) {
         'apps/admin/components.json',
         adminComponentManifest,
         'libs/db/skills-lock.json',
-        'scripts/ai-eval-cases.json',
+        'scripts/ai/ai-eval-cases.json',
       ].includes(file)
     )
   }

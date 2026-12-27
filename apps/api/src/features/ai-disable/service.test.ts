@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import process from 'node:process'
 
 import { assert, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterEach, beforeAll, beforeEach, describe, vi } from 'vitest'
@@ -20,6 +20,7 @@ import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { whileWriterHoldsLock } from '#testing/postgres-lock'
 import { hatchetLayerStub } from '#testing/stubs/index'
 import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
 import { aiRuns, auditLogs, proposals, roles, userRoles, users } from '@verluma/db/schema'
@@ -293,6 +294,62 @@ describe.skipIf(!moduleAvailable('approvals'))('完整选择提交', () => {
       assert.deepEqual(yield* rows(), [])
     }).pipe(Effect.provide(services(harness.dbLayer))),
   )
+
+  for (const first of ['approve', 'cancel'] as const) {
+    it.live.skipIf(!url)(`PostgreSQL 双人复核 ${first} 先持锁，发起人与复核人查到同一回执`, () =>
+      Effect.gen(function* () {
+        const { db, owner, reviewerId, ids, prepare, run, as, rows, audits } = yield* fixture()
+        const { request, task } = yield* prepare()
+        const { id } = yield* run(submitDisableSelection(request))
+        const { digest, version } = yield* as(reviewerId, reviewProposal(id))
+        const approve = as(
+          reviewerId,
+          reviewProposal(id, { id, digest, version, decision: { action: 'approve' } }),
+        )
+        const cancel = run(
+          reviewProposal(id, { id, digest, version, decision: { action: 'cancel' } }),
+        )
+        const approved = first === 'approve'
+        const receipt = yield* whileWriterHoldsLock(
+          approved ? approve : cancel,
+          approved ? cancel : approve,
+        )
+        assert.deepInclude(receipt, {
+          version: version + 1,
+          state: approved ? 'approved' : 'cancelled',
+          decidedBy: approved ? reviewerId : owner,
+          result: approved ? { kind: 'disable', ids } : null,
+        })
+        assert.deepEqual(yield* approve, receipt)
+        assert.deepEqual(yield* cancel, receipt)
+        assert.deepEqual(yield* run(disableSelectionResult(task)), { id })
+        const targets = yield* db.use((d) =>
+          d
+            .select({ status: users.status, epoch: users.sessionEpoch })
+            .from(users)
+            .where(inArray(users.id, ids)),
+        )
+        assert.deepEqual(
+          targets,
+          ids.map(() =>
+            approved ? { status: 'disabled', epoch: 1 } : { status: 'active', epoch: 0 },
+          ),
+        )
+        assert.deepEqual(
+          (yield* audits()).map((row) => row.action),
+          ['proposal:submit'],
+        )
+        const logs = yield* db.use((d) =>
+          d.select().from(auditLogs).where(eq(auditLogs.actorId, reviewerId)),
+        )
+        assert.deepEqual(
+          logs.map((row) => row.action),
+          approved ? ['user:batch-status'] : [],
+        )
+        assert.deepEqual((yield* rows())[0]?.auditIds, approved ? [logs[0]!.id] : null)
+      }).pipe(Effect.provide(services(DbService.layerPostgres(url!, { max: 2 })))),
+    )
+  }
 
   it.live.skipIf(!url)('PostgreSQL 两条连接并发提交只有一笔提案和一笔审计', () =>
     Effect.gen(function* () {

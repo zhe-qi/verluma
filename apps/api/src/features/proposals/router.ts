@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -9,7 +9,7 @@ import { listProposals, proposalCapabilities, reviewProposal } from './service.t
 const api = implement(adminContract.proposals)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
-export const adminRouter = api.router({
+export const adminRouter = {
   capabilities: api.capabilities.handler(
     handlerGen(function* () {
       return yield* proposalCapabilities()
@@ -30,4 +30,4 @@ export const adminRouter = api.router({
       return yield* reviewProposal(input.id, input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.proposals, AppRouterContext>

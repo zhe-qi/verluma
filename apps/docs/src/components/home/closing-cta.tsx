@@ -195,7 +195,7 @@ export function ClosingCta() {
                 以 AI Harness 为原生基座的 TypeScript 全栈模板。按需选用 React 管理台、业务助手与外部助手接入。
               </p>
               <p className="font-mono text-[11px] text-fd-muted-foreground/80">
-                Node.js &gt;= 26 · TypeScript 7 · pnpm 12.30.1
+                Node.js &gt;= 26 · TypeScript 7 · pnpm 12.31.0
               </p>
             </div>
 

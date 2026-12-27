@@ -120,7 +120,9 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 
 - `ai.plugin.ts` 提供管理台助手对话，入口为 `POST /api/ai/chat`。
 - `external.plugin.ts` 在启用外部委托后提供 `POST /api/admin/mcp`，按 Better Auth 授权范围与员工当前业务权限开放工具，详见[外部助手](/docs/ai-assistant#外部助手与管理端-mcp)。
-- `a2a.plugin.ts` 随导出模块交付。通过 `/.well-known/agent-card.json` 发现 `/api/a2a`，使用 Bearer 认证提交字典 CSV 任务、查询状态和获取下载链接。当前不支持流式响应或推送。
+- `a2a.plugin.ts` 随导出模块交付。通过 `/.well-known/agent-card.json` 发现 `/api/a2a`，使用 Bearer 认证提交字典 CSV 任务、查询状态和获取下载链接。默认等待任务结束，等待超时返回 504，可用原 `messageId` 重试。需要先拿到任务 ID 再查询进度时，设置 `configuration.returnImmediately` 为 `true`。当前不支持流式响应或推送。
+
+客户端向公开或管理端 MCP 发送 POST 请求时，按 [Streamable HTTP 规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 声明 `Accept: application/json, text/event-stream`。只声明 JSON 会收到 406。
 
 ## Effect v4 编排
 

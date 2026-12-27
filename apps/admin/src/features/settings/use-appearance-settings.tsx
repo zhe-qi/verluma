@@ -179,11 +179,9 @@ export function useAppearanceSettings(handleResetAll: () => void) {
       },
       {
         title: m.settings_header_theme(),
-        description: !capabilities.supportsHeaderTheme
-          ? m.settings_layout_option_unavailable()
-          : isGlobalDark
-            ? m.settings_dark_mode_surface_hint()
-            : m.settings_header_theme_description(),
+        description: isGlobalDark
+          ? m.settings_dark_mode_surface_hint()
+          : m.settings_header_theme_description(),
         keywords: m.settings_header_theme_keywords(),
         control: (
           <FrostedSegmented
@@ -191,7 +189,6 @@ export function useAppearanceSettings(handleResetAll: () => void) {
             options={SURFACE_THEME_OPTIONS}
             onChange={setHeaderTheme}
             ariaLabel={m.settings_header_theme()}
-            disabled={!capabilities.supportsHeaderTheme}
           />
         ),
       },

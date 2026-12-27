@@ -10,7 +10,6 @@ import {
   type AiCapabilityContribution,
 } from '#shared/ai-capability-types'
 import { defineAiRelation } from '#shared/ai-relation'
-import { ListDepartmentLevelInputSchema } from '@verluma/contract'
 
 import { listDepartmentMembers, listDepartmentsWithDisabledMembers } from './ai.service.ts'
 import { listDepartments, listDepartmentLevel } from './service.ts'
@@ -65,12 +64,9 @@ export function createAiCapabilities(): AiCapabilityContribution {
         },
         required: 'department:read',
         modelFields: ['id', 'name', 'code', 'status', 'hasChildren'],
-        projectCardArgs: (args) => {
-          const parsed = ListDepartmentLevelInputSchema.safeParse(args)
-          return parsed.success
-            ? { level: parsed.data.parentId === undefined ? 'root' : 'children' }
-            : null
-        },
+        projectCardArgs: ({ parentId }) => ({
+          level: parentId === undefined ? 'root' : 'children',
+        }),
         execute: (input) => listDepartmentLevel(input),
       }),
       defineReadTool({

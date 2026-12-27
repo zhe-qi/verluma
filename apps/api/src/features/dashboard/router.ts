@@ -1,4 +1,4 @@
-import { implement } from '@orpc/server'
+import { implement, type ContractedRouter } from '@orpc/server'
 
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -19,7 +19,7 @@ const admDashboard = implement(adminContract.dashboard)
   .$context<AppRouterContext>()
   .use(requireAuthMiddleware)
 
-export const adminRouter = admDashboard.router({
+export const adminRouter = {
   overview: admDashboard.overview.handler(
     handlerGen(function* ({ input }) {
       return yield* getDashboardOverview(input)
@@ -60,4 +60,4 @@ export const adminRouter = admDashboard.router({
       return yield* saveWorkbench(input)
     }),
   ),
-})
+} satisfies ContractedRouter<typeof adminContract.dashboard, AppRouterContext>

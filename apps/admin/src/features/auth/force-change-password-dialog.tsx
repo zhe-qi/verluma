@@ -9,9 +9,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
+import { useRefreshAuthProfile } from '@/lib/auth-profile'
 import { applyServerError } from '@/lib/error-handler'
 import { ChangePasswordFormSchema } from '@/lib/form-validation'
-import { orpc, orpcClient } from '@/lib/orpc'
+import { orpcClient } from '@/lib/orpc'
 import { performSignOut } from '@/lib/sign-out'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
@@ -23,11 +24,13 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { type z } from 'zod'
 
+import { CredentialRefreshDialog } from './credential-refresh-dialog'
+
 type FormValues = z.infer<typeof ChangePasswordFormSchema>
 
 export function ForceChangePasswordDialog() {
   const user = useAuthStore((state) => state.auth.user)
-  const setProfile = useAuthStore((state) => state.auth.setProfile)
+  const { refreshProfile, needsRetry } = useRefreshAuthProfile()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
@@ -55,11 +58,9 @@ export function ForceChangePasswordDialog() {
         newPassword: data.newPassword,
         revokeOtherSessions: true,
       })
-      const me = await orpcClient.auth.me()
-      setProfile(me)
-      void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
       form.reset()
       toast.success(m.login_password_updated())
+      await refreshProfile()
     } catch (error) {
       applyServerError(error, form)
     } finally {
@@ -85,6 +86,17 @@ export function ForceChangePasswordDialog() {
     } finally {
       setIsSigningOutPending(false)
     }
+  }
+
+  if (open && needsRetry) {
+    return (
+      <CredentialRefreshDialog
+        required
+        title={m.login_password_updated()}
+        onRetry={refreshProfile}
+        onClose={() => void handleSignOut()}
+      />
+    )
   }
 
   return (

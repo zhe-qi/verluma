@@ -22,7 +22,7 @@ allowBuilds:
 
 overrides:
   # 让插件和 Vitest 使用 Vite+ CLI 的同一份 Vite。
-  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.4001
+  'vite@*': npm:@voidzero-dev/vite-plus-core@8.4.5000
 
 # Single source of truth for active workspace dependency versions.
 # Full verified baseline is tracked in docs/versions.md; entries are added here as
@@ -33,9 +33,9 @@ catalog:
   '@ast-grep/cli': 0.51.4
   '@types/node': 26.6.12
   oxlint-plugin-boundaries: 0.2.0
-  knip: 6.57.0
+  knip: 6.58.0
   knitwork: 1.3.0
-  vite-plus: 1.11.1
+  vite-plus: 1.12.0
   vitest: 5.1.2
   '@vitest/browser-playwright': 5.1.2
   '@vitest/ui': 5.1.2
@@ -63,22 +63,22 @@ catalog:
   '@modelcontextprotocol/ext-apps': 2.2.0
 
   # AI 流式生成
-  ai: 7.1.15
-  '@ai-sdk/openai-compatible': 3.0.109
+  ai: 7.1.20
+  '@ai-sdk/openai-compatible': 3.0.112
   # 阶段 3 新增管理端消息组件时启用。
-  '@ai-sdk/react': 4.0.211
-  streamdown: 2.8.3
+  '@ai-sdk/react': 4.0.216
+  streamdown: 2.8.4
 
   # Effect v4 runtime & testing
-  effect: 4.2.1
-  '@effect/vitest': 4.2.1
-  '@effect/sql-pg': 4.2.1
+  effect: 4.2.2
+  '@effect/vitest': 4.2.2
+  '@effect/sql-pg': 4.2.2
 
   # Database & migrations
   drizzle-orm: 1.0.0-rc.6
   drizzle-kit: 1.0.0-rc.6
-  postgres: 4.3.0
-  '@electric-sql/pglite': 0.6.3
+  postgres: 4.4.0
+  '@electric-sql/pglite': 0.6.4
 
   # Authorization (AWS Cedar)
   '@cedar-policy/cedar-wasm': 4.16.0
@@ -91,19 +91,19 @@ catalog:
   fastify: 5.12.10
   '@fastify/cors': 11.4.3
   '@fastify/helmet': 13.2.1
-  '@fastify/rate-limit': 11.3.0
-  better-auth: 1.7.31
-  '@better-auth/drizzle-adapter': 1.7.31
-  '@better-auth/mcp': 1.7.31
-  '@better-auth/oauth-provider': 1.7.31
-  '@better-auth/passkey': 1.7.31
+  '@fastify/rate-limit': 11.3.1
+  better-auth: 1.7.32
+  '@better-auth/drizzle-adapter': 1.7.32
+  '@better-auth/mcp': 1.7.32
+  '@better-auth/oauth-provider': 1.7.32
+  '@better-auth/passkey': 1.7.32
   '@better-auth/utils': 0.5.3
   '@simplewebauthn/server': 14.2.1
-  '@aws-sdk/client-s3': 3.1194.0
-  '@aws-sdk/s3-request-presigner': 3.1194.0
+  '@aws-sdk/client-s3': 3.1197.0
+  '@aws-sdk/s3-request-presigner': 3.1197.0
 
   # Async jobs & workflows
-  '@hatchet-dev/typescript-sdk': 1.52.0
+  '@hatchet-dev/typescript-sdk': 1.53.1
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   '@json-render/core': 0.24.0
@@ -117,17 +117,17 @@ catalog:
   '@types/react': ^19.3.4
   '@types/react-dom': ^19.3.0
   '@inlang/paraglide-js': 3.5.1
-  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
-  '@vitejs/plugin-react': ^6.3.1
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
+  '@vitejs/plugin-react': ^6.4.0
   '@tailwindcss/vite': ^4.3.5
   tailwindcss: ^4.3.5
   tw-animate-css: ^1.5.0
-  '@tanstack/react-hotkeys': ^1.0.1
-  '@tanstack/react-query': ^5.108.9
-  '@tanstack/react-router': ^1.171.0
-  '@tanstack/react-router-devtools': ^1.167.5
-  '@tanstack/router-plugin': ^1.170.1
-  '@tanstack/react-table': ^9.3.3
+  '@tanstack/react-hotkeys': ^1.1.0
+  '@tanstack/react-query': ^5.108.10
+  '@tanstack/react-router': ^1.172.1
+  '@tanstack/react-router-devtools': ^1.167.7
+  '@tanstack/router-plugin': ^1.170.3
+  '@tanstack/react-table': ^9.3.8
   '@tanstack/react-virtual': ^3.15.4
   '@tanstack/react-form': ^1.33.6
   '@tiptap/core': 3.35.3
@@ -136,11 +136,11 @@ catalog:
   '@tiptap/react': 3.35.3
   '@tiptap/starter-kit': 3.35.3
   sonner: ^2.0.8
-  zustand: ^5.1.0
+  zustand: ^5.1.1
   cmdk: 1.1.1
   date-fns: ^4.4.0
   '@date-fns/tz': ^1.5.0
-  lucide-react: ^1.94.0
+  lucide-react: ^1.96.0
   qrcode.react: 4.2.0
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
@@ -166,13 +166,13 @@ catalog:
   '@0xdeafcafe/tslsp-mcp': 0.1.0
 
   # 迁移 DDL 静态门禁 CLI
-  squawk-cli: 2.75.0
+  squawk-cli: 2.77.0
 
   # Fastify SSE
   '@fastify/sse': 0.7.0
 
   # 可观测性（OpenTelemetry SDK 3.x 线 + Effect v4 适配）
-  '@effect/opentelemetry': 4.2.1
+  '@effect/opentelemetry': 4.2.2
   '@opentelemetry/api': 1.10.0
   # SDK 3.x 已将 sdk-trace-base/node/web 合并进 sdk-trace
   '@opentelemetry/sdk-trace': 3.2.0
@@ -190,4 +190,4 @@ catalog:
   saxes: 6.0.0
   string-width: 9.0.0
   pino: 10.4.0
-  watermark-js-plus: 1.6.8
+  watermark-js-plus: 1.6.9

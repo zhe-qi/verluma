@@ -258,7 +258,7 @@ pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --baseline .ai-eval/baseline.json
 pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --judge --json
 ```
 
-默认用例在 `scripts/ai-eval-cases.json`，可用 `--cases` 换成自己的文件。API 默认地址是 `http://127.0.0.1:3000`，端口不同时用 `--base-url` 或 `AI_EVAL_BASE_URL` 覆盖。当前 `/api/ai/chat` 需要已登录测试账号的 Cookie，请用 `AI_EVAL_COOKIE` 或 `--cookie`。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。如果请求来源校验失败，核对 `AI_EVAL_ORIGIN` 是否是服务端信任的来源。裁判模型另有 `--judge-model`、`--judge-base-url`、`--judge-api-key`。
+默认用例在 `scripts/ai/ai-eval-cases.json`，可用 `--cases` 换成自己的文件。API 默认地址是 `http://127.0.0.1:3000`，端口不同时用 `--base-url` 或 `AI_EVAL_BASE_URL` 覆盖。当前 `/api/ai/chat` 需要已登录测试账号的 Cookie，请用 `AI_EVAL_COOKIE` 或 `--cookie`。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。如果请求来源校验失败，核对 `AI_EVAL_ORIGIN` 是否是服务端信任的来源。裁判模型另有 `--judge-model`、`--judge-base-url`、`--judge-api-key`。
 
 调整提示词、工具描述或 `AI_REDACT_FIELDS` 后，用同一组用例加 `--baseline` 对比。即使接口都返回成功，模型也可能开始选错工具。真实模型评估默认不在 CI 中执行。
 

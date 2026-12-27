@@ -71,11 +71,11 @@ function approvalLayers() {
 
 export const moduleManifest = {
   id: 'approvals',
+  registry: { bindings: ['admin:approvals'] },
   files: [
     'apps/api/src/features/approvals/**',
     'libs/contract/src/domains/approvals/**',
     'libs/db/src/schema/approvals*.ts',
-    'apps/admin/src/config/approvals.installed.ts',
     'apps/admin/src/components/base-node.tsx',
     'apps/admin/src/components/base-handle.tsx',
     'apps/admin/src/features/_approval-flow/**',

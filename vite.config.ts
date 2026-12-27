@@ -1,12 +1,10 @@
-import { defineConfig, loadEnv } from 'vite-plus'
+import { defineConfig } from 'vite-plus'
 
 import packageJson from './package.json' with { type: 'json' }
-import { testEnvPrefixes } from './scripts/dev/test-env.ts'
+import { readTestEnv } from './scripts/dev/test-env.ts'
 
 const { scripts } = packageJson
-const hasOptionalTests = Object.values(loadEnv('test', import.meta.dirname, testEnvPrefixes)).some(
-  Boolean,
-)
+const hasOptionalTests = Object.values(readTestEnv(import.meta.dirname)).some(Boolean)
 
 // TypeScript 7 原生进程读取的源码可能漏出自动跟踪范围。两种工作目录都以仓库根为基准。
 function typecheckCache(app: 'api' | 'admin') {
