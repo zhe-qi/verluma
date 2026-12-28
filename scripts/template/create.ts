@@ -219,7 +219,7 @@ const create = Effect.gen(function* () {
     )
     // 在暂存目录内用派生工程自身的 workspace 解析所有包。生成失败时目标目录保持原状。
     const run = (...args: string[]) => execFileSync('pnpm', args, { cwd: stage, stdio: 'inherit' })
-    // 删除可选直接依赖后仅离线收敛锁文件，正式安装仍要求冻结。
+    // 裁剪依赖时优先使用缓存，允许新环境补齐缺失的包元数据。正式安装仍要求冻结。
     if (
       !selected.has('ai') ||
       !selected.has('approvals') ||
@@ -227,7 +227,13 @@ const create = Effect.gen(function* () {
       !selected.has('external') ||
       !selected.has('printing')
     ) {
-      run('install', '--offline', '--lockfile-only', '--no-frozen-lockfile', '--ignore-scripts')
+      run(
+        'install',
+        '--prefer-offline',
+        '--lockfile-only',
+        '--no-frozen-lockfile',
+        '--ignore-scripts',
+      )
     }
     // pnpm 收敛前会先校验完整旧锁。等不再引用已裁剪的包，才移除对应 catalog 和精确例外。
     const workspace = join(stage, 'pnpm-workspace.yaml')
