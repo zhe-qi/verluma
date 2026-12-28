@@ -307,7 +307,7 @@ export const reauthorizeLockedActor = Effect.fn('authz.reauthorizeLockedActor')(
 })
 
 /** 签发下载链接或代用户执行任务前，直接复核账号状态与权限，避免沿用旧会话权限。 */
-export const reauthorizeActor = Effect.fn('authz.reauthorizeActor')(function* (
+const reauthorizeActor = Effect.fn('authz.reauthorizeActor')(function* (
   userId: string,
   action: Permission,
 ) {
@@ -374,3 +374,6 @@ export const loadAccountAccessState = Effect.fn('authz.loadAccountAccessState')(
       }
     : null
 })
+// module:exports
+export { reauthorizeActor }
+// endmodule

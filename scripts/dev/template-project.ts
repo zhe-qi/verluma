@@ -7,6 +7,7 @@ export const projectedFiles = [
   'apps/api/src/features/proposals/service.ts',
   'apps/api/src/features/roles/agent.ts',
   'apps/api/src/shared/agent-query.ts',
+  'apps/api/src/shared/principal-loader.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/src/config/exports.installed.ts',
@@ -77,6 +78,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'apps/api/src/features/proposals/service.ts':
     case 'apps/api/src/features/roles/agent.ts':
     case 'apps/api/src/shared/agent-query.ts':
+    case 'apps/api/src/shared/principal-loader.ts':
     case 'apps/admin/src/config/exports.installed.ts':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':

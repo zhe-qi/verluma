@@ -884,16 +884,17 @@ it('只安装外部入口时排除未开放的查询及内置助手的选中名�
   }
 })
 
-it('共享代码只为实际安装的入口导出权限、分页辅助函数和发布类型', async () => {
+it('共享代码只为实际安装的入口导出辅助函数和类型', async () => {
   const helpers = [
     ['apps/api/src/features/roles/agent.ts', 'missingMemberPermission', 'ai'],
     ['apps/api/src/shared/agent-query.ts', 'aiPaginationShape', 'ai'],
     ['apps/api/src/shared/agent-query.ts', 'PublishQuery', 'external'],
+    ['apps/api/src/shared/principal-loader.ts', 'reauthorizeActor', 'exports'],
   ]
   await Promise.all(
     helpers.map(async ([path, name, consumer]) => {
       const content = await readFile(join(root, path))
-      for (const ids of [['ai'], ['external'], ['ai', 'external']]) {
+      for (const ids of [[], ['ai'], ['external'], ['ai', 'external'], ['exports', 'imports']]) {
         const source = projectTemplateFile(path, content, new Set(ids)).toString()
         const exported = source
           .split('\n')
