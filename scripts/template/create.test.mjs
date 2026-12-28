@@ -256,10 +256,16 @@ it('数据库核心、公告和并发测试始终交付，导入导出和 AI 的
     'apps/api/src/testing/postgres-lock.ts',
   ]
   const transfers = 'libs/db/src/transfer-jobs.test.ts'
-  const files = [...core, ...ai, transfers]
+  const database = 'libs/db/src/migrated-test-db.ts'
+  const files = [...core, ...ai, database, transfers]
   expect(selectTemplateFiles(files, new Set())).toEqual(core)
   expect(selectTemplateFiles(files, new Set(['ai']))).toEqual([...core, ...ai])
-  expect(selectTemplateFiles(files, new Set(['imports', 'exports']))).toEqual([...core, transfers])
+  expect(selectTemplateFiles(files, new Set(['external']))).toEqual([...core, database])
+  expect(selectTemplateFiles(files, new Set(['imports', 'exports']))).toEqual([
+    ...core,
+    database,
+    transfers,
+  ])
 })
 
 it('独立模块分别验收，跨域能力须在同一份派生工程验收', () => {

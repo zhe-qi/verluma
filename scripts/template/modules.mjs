@@ -166,6 +166,9 @@ const bindingOwners = new Map(bindingSources)
 
 export function anyOfModules(path) {
   const file = bindingOwners.get(path) ?? path
+  if (file === 'libs/db/src/migrated-test-db.ts') {
+    return ['external', 'exports']
+  }
   if (sharedSkillFiles.includes(file)) {
     return ['ai', 'external']
   }

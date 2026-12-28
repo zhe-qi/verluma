@@ -160,7 +160,12 @@ const verify = Effect.fnUntraced(function* (
       'scripts/deploy/bundle.mjs',
     ]) {
       const contents = yield* tryAsync(() => readFile(join(cwd, file), 'utf8'))
-      assert.doesNotMatch(contents, /typst|printing-check|:printing/i, file)
+      // 锁文件的 Base64 校验值可能恰好包含 typST，仍需检查包名和链接路径。
+      const source =
+        file === 'pnpm-lock.yaml'
+          ? contents.replaceAll(/integrity: sha512-[A-Za-z0-9+/]{86}==/g, '')
+          : contents
+      assert.doesNotMatch(source, /typst|printing-check|:printing/i, file)
     }
   }
   if (selected.includes('exports')) {
