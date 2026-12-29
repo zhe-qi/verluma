@@ -208,7 +208,7 @@ export const updateParam = Effect.fn('params.update')(function* (input: UpdatePa
         return yield* appError('NOT_FOUND', { resource: '系统参数' })
       }
       if (
-        input.expectedUpdatedAt &&
+        !input.expectedUpdatedAt ||
         Temporal.Instant.compare(before.updatedAt, input.expectedUpdatedAt) !== 0
       ) {
         return yield* appError(

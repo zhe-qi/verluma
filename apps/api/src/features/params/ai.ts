@@ -44,7 +44,11 @@ const aiParamPatchFields = {
 /** 系统参数写工具入参：按参数 ID 或键名二选一定位，且必须提供待修改的值或说明。 */
 const aiSystemParamPatchSchema = z
   .union([
-    z.strictObject({ id: UuidSchema, ...aiParamPatchFields }),
+    z.strictObject({
+      id: UuidSchema,
+      expectedUpdatedAt: UpdateParamInputSchema.shape.expectedUpdatedAt.optional(),
+      ...aiParamPatchFields,
+    }),
     z.strictObject({ key: ParamKeyInputSchema.shape.key, ...aiParamPatchFields }),
   ])
   .refine(
@@ -197,6 +201,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
             ? {
                 ...Object.fromEntries(Object.entries(args).filter(([key]) => key !== 'key')),
                 id: proposal.target.resourceId,
+                expectedUpdatedAt: proposal.precondition.expectedUpdatedAt,
               }
             : args,
         buildProposal: (input, rawArgs, options) =>

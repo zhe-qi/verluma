@@ -244,12 +244,21 @@ const create = Effect.gen(function* () {
     run('install', '--frozen-lockfile')
     run('gen')
     run('--filter', '@verluma/authz', 'authz:sync')
-    run('--filter', '@verluma/db', 'db:generate', '--name', 'initial')
-    // Drizzle 未表达 FORCE RLS 与 updated_at 触发器。仅给这份新工程的初始迁移追加原生 SQL。
+    // 只在暂存目录分两次生成，让 SQL 和快照都在启用 pg_trgm 后才引入搜索索引。
+    const authPath = join(stage, 'libs/db/src/schema/auth.ts')
+    const auth = await readFile(authPath, 'utf8')
+    const init = auth.replace(/^ *\/\/ migration:custom\r?\n[\s\S]*?^ *\/\/ endmigration\r?\n/m, '')
+    if (init === auth) {
+      throw new Error('未找到依赖 pg_trgm 的搜索索引声明')
+    }
+    await writeFile(authPath, init)
+    run('--filter', '@verluma/db', 'db:generate', '--name', 'init')
+    await writeFile(authPath, auth)
+    run('--filter', '@verluma/db', 'db:generate', '--name', 'custom')
     const migrations = join(stage, 'libs/db/migrations')
-    const [initial] = await readdir(migrations)
-    if (!initial) {
-      throw new Error('未生成初始迁移')
+    const custom = (await readdir(migrations)).find((name) => name.endsWith('_custom'))
+    if (!custom) {
+      throw new Error('未生成搜索索引迁移')
     }
     const guards = renderInitialGuards(
       projectTemplateFile(
@@ -259,14 +268,18 @@ const create = Effect.gen(function* () {
       ).toString('utf8'),
       guardExemptTables(selected),
     )
-    const initialSql = join(migrations, initial, 'migration.sql')
-    // 用户搜索索引在初始建表脚本中，扩展必须先于索引安装。
+    const customSql = join(migrations, custom, 'migration.sql')
     await writeFile(
-      initialSql,
-      ['CREATE EXTENSION IF NOT EXISTS pg_trgm;', await readFile(initialSql, 'utf8'), guards].join(
-        '\n--> statement-breakpoint\n',
-      ),
+      customSql,
+      [
+        'CREATE EXTENSION IF NOT EXISTS pg_trgm;',
+        '-- 搜索索引依赖上一步安装的扩展，此时初始迁移中的用户表仍为空表。\n' +
+          '-- squawk-ignore require-concurrent-index-creation\n' +
+          (await readFile(customSql, 'utf8')),
+        guards,
+      ].join('\n--> statement-breakpoint\n'),
     )
+    run('--filter', '@verluma/db', 'db:comments:generate')
     run('--filter', '@verluma/admin', 'routes:generate')
     // pnpm 的本地 bin 与缓存记录了暂存路径，只交付可独立安装的源码。
     const dependencyDirs = [

@@ -31,7 +31,7 @@ const startSchema = z.union([
 interface LoginProps {
   disabled: boolean
   onPending: (pending: boolean) => void
-  onComplete: (twoFactor: boolean) => Promise<void>
+  onComplete: (twoFactor: boolean, recoveryAvailable?: boolean) => Promise<void>
 }
 
 interface DingTalkBridge {
@@ -84,8 +84,15 @@ export function EnterpriseLoginFlow({ disabled, onPending, onComplete }: LoginPr
   async function complete(body: { state: string; code: string } | Record<string, never>) {
     const result = await authClient.$fetch('/enterprise/complete', { method: 'POST', body })
     const reply = z
-      .union([z.object({ ok: z.literal(true) }), z.object({ twoFactorRedirect: z.literal(true) })])
+      .union([
+        z.object({ ok: z.literal(true) }),
+        z.object({ twoFactorRedirect: z.literal(true), recoveryAvailable: z.boolean().optional() }),
+      ])
       .parse(result.data)
+    if ('twoFactorRedirect' in reply && reply.recoveryAvailable) {
+      await onComplete(true, true)
+      return
+    }
     await onComplete('twoFactorRedirect' in reply)
   }
 

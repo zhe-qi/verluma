@@ -3,6 +3,7 @@ import { Item, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item'
 import { formatDateTime } from '@/lib/format-date'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { useAuthStore } from '@/stores/auth-store'
 import {
   Activity,
   ArrowUpRight,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react'
 import { useState } from 'react'
 
+import { getAiCommands } from './commands'
 import { ConversationHistory, useConversationList } from './conversation-history'
 import type { useAssistantRuntime } from './use-assistant-runtime'
 
@@ -105,19 +107,16 @@ const tasks = [
   },
 ]
 
-export function AgentStarters({ runtime }: { readonly runtime: Runtime }) {
-  const {
-    commands,
-    conversations,
-    composer: { input },
-    transcript,
-  } = runtime
+export function AgentStarters({ runtime }: { readonly runtime?: Runtime }) {
+  const user = useAuthStore((state) => state.auth.user)
+  const commands = runtime?.commands ?? getAiCommands(user, '/ai-agent')
+  const input = runtime?.composer.input
   const [offset, setOffset] = useState(0)
   const allowed = new Set(commands.map(({ id }) => id))
   const available = tasks.filter(({ requires }) => requires.every((id) => allowed.has(id)))
   const start = available.length > 4 ? offset % available.length : 0
   const visible = [...available.slice(start), ...available.slice(0, start)].slice(0, 4)
-  const history = useConversationList(true)
+  const history = useConversationList(Boolean(runtime))
   const recent = history.data?.pages[0]?.items.slice(0, 3) ?? []
 
   return (
@@ -149,13 +148,13 @@ export function AgentStarters({ runtime }: { readonly runtime: Runtime }) {
               render={
                 <button
                   type="button"
-                  disabled={input.disabled || Boolean(input.draft)}
+                  disabled={!input || input.disabled || Boolean(input.draft)}
                   onClick={() => {
                     if (template) {
-                      input.onDraftChange(template())
-                      input.inputRef.current?.focus()
+                      input?.onDraftChange(template())
+                      input?.inputRef.current?.focus()
                     } else {
-                      transcript.send(description())
+                      runtime?.transcript.send(description())
                     }
                   }}
                 />
@@ -176,18 +175,18 @@ export function AgentStarters({ runtime }: { readonly runtime: Runtime }) {
           ))}
         </div>
       </section>
-      {recent.length > 0 && (
+      {runtime && recent.length > 0 && (
         <section>
           <div className="mb-1 flex items-center justify-between">
             <h2 className="text-sm font-medium">{m.ai_agent_recent()}</h2>
-            <ConversationHistory {...conversations} compact />
+            <ConversationHistory {...runtime.conversations} compact />
           </div>
           {recent.map(({ id, title, lastMessageAt }) => (
             <Button
               key={id}
               variant="ghost"
               className="h-10 w-full justify-start gap-3 px-2 font-normal"
-              onClick={() => conversations.onSelect(id)}
+              onClick={() => runtime.conversations.onSelect(id)}
             >
               <MessageSquare className="text-muted-foreground" />
               <span className="min-w-0 flex-1 truncate text-left">{title}</span>

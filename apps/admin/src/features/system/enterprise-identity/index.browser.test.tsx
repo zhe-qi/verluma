@@ -846,3 +846,48 @@ test.skipIf(!departmentsInstalled)(
     expect(calls.some((item) => item.action === 'confirm')).toBe(false)
   },
 )
+
+test.skipIf(!departmentsInstalled)(
+  '明确显示已有绑定，解绑与解除人工停用分别申请并重新预览',
+  async () => {
+    const account = crypto.randomUUID()
+    const calls = connected((action, input) => {
+      if (action !== 'preview') {
+        throw new Error(action)
+      }
+      const excluded = JSON.stringify(input).includes('excluded')
+      return {
+        state: 'preview',
+        proof: 'c'.repeat(64),
+        summary: [
+          {
+            subjectId: 'local',
+            userId: account,
+            boundUserId: account,
+            canUnlink: true,
+            unlinking: excluded,
+          },
+          { subjectId: 'managed', conflict: '人工停用', canReleaseHold: true },
+        ],
+      }
+    })
+    await button('预览变更').click()
+    await button('处置成员').nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await expect.element(dialog.getByText('当前已绑定账号 · ' + account)).toBeVisible()
+    await expect.element(dialog.getByText(/清空草稿中的账号并确认后/)).toBeVisible()
+    await dialog.getByRole('switch', { name: '解绑本地账号并排除自动建号' }).click()
+    await button('更新草稿').click()
+    await expect.element(button('确认同步')).not.toBeInTheDocument()
+    await button('预览变更').click()
+    await expect.element(page.getByText(/将解除 1 个绑定/)).toBeVisible()
+    await button('处置成员').nth(0).click()
+    await dialog.getByRole('switch', { name: '本次同步解除人工停用' }).click()
+    await button('更新草稿').click()
+    await button('预览变更').click()
+    await expect.element(button('确认同步')).toBeEnabled()
+    expect(calls.at(-1)?.input).toMatchObject({
+      mapping: { excluded: ['local'], releaseHold: ['managed'], links: [] },
+    })
+  },
+)

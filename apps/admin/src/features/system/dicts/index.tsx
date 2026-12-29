@@ -674,12 +674,14 @@ export function DictsPage() {
             </form>
           </Can>
 
-          {activeDict && (
+          {activeDict && itemsQuery.data && (
             <DictItemsTable
               key={activeDict.id}
               dictTypeId={activeDict.id}
               dictCode={activeDict.code}
-              items={itemsQuery.data?.items ?? EMPTY_ARRAY}
+              items={itemsQuery.data.items}
+              pagination={itemsQuery.data.pagination}
+              onPageChange={setItemPage}
               editDisabled={saveItemMutation.isPending}
               onEdit={(item) => {
                 setEditingItem(item)

@@ -11,7 +11,13 @@ import { CurrentActor } from '#shared/request-context'
 import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
 import { auditLogs, noticeReads, notices, users } from '@verluma/db/schema'
 
-import { publishNotice, removeNotice, revokeNotice, updateNotice } from './service.ts'
+import {
+  getNoticeById,
+  publishNotice,
+  removeNotice,
+  revokeNotice,
+  updateNotice,
+} from './service.ts'
 
 const pgUrl = process.env['VERLUMA_TEST_POSTGRES_URL']
 
@@ -86,7 +92,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 公告并发写入', () => {
       )
       assert.deepEqual(removed, { id, deleted: true })
       const published = yield* whileWriterHoldsLock(
-        publishNotice(publishedId),
+        publishNotice(publishedId, (yield* getNoticeById(publishedId)).version),
         Effect.flip(removeNotice(publishedId)),
       )
       assert.include(published, { status: 409, code: 'STATE_TRANSITION_CONFLICT' })

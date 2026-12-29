@@ -178,6 +178,22 @@ it('企业身份服务、事件订阅及强制租户隔离随企业模块装配�
   }
 })
 
+it('企业事件回调和表格预检都被裁剪后才移除 saxes', async () => {
+  const path = 'apps/api/package.json'
+  const source = await readFile(join(root, path))
+  for (const ids of [
+    [],
+    ['enterprise-identity'],
+    ['exports'],
+    ['enterprise-identity', 'exports'],
+  ]) {
+    const manifest = projectTemplateFile(path, source, new Set(ids))
+    expect('saxes' in JSON.parse(manifest.toString()).dependencies, ids.join(',')).toBe(
+      ids.length > 0,
+    )
+  }
+})
+
 it('企业管理端契约和业务集成测试仅在企业身份及部门都存在时交付', () => {
   const fixtures = [
     'apps/admin/e2e/enterprise-identity.spec.ts',

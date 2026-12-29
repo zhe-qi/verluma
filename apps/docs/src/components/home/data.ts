@@ -72,9 +72,9 @@ export const WORKBENCH_STAGES: readonly WorkbenchStage[] = [
         doc: '仅接受相对路径（严禁 /api 或 /v1），自动同步至 oRPC 与 Scalar OpenAPI 3.1。',
       },
       {
-        symbol: 'NoticeIdInputSchema',
-        signature: 'const NoticeIdInputSchema: z.ZodObject<{ id: z.ZodUUID }>',
-        doc: '校验 PG 18 UUIDv7 主键格式，前后端共享入参类型。',
+        symbol: 'PublishNoticeInputSchema',
+        signature: 'const PublishNoticeInputSchema: z.ZodObject<{ id: z.ZodUUID; expectedVersion: z.ZodString }>',
+        doc: '提交公告 ID 和预览版本，过期的确认请求会被拒绝。',
       },
       {
         symbol: 'NoticeSchema',
@@ -87,7 +87,7 @@ import { adminProcedure, contractRoute } from '#core/meta'
 
 export const publish = audited(
   adminProcedure('notice:write')
-    .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
+    .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'OPTIMISTIC_LOCK_CONFLICT', 'UNPROCESSABLE_ENTITY']))
     .meta(
       contractRoute({
         method: 'POST',
@@ -95,7 +95,7 @@ export const publish = audited(
         summary: '发布草稿公告（draft -> published 原子跃迁）',
       }),
     )
-    .input(NoticeIdInputSchema)
+    .input(PublishNoticeInputSchema)
     .output(NoticeSchema),
 )`,
     violationLines: [2, 5, 8],
@@ -115,7 +115,7 @@ export const publish = adminProcedure('notice:pubish') // TS2345
     derivedMeta: [
       { key: 'Admin RPC', value: 'POST /api/rpc/admin/notices/publish' },
       { key: 'Permission', value: "ACTIONS['notice:write'] (mutating)" },
-      { key: 'Error Spec', value: '409 STATE_TRANSITION_CONFLICT' },
+      { key: 'Error Spec', value: '409 STATE_TRANSITION_CONFLICT / OPTIMISTIC_LOCK_CONFLICT' },
       { key: 'Registry', value: 'domains.gen.ts 自动聚合' },
     ],
     checks: [
@@ -167,12 +167,20 @@ export const publish = adminProcedure('notice:pubish') // TS2345
         doc: 'logic.ts 纯函数映射器：白名单投影字段，绝不泄漏 deletedAt / createdBy 内部列。',
       },
     ],
-    code: `export const publishNotice = Effect.fn('notices.publish')(function* (id: string) {
+    code: `export const publishNotice = Effect.fn('notices.publish')(function* (id: string, expectedVersion: string) {
   const actor = yield* CurrentActor
   const db = yield* DbService
 
   const result = yield* db.withTransaction(
-    publishNoticeAtomicRepo(id, actor.userId), // WHERE status = 'draft' RETURNING *
+    Effect.gen(function* () {
+      const draft = yield* findNoticeByIdRepo(id, true)
+      if (!draft) return yield* appError('NOT_FOUND', { resource: '公告' })
+      if (noticeVersion(draft) !== expectedVersion) {
+        return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '公告草稿' })
+      }
+      // 示例省略审批要求和受众复核。
+      return yield* publishNoticeAtomicRepo(id, actor.id)
+    }),
   )
 
   return yield* match(result)
@@ -301,7 +309,7 @@ when {
     step: '04',
     title: 'React 19 管理台端到端推理',
     shortLabel: 'React 管理台',
-    filePath: 'apps/admin/src/features/notices/index.tsx',
+    filePath: 'apps/admin/src/features/system/notices/index.tsx',
     lang: 'tsx',
     layerBadge: 'apps/admin · oRPC + Base UI',
     summary:
@@ -310,7 +318,7 @@ when {
     typeHints: [
       {
         symbol: 'orpc',
-        signature: 'orpc.notices.publish.mutationOptions(): MutationOptions<Notice, OrpcError, { id: string }>',
+        signature: 'orpc.notices.publish.mutationOptions(): MutationOptions<Notice, OrpcError, { id: string; expectedVersion: string }>',
         doc: '直接从 @verluma/contract 推导的强类型 TanStack Query 选项，零代码生成步骤。',
       },
       {
@@ -325,8 +333,8 @@ when {
       },
       {
         symbol: 'mutate',
-        signature: '(variables: { id: string }) => void',
-        doc: '入参结构与契约 NoticeIdInputSchema 实时绑定，任意字段改名编译期立即标红。',
+        signature: '(variables: { id: string; expectedVersion: string }) => void',
+        doc: '入参结构与契约 PublishNoticeInputSchema 实时绑定，任意字段改名编译期立即标红。',
       },
     ],
     code: `const publishMutation = useMutation({
@@ -339,7 +347,7 @@ return (
   <Can permission="notice:write">
     <Button
       disabled={publishMutation.isPending}
-      onClick={() => publishMutation.mutate({ id: notice.id })}
+      onClick={() => publishMutation.mutate({ id: notice.id, expectedVersion: notice.version })}
     >
       发布公告
     </Button>
@@ -355,14 +363,14 @@ const publishMutation = useMutation(orpc.notices.publish.mutationOptions())
 return (
   <Can permission="notice:publish_now"> {/* TS2322: 非合法 Permission */}
     <Button onClick={() => publishMutation.mutate({ noticeId: 123 })}>
-      {/* TS2353: 入参必须匹配 { id: string } */}
+      {/* TS2353: 入参必须匹配 { id: string; expectedVersion: string } */}
       发布公告
     </Button>
   </Can>
 )`,
     derivedTitle: '前端零代码生成直推类型',
     derivedMeta: [
-      { key: 'Input Type', value: '{ id: string } (UUIDv7)' },
+      { key: 'Input Type', value: '{ id: string; expectedVersion: string }' },
       { key: 'Output Type', value: 'Notice (publishedAt: string | null)' },
       { key: 'UI Guard', value: '<Can permission="notice:write" />' },
       { key: 'Error UX', value: 'applyServerError() + 一键复制 traceId' },

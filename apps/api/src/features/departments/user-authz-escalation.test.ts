@@ -279,6 +279,69 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     return failure.code
   }
 
+  it.effect('解除兼职时审计保留停用角色的各来源和状态，用户响应仍只展示生效授权', () =>
+    Effect.gen(function* () {
+      const records: AuditLogInput[] = []
+      const exit = yield* runAsSuperAdmin(
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = JUNIOR_PEER_USER_ID
+          const departmentId = DEPT_ENGINEERING_ID
+          const roleId = ASSIGNABLE_ROLE_ID
+          yield* insertTestUsers({
+            id,
+            username: 'grant_history',
+            name: '授权变动',
+            departmentId: DEPT_OTHER_ID,
+          })
+          yield* updateUser({ id, addDepartmentIds: [departmentId] })
+          yield* db.use((d) =>
+            d.insert(roles).values({
+              id: roleId,
+              name: '已停用角色',
+              code: 'disabled_role',
+              status: 'disabled',
+              permissions: ['user:read'],
+            }),
+          )
+          const grant = { userId: id, departmentId, roleId }
+          yield* db.use((d) =>
+            d.insert(userRoles).values([
+              grant,
+              {
+                ...grant,
+                source: 'dingtalk',
+                sourceId: 'rule-a',
+                expiresAt: sql`now() + interval '1 hour'`,
+              },
+            ]),
+          )
+          const dto = AdminUserSchema.parse(
+            yield* updateUser({ id, removeDepartmentIds: [departmentId] }).pipe(
+              Effect.provide(auditLayerStub(records)),
+            ),
+          )
+          assert.isEmpty(dto.roleBindings)
+          assert.equal(yield* db.use((d) => d.$count(userRoles, eq(userRoles.userId, id))), 0)
+        }),
+      )
+      assert.isTrue(Exit.isSuccess(exit))
+      const entry = records.find((r) => r.action === 'user:update')
+      const common = {
+        roleId: ASSIGNABLE_ROLE_ID,
+        departmentId: DEPT_ENGINEERING_ID,
+        status: 'disabled',
+        active: false,
+      }
+      assert.deepInclude(entry?.beforeSnapshot, {
+        revokedRoleBindings: [
+          { ...common, source: 'manual', sourceId: 'manual' },
+          { ...common, source: 'dingtalk', sourceId: 'rule-a' },
+        ],
+      })
+    }),
+  )
+
   it.effect('只管理兼职部门时可增减本地授权，其他部门高权、外部授权与账号级操作独立', () =>
     Effect.gen(function* () {
       const exit = yield* runAsDeptAdmin(
@@ -926,7 +989,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
           name: '越权新用户',
           email: 'escalate@verluma.dev',
           username: 'escalate_probe',
-          password: 'Password123!',
+          password: 'RoleFixture!2026',
           mustChangePassword: true,
           departmentId: DEPT_ENGINEERING_ID,
           status: 'active',
@@ -940,7 +1003,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
           name: '无部门用户',
           email: 'nodept@verluma.dev',
           username: 'nodept_probe',
-          password: 'Password123!',
+          password: 'RoleFixture!2026',
           mustChangePassword: true,
           departmentId: null,
           status: 'active',
@@ -1182,7 +1245,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       const deptAdminExit = yield* runAsDeptAdmin(
         resetUserPassword({
           id: MEMBER_ID,
-          newPassword: 'Password123!',
+          newPassword: 'RoleFixture!2026',
           mustChangePassword: true,
         }),
       )
@@ -1191,7 +1254,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       const superAdminExit = yield* runAsSuperAdmin(
         resetUserPassword({
           id: SUPER_ADMIN_ID,
-          newPassword: 'Password123!',
+          newPassword: 'RoleFixture!2026',
           mustChangePassword: true,
         }),
       )
@@ -1253,7 +1316,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
               name: '越权自定义新用户',
               email: 'custom-create-probe@verluma.dev',
               username: 'custom_create_probe',
-              password: 'Password123!',
+              password: 'RoleFixture!2026',
               mustChangePassword: true,
               departmentId: DEPT_ENGINEERING_ID,
               status: 'active',
@@ -1270,7 +1333,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
           const resetExit = yield* Effect.exit(
             resetUserPassword({
               id: CUSTOM_TARGET_USER_ID,
-              newPassword: 'Password123!',
+              newPassword: 'RoleFixture!2026',
               mustChangePassword: true,
             }),
           )
@@ -1814,7 +1877,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                     name: 'DX越权子树新用户',
                     email: 'mix-create-dx-tree@verluma.dev',
                     username: 'mix_create_dx_tree',
-                    password: 'Password123!',
+                    password: 'RoleFixture!2026',
                     mustChangePassword: true,
                     departmentId: DEPT_X_ID,
                     status: 'active',
@@ -1827,7 +1890,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                     name: '叶节点越权子树新用户',
                     email: 'mix-create-leaf-tree@verluma.dev',
                     username: 'mix_create_leaf_tree',
-                    password: 'Password123!',
+                    password: 'RoleFixture!2026',
                     mustChangePassword: true,
                     departmentId: DEPT_LEAF_X_ID,
                     status: 'active',
@@ -1881,7 +1944,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                     name: 'DX合法单部门用户',
                     email: 'mix-create-dx-deptonly@verluma.dev',
                     username: 'mix_create_dx_deptonly',
-                    password: 'Password123!',
+                    password: 'RoleFixture!2026',
                     mustChangePassword: true,
                     departmentId: DEPT_X_ID,
                     status: 'active',
@@ -1894,7 +1957,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                     name: 'DA1合法子树用户',
                     email: 'mix-create-da1-tree@verluma.dev',
                     username: 'mix_create_da1_tree',
-                    password: 'Password123!',
+                    password: 'RoleFixture!2026',
                     mustChangePassword: true,
                     departmentId: DEPT_A1_ID,
                     status: 'active',
@@ -1915,7 +1978,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                 const resetDxTreePwd = yield* runAsActorA(
                   resetUserPassword({
                     id: USER_B_DX_TREE_ID,
-                    newPassword: 'Password123!',
+                    newPassword: 'RoleFixture!2026',
                     mustChangePassword: true,
                   }),
                 )
@@ -1949,7 +2012,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                 const resetLeafTreePwd = yield* runAsActorA(
                   resetUserPassword({
                     id: USER_B_LEAF_TREE_ID,
-                    newPassword: 'Password123!',
+                    newPassword: 'RoleFixture!2026',
                     mustChangePassword: true,
                   }),
                 )
@@ -1962,7 +2025,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                 const resetDa1TreePwd = yield* runAsActorA(
                   resetUserPassword({
                     id: USER_B_DA1_TREE_ID,
-                    newPassword: 'Password123!',
+                    newPassword: 'RoleFixture!2026',
                     mustChangePassword: true,
                   }),
                 )
@@ -2247,7 +2310,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
                 const resetHigh = yield* asMixed(
                   resetUserPassword({
                     id: TARGET_DISABLED_HIGH_ID,
-                    newPassword: 'Password123!',
+                    newPassword: 'RoleFixture!2026',
                     mustChangePassword: true,
                   }),
                 )
@@ -2453,7 +2516,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             // 1) 重置密码清理 TARGET_A 的 2fa-* 及 attempts 记录，保留非 2FA 记录与旁观者令牌
             yield* resetUserPassword({
               id: TARGET_A_ID,
-              newPassword: 'Password123!',
+              newPassword: 'RoleFixture!2026',
               mustChangePassword: true,
             })
             // 2) 单条停用清理 TARGET_B 的 2fa-*

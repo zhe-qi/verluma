@@ -507,7 +507,7 @@ pnpm check:static
 | \`roles\` | 软删除时检查关联用户，提交后清除权限缓存 |
 | \`users\` | 限制可见范围，在同一事务中写入业务数据和审计 |
 
-1. 在 \`libs/db/src/schema/\` 用 \`baseColumns\` 定义并导出表，补齐字段注释。运行 \`pnpm gen\`，再用 \`pnpm --filter @verluma/db db:generate\` 生成迁移。检查迁移 SQL 并运行 \`pnpm --filter @verluma/db db:check-ddl\`。
+1. 在 \`libs/db/src/schema/\` 用 \`baseColumns\` 定义并导出表，补齐字段注释。运行 \`pnpm gen\`，再用 \`pnpm --filter @verluma/db db:generate\` 生成结构迁移。审查 SQL 后，运行 \`pnpm --filter @verluma/db db:comments:generate\` 生成注释迁移，再用 \`pnpm --filter @verluma/db db:check-ddl\` 检查 DDL。
 2. 新增 \`repo.ts\`，通过 \`DbService\` 执行 Drizzle 查询。状态变更时把记录 ID 和旧状态写进同一条 \`UPDATE ... WHERE ... RETURNING ...\`。若记录已被别人更新，服务应返回 \`409\`。
 3. 建表后，在契约 \`admin.ts\` 里用 \`#core/audit\` 的 \`audited(...)\` 声明需要审计的写操作。不规则复数或跨表操作需指定 \`resource\`，已发布接口改名时用 \`action\` 保留原动作名。服务用 \`yield* AuditService\` 取得 \`audit\`，在同一事务中写业务数据并调用 \`audit.record(...)\`，无需手动登记数据库审计动作。
 4. 补充服务测试。两个人同时启用同一条草稿时，检查只有一个人成功。让审计写入失败，检查业务数据也已回滚。最后运行 \`pnpm check\`。

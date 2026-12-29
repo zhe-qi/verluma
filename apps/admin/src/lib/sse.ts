@@ -1,5 +1,5 @@
-import { subscribeApprovalEvents } from '@/config/approvals.gen'
-import { subscribeJobEvents } from '@/config/exports.gen'
+import { refreshApprovalEvents, subscribeApprovalEvents } from '@/config/approvals.gen'
+import { refreshJobEvents, subscribeJobEvents } from '@/config/exports.gen'
 import { buildApiUrl } from '@/lib/api-base'
 import { isTransientRequestError } from '@/lib/error-handler'
 import { invalidateNoticeQueries } from '@/lib/notice-query'
@@ -32,13 +32,21 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
   let consecutiveErrors = 0
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   let disconnect: (() => void) | undefined
+  let offline = typeof navigator !== 'undefined' && navigator.onLine === false
+  let pendingCheck: AbortController | undefined
   const active = () => !signal.aborted && isCurrentSession(userId)
+
+  function pause() {
+    clearTimeout(retryTimer)
+    pendingCheck?.abort()
+    pendingCheck = undefined
+    disconnect?.()
+    disconnect = undefined
+  }
 
   function stop() {
     controller.abort()
-    clearTimeout(retryTimer)
-    disconnect?.()
-    disconnect = undefined
+    pause()
   }
 
   function onOpen() {
@@ -53,38 +61,59 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
     // 断线期间的事件不会重放。只补刷可能遗漏的数据，不为历史消息弹提示。
     invalidateNoticeQueries(queryClient)
     void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
+    refreshApprovalEvents(queryClient)
+    refreshJobEvents(queryClient)
   }
 
   function onFailure(closed: boolean) {
-    if (!active() || ++consecutiveErrors >= 3) {
+    if (!active()) {
       stop()
       return
     }
-    // CONNECTING 由浏览器重连。非 200 响应会让 EventSource 永久关闭，需重新创建。
-    if (closed) {
-      disconnect?.()
-      disconnect = undefined
-      retryTimer = setTimeout(() => void recover(), 1_000 * consecutiveErrors)
+    consecutiveErrors++
+    // 短时断线交给浏览器重连。永久关闭或连续出错时先退避，再核对会话。
+    if (closed || consecutiveErrors >= 3) {
+      pause()
+      const delay = consecutiveErrors >= 3 ? 30_000 : 1_000 * consecutiveErrors
+      retryTimer = setTimeout(() => void recover(), delay)
     }
   }
 
   async function recover() {
-    if (!active()) {
+    if (!active() || offline || pendingCheck || disconnect) {
       return
     }
     // EventSource 不暴露响应状态。只核对会话，不让晚到的探测结果覆盖登录资料。
-    const me = await orpcClient.auth.me(undefined, { signal }).catch((error) => {
+    const check = new AbortController()
+    pendingCheck = check
+    try {
+      const me = await orpcClient.auth.me(undefined, { signal: check.signal })
+      if (check.signal.aborted) {
+        return
+      }
+      if (
+        !active() ||
+        me.user.id !== userId ||
+        me.user.mustChangePassword ||
+        (me.twoFactorRequired && !me.user.twoFactorEnabled)
+      ) {
+        stop()
+      } else {
+        connect()
+      }
+    } catch (error) {
+      if (check.signal.aborted) {
+        return
+      }
       if (isTransientRequestError(error)) {
         onFailure(true)
+      } else {
+        stop()
       }
-    })
-    if (
-      me?.user.id === userId &&
-      !me.user.mustChangePassword &&
-      !(me.twoFactorRequired && !me.user.twoFactorEnabled) &&
-      active()
-    ) {
-      connect()
+    } finally {
+      if (pendingCheck === check) {
+        pendingCheck = undefined
+      }
     }
   }
 
@@ -101,7 +130,27 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
     }
   }
 
-  connect()
+  function onOffline() {
+    offline = true
+    consecutiveErrors = Math.max(consecutiveErrors, 1)
+    pause()
+  }
+
+  function onOnline() {
+    offline = false
+    clearTimeout(retryTimer)
+    void recover()
+  }
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('offline', onOffline, { signal })
+    window.addEventListener('online', onOnline, { signal })
+  }
+  if (offline) {
+    onOffline()
+  } else {
+    connect()
+  }
   return stop
 }
 

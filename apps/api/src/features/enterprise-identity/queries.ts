@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull, sql } from 'drizzle-orm'
+import { and, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm'
 import { Effect, Option } from 'effect'
 import { z } from 'zod'
 
@@ -42,12 +42,33 @@ const source = Effect.fnUntraced(function* (tenantId: string, id: string, ttl: n
     tenantId,
     Effect.gen(function* () {
       const connector = yield* findConnector({ tenantId, id })
-      const now = yield* currentInstant
-      if (
-        !connector?.lastSuccessAt ||
-        Temporal.Instant.compare(connector.lastSuccessAt.add({ seconds: ttl }), now) <= 0
-      ) {
+      if (!connector?.lastSuccessAt) {
         return null
+      }
+      // 整轮成功时间仅代表完整扫描。扩权待审或定向核对期间，允许使用仍有个人证据的来源。
+      if (
+        Temporal.Instant.compare(
+          connector.lastSuccessAt.add({ seconds: ttl }),
+          yield* currentInstant,
+        ) <= 0
+      ) {
+        const [recent] = yield* db.use((d) =>
+          d
+            .select({ id: identities.id })
+            .from(identities)
+            .where(
+              and(
+                eq(identities.tenantId, tenantId),
+                eq(identities.connectorId, id),
+                eq(identities.status, 'active'),
+                gt(identities.verifiedAt, fresh(ttl)),
+              ),
+            )
+            .limit(1),
+        )
+        if (!recent) {
+          return null
+        }
       }
       const approved = yield* previousRun(connector, true)
       if (!approved || (yield* pendingApplication(connector, approved.version))) {
@@ -84,6 +105,7 @@ export const enterpriseLoginEligibility: EnterpriseLoginEligibility = {
           d
             .select({
               bindingId: identities.id,
+              enterpriseManaged: users.enterpriseManaged,
               userId: users.id,
               epoch: users.sessionEpoch,
               twoFactorEnabled: users.twoFactorEnabled,
@@ -244,7 +266,7 @@ export const enterpriseLoginEligibility: EnterpriseLoginEligibility = {
                 eq(connectors.platform, platform),
                 eq(connectors.enterpriseId, connector.enterpriseId),
                 eq(connectors.appId, connector.appId),
-                gt(connectors.lastSuccessAt, fresh(ttl)),
+                isNotNull(connectors.lastSuccessAt),
               ),
             )
             .for('share')

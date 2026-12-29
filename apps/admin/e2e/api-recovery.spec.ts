@@ -30,6 +30,11 @@ test('强制改密成功后只重试读取资料，确认身份后才请求目�
   const dialog = page.getByRole('dialog', { name: '请先修改密码' })
   await expect(dialog).toBeVisible()
   await dialog.getByLabel('当前密码', { exact: true }).fill('Example-old-1234')
+  await dialog.getByLabel('新密码', { exact: true }).fill('Ｅxample-old-1234')
+  await dialog.getByLabel('确认新密码', { exact: true }).fill('Ｅxample-old-1234')
+  await dialog.getByRole('button', { name: '确认修改' }).click()
+  await expect(dialog.getByText('新密码不能与当前密码相同或等价')).toBeVisible()
+  expect(writes).toBe(0)
   await dialog.getByLabel('新密码', { exact: true }).fill('Example-new-1234')
   await dialog.getByLabel('确认新密码', { exact: true }).fill('Example-new-1234')
   await dialog.getByRole('button', { name: '确认修改' }).click()
@@ -139,7 +144,13 @@ test('业务请求被拒后刷新登录资料，资料自身返回 403 不会递
   await page.goto('/system/params')
   await expect(page.getByRole('row', { name: /sys\.site_name/ })).toBeVisible()
   let refreshes = 0
+  let interactions = 0
   await page.route('**/api/rpc/admin/auth/me', (route) => {
+    // 首次输入会上报一次活动，业务拒绝引起的资料刷新仍需单独计数。
+    if (route.request().headers()['x-verluma-activity'] === '1') {
+      interactions++
+      return route.fallback()
+    }
     refreshes++
     return refreshes === 1 ? route.fulfill({ status: 403, body: 'Forbidden' }) : route.fallback()
   })
@@ -147,7 +158,11 @@ test('业务请求被拒后刷新登录资料，资料自身返回 403 不会递
     route.fulfill({ status: 403, body: 'Forbidden' }),
   )
   const search = page.getByPlaceholder('搜索参数键或名称...')
-  const refresh = page.waitForResponse('**/api/rpc/admin/auth/me')
+  const refresh = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/rpc/admin/auth/me') &&
+      !response.request().headers()['x-verluma-activity'],
+  )
   await search.fill('无权查看')
   await search.press('Enter')
   expect((await refresh).status()).toBe(403)
@@ -155,6 +170,7 @@ test('业务请求被拒后刷新登录资料，资料自身返回 403 不会递
   await search.clear()
   await expect(page.getByRole('row', { name: /sys\.site_name/ })).toBeVisible()
   expect(refreshes).toBe(1)
+  expect(interactions).toBe(1)
 })
 
 test('认证接口返回 401 时跳转登录并保留回跳地址', async ({ page }) => {

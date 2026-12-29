@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "c3b91a1d-bf90-4be0-88b2-ef73590cfdbd",
+  "id": "e0d42e5e-54cc-4211-bf15-6e16997ee13f",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -9780,6 +9780,19 @@
       "notNull": true,
       "dimensions": 0,
       "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "session",
+      "name": "last_active_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
       "generated": null,
       "identity": null,
       "entityType": "columns"

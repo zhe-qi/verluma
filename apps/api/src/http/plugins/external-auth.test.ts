@@ -15,6 +15,7 @@ import { ExternalAuthority } from '#infra/external-authority'
 import { parseExternalConfig } from '#infra/external-config'
 import { makeExternalOAuth } from '#infra/external-oauth'
 import { registerExternalClients } from '#infra/external-register'
+import { SessionStoreService } from '#infra/session-store'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
@@ -81,6 +82,7 @@ async function build(enabled: boolean, requireTwoFactor = false) {
       Layer.provideMerge(
         Layer.mergeAll(
           harness.dbLayer,
+          SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
           redisLayerStub(),
           AuthzService.layer,
           AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),

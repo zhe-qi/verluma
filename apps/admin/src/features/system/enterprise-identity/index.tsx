@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 import type { EnterpriseStatus } from '@verluma/contract'
 
 import { MappingEditor } from './mapping-editor'
+import { RecoveryReview } from './recovery-review'
 import { RunStatus } from './sync-report'
 
 type Application = EnterpriseStatus['applications'][number]
@@ -174,6 +175,13 @@ function EnterpriseWorkspace() {
             </>
           )}
         </Card>
+      )}
+      {data?.configured && selected && (
+        <RecoveryReview
+          key={`recovery-${selected.id}`}
+          connectorId={selected.id}
+          disabled={busy || status.isError}
+        />
       )}
       {data?.configured && selected && (
         <MappingEditor

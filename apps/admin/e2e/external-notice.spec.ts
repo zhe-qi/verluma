@@ -88,6 +88,53 @@ async function setup(page: Page, canWrite = true) {
 test.describe('外部公告草稿', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '仅使用交接和提案响应夹具')
 
+  test('断网时保留引用，重试成功后才打开草稿', async ({ page }) => {
+    const writes = await setup(page)
+    let online = false
+    await page.route('**/api/rpc/admin/externalNotices/open', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({ ref })
+      return online
+        ? route.fulfill({ json: { json: { notice, draft, expectedVersion } } })
+        : route.abort('internetdisconnected')
+    })
+    await page.goto(handoff)
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(page).toHaveURL(handoff)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/公告草稿已变化/)).toHaveCount(0)
+    online = true
+    await retry.click()
+    await expect(page.getByRole('dialog').getByLabel('公告标题')).toHaveValue(notice.title)
+    await expect(page).toHaveURL(pagePath)
+    expect(writes).toEqual([])
+  })
+
+  test('临时不可用后撤回授权，重试不展示对象且清除引用', async ({ page }) => {
+    const writes = await setup(page)
+    let revoked = false
+    await page.route('**/api/rpc/admin/externalNotices/open', (route) =>
+      revoked
+        ? route.fulfill({
+            status: 403,
+            json: { json: { defined: true, code: 'FORBIDDEN', message: '敏感草稿名' } },
+          })
+        : route.fulfill({ status: 503, body: '暂不可用' }),
+    )
+    await page.goto(handoff)
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(page).toHaveURL(handoff)
+    revoked = true
+    await retry.click()
+    await expect(page.getByText(/公告草稿已变化/)).toBeVisible()
+    await expect(page).toHaveURL(pagePath)
+    await expect(page.getByText('敏感草稿名')).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(retry).toBeHidden()
+    expect(writes).toEqual([])
+  })
+
   test('只预填改动，核对原稿后按本人输入与原版本保存，不能改受众或发布', async ({ page }) => {
     const writes = await setup(page)
     await page.route('**/api/rpc/admin/externalNotices/open', (route) => {

@@ -104,6 +104,27 @@ describe('SessionStoreService 标准数据库会话', () => {
     }).pipe(Effect.scoped, Effect.provide(layer())),
   )
 
+  it.effect('设备后台刷新和普通续期改写更新时间，不能延长无活动记录的旧会话', () =>
+    Effect.gen(function* () {
+      const { db, store, userId, session } = yield* fixture
+      const input = session()
+      yield* store.seedSession({ ...input, expiresAt: input.createdAt.add({ hours: 1 }) })
+      assert.isTrue(yield* store.bindDevice(input.id, 'key'))
+      yield* TestClock.adjust('14 minutes')
+      assert.isTrue(yield* store.advanceDeviceRefreshSlot(input.id, 1))
+      yield* db.use((d) =>
+        d
+          .update(sessions)
+          .set({ expiresAt: instantToDate(input.createdAt.add({ hours: 2 })) })
+          .where(eq(sessions.id, input.id)),
+      )
+      yield* TestClock.adjust('1 minute')
+      assert.isFalse(yield* store.hasActiveSession(input.id, userId, { lock: true }))
+      assert.isNull(yield* store.recordActivity(input.id, userId, true))
+      assert.isFalse(yield* store.advanceDeviceRefreshSlot(input.id, 2))
+    }).pipe(Effect.scoped, Effect.provide(layer())),
+  )
+
   it.effect('到期边界即拒绝读取、绑定和刷新，不依赖后台删除', () =>
     Effect.gen(function* () {
       const { db, store, userId, session } = yield* fixture
@@ -121,6 +142,8 @@ describe('SessionStoreService 标准数据库会话', () => {
       assert.isNull(yield* store.findSessionByToken(bound.token))
       assert.isFalse(yield* store.hasActiveSession(bound.id, userId))
       assert.isFalse(yield* store.hasActiveSession(bound.id, userId, { lock: true }))
+      assert.isNull(yield* store.recordActivity(bound.id, userId, true))
+      assert.isNull(yield* store.recordActivity(plain.id, userId, false))
       assert.isFalse(yield* store.bindDevice(plain.id, 'key'))
       assert.isNull(yield* store.getDeviceBinding(bound.id))
       assert.isFalse(yield* store.advanceDeviceRefreshSlot(bound.id, 4))
@@ -246,6 +269,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 真实会话并发', () => {
 
   for (const [action, title] of [
     ['approve', '审批复核'],
+    ['activity', '记录操作'],
     ['bind', '绑定设备'],
     ['refresh', '更新刷新序号'],
   ] as const) {
@@ -270,6 +294,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 真实会话并发', () => {
           db.use((d) => d.select({ id: sessions.id }).from(sessions).where(sameId).for('update')),
           {
             approve: store.hasActiveSession(input.id, userId, { lock: true }),
+            activity: store.recordActivity(input.id, userId, false).pipe(Effect.map(Boolean)),
             bind: store.bindDevice(input.id, 'test-key'),
             refresh: store.advanceDeviceRefreshSlot(input.id, 1),
           }[action],

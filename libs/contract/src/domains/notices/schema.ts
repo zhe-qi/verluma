@@ -64,6 +64,9 @@ export const NoticeIdInputSchema = z.object({
 })
 
 export const NoticeVersionSchema = z.string().regex(/^[a-f0-9]{64}$/)
+export const PublishNoticeInputSchema = NoticeIdInputSchema.extend({
+  expectedVersion: NoticeVersionSchema.meta({ description: '确认发布时预览的公告版本' }),
+})
 export const NoticeDetailSchema = NoticeSchema.extend({
   version: NoticeVersionSchema.meta({ description: '编辑时用于并发校验的公告版本' }),
 })

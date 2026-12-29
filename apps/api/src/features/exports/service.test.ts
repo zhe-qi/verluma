@@ -173,6 +173,45 @@ describe('exports 服务失败路径回归', () => {
     return { inbox, sse }
   }
 
+  effectIt.effect('新建拒绝非法或未知筛选，合法筛选只冻结匹配行', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const jobs = db.use((d) =>
+            d.select({ id: exportJobs.id }).from(exportJobs).orderBy(exportJobs.id),
+          )
+          const before = yield* jobs
+          const invalid: Record<string, string | boolean>[] = [
+            { status: 'enabled' },
+            { status: 'active', unknown: true },
+            { keyword: '   ' },
+          ]
+          for (const filters of invalid) {
+            const error = yield* Effect.flip(
+              createExportJob({ jobType: 'dicts', format: 'csv', filters }),
+            )
+            assert.strictEqual(error.code, 'UNPROCESSABLE_ENTITY')
+          }
+          assert.deepEqual(yield* jobs, before)
+          yield* db.executeRows(sql`INSERT INTO dict_types(code, name, status)
+        VALUES ('wf_selected', '筛选一', 'active'), ('wf_ignored', '筛选二', 'disabled')`)
+          const valid = yield* createExportJob({
+            jobType: 'dicts',
+            format: 'csv',
+            filters: { status: 'active', keyword: '  wf_  ' },
+          })
+          assert.deepEqual(valid.filters, { status: 'active', keyword: 'wf_' })
+          const generated = yield* executeExportJob(
+            { exportJobId: valid.id, protocolVersion: 1 },
+            'filtered',
+          )
+          assert.strictEqual(generated.rowCount, 1)
+        }),
+      )
+      .pipe(Effect.provide(buildTestLayer([], makeSseHarness()))),
+  )
+
   effectIt.effect('无法登记投递意图时回滚导出任务', () =>
     Effect.gen(function* () {
       const db = yield* DbService

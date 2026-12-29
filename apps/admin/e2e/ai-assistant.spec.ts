@@ -826,6 +826,55 @@ async function chooseModel(page: Page, label: string) {
   await expect(drawer(page).getByRole('button', { name: '选择模型' })).toContainText(label)
 }
 
+test('AI Agent 首帧显示欢迎页和有权限的推荐任务，不等模型和会话列表', async ({ page }) => {
+  await installAiApi(page, ['ai:use', 'user:read'], [])
+  const modelsReady = Promise.withResolvers<void>()
+  const historyReady = Promise.withResolvers<void>()
+  await page.route('**/api/rpc/admin/ai/listModels', async (route) => {
+    await modelsReady.promise
+    await route.fallback()
+  })
+  await page.route('**/api/rpc/admin/ai/listConversations', async (route) => {
+    await historyReady.promise
+    await route.fallback()
+  })
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const home = document.querySelector('[data-ai-mode="home"]')
+      if (home) {
+        document.documentElement.dataset.firstAgentFrame = home.textContent
+        observer.disconnect()
+      }
+    })
+    observer.observe(document, { childList: true, subtree: true })
+  })
+  try {
+    await page.goto('/ai-agent')
+    const home = drawer(page)
+    await expect(home).toBeVisible({ timeout: 15_000 })
+    const first = await page.locator('html').getAttribute('data-first-agent-frame')
+    expect(first).toContain('今天想处理什么？')
+    expect(first).toContain('推荐任务')
+    await expect(home.getByRole('heading', { name: '今天想处理什么？' })).toBeVisible()
+    await expect(home.getByRole('button', { name: /看板分析/ })).toBeVisible()
+    await expect(home.getByRole('button', { name: /权限排查|公告助手/ })).toHaveCount(0)
+    await expect(prompt(page)).toBeVisible()
+    await expect(home.getByText('加载中…')).toHaveCount(0)
+    modelsReady.resolve()
+    await expect(home.getByText('快速模型')).toBeVisible()
+    await expect(home.getByRole('heading', { name: '推荐任务' })).toBeVisible()
+    await expect(home.getByText('加载中…')).toHaveCount(0)
+    await expect(home.getByRole('button', { name: '发送' })).toBeDisabled()
+  } finally {
+    modelsReady.resolve()
+    historyReady.resolve()
+  }
+  await expect(prompt(page)).toBeEnabled()
+  await expect(drawer(page).getByRole('heading', { name: '推荐任务' })).toBeVisible()
+  expect(mock.entered.filter((entry) => entry === 'listConversations:')).toHaveLength(1)
+  expect(mock.calls).toHaveLength(0)
+})
+
 test('AI Agent 推荐任务按权限轮换，预填草稿并可恢复最近会话', async ({ page }) => {
   await installAiApi(page, [
     'ai:use',

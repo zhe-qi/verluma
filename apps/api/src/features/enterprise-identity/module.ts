@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer } from 'effect'
+import { Clock, Effect, Layer, Option } from 'effect'
 
 import { enterpriseEventPlugin } from '#http/plugins/enterprise-events.plugin'
 import { loadEnterpriseConfig, type EnterpriseJob as Job } from '#infra/enterprise-config'
@@ -6,14 +6,16 @@ import { openCredentials, type CredentialKeyring } from '#infra/enterprise-crede
 import { consumeDingTalkEvents } from '#infra/enterprise-dingtalk-stream'
 import { consumeFeishuEvents } from '#infra/enterprise-feishu-stream'
 import { makeEnterpriseLogin } from '#infra/enterprise-login'
-import { type AppEnv } from '#infra/env'
+import { EnvService, type AppEnv } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
+import { appError } from '#shared/errors'
 import type { ModuleManifest } from '#shared/module-manifest'
 import { CurrentTenant, tenantScopedKey } from '#shared/tenant'
 
 import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
 import { drainEnterpriseEvents, enqueueEnterpriseEvent } from './notifications.ts'
 import { enterpriseLoginEligibility } from './queries.ts'
+import { assertUnmappedDepartment } from './repo.ts'
 import { approvedSource, reconcileEnterprise, type DirectoryReader } from './service.ts'
 
 const startStream = Effect.fnUntraced(function* (job: Job, keyring: CredentialKeyring) {
@@ -46,11 +48,14 @@ export const runEnterpriseJob = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       if ('intervalSeconds' in job && (job.dingtalkStream || job.feishuStream)) {
         yield* Effect.forkScoped(
-          startStream(job, keyring).pipe(
-            Effect.catch(() =>
-              Effect.logWarning('企业事件接收已停止，保留定时核对', {
-                connectorId: job.connectorId,
-              }),
+          Effect.forever(
+            startStream(job, keyring).pipe(
+              Effect.catch(() =>
+                Effect.logWarning('企业事件连接连续失败，30 秒后重新读取凭证并恢复，保留定时核对', {
+                  connectorId: job.connectorId,
+                }),
+              ),
+              Effect.andThen(Effect.sleep('30 seconds')),
             ),
           ),
         )
@@ -139,6 +144,35 @@ function workerLayer(env: AppEnv) {
   )
 }
 
+const departmentReference = Effect.gen(function* () {
+  let tenantId = Option.getOrUndefined(yield* Effect.serviceOption(CurrentTenant))?.tenantId
+  if (!tenantId) {
+    const file = Option.getOrUndefined(
+      yield* Effect.serviceOption(EnvService),
+    )?.ENTERPRISE_SYNC_CONFIG_FILE
+    if (!file) {
+      return undefined
+    }
+    const config = yield* loadEnterpriseConfig(file).pipe(
+      Effect.mapError(() =>
+        appError('VALIDATION_ERROR', undefined, { why: '企业同步配置不可用，请先核对部门映射' }),
+      ),
+    )
+    const tenants = new Set(config.jobs.map((job) => job.tenantId))
+    tenantId = config.tenantId ?? (tenants.size === 1 ? config.jobs[0]?.tenantId : undefined)
+    if (!tenantId) {
+      return yield* appError('VALIDATION_ERROR', undefined, {
+        why: '企业同步缺少明确的管理租户，无法核对部门映射',
+      })
+    }
+  }
+  const selected = tenantId
+  return {
+    tenantId: selected,
+    assertUnused: (id: string) => assertUnmappedDepartment(selected, id),
+  }
+})
+
 export const moduleManifest = {
   id: 'enterprise-identity',
   registry: { bindings: ['admin:enterprise-identity'] },
@@ -155,6 +189,7 @@ export const moduleManifest = {
     'libs/db/src/schema/enterprise-identity*.ts',
   ],
   contributes: {
+    departmentReference,
     auth: (env) => makeEnterpriseLogin(env, enterpriseLoginEligibility),
     layers: [workerLayer],
     httpPlugins: [enterpriseEventPlugin],

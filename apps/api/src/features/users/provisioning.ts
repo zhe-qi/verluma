@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 
 import { appError } from '#shared/errors'
-import { hashPasswordEffect } from '#shared/password'
+import { hashNewPassword } from '#shared/password'
 import { EmailSchema, UsernameSchema } from '@verluma/contract'
 
 /** 在写事务前准备新账号与凭据所需的值，角色及部门仍由调用方校验。 */
@@ -21,7 +21,7 @@ export const prepareUserProvisioning = Effect.fn('users.prepareProvisioning')(fu
     return yield* appError('VALIDATION_ERROR', undefined, { why: '开户邮箱格式非法' })
   }
 
-  const passwordHash = yield* hashPasswordEffect(input.password)
+  const passwordHash = yield* hashNewPassword(input.password, 'password')
   return {
     user: {
       username: username.data,

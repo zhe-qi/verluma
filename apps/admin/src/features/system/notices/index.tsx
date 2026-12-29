@@ -43,6 +43,7 @@ import {
   CreateNoticeBaseSchema,
   type Notice,
   type NoticeSummary,
+  type NoticeDetail,
   type NoticeStatus,
   type NoticeType,
 } from '@verluma/contract'
@@ -62,10 +63,11 @@ const draftFields = CreateNoticeBaseSchema.pick({ title: true, content: true }).
 
 type PendingActionKind = 'submit' | 'publish' | 'revoke' | 'delete'
 
-interface PendingAction {
-  readonly kind: PendingActionKind
-  readonly notice: NoticeSummary
-}
+type PublishAction =
+  | { kind: 'publish'; notice: NoticeDetail }
+  | { kind: 'submit'; notice: NoticeSummary }
+
+type PendingAction = PublishAction | { kind: 'revoke' | 'delete'; notice: NoticeSummary }
 
 const CONFIRM_META: Record<
   PendingActionKind,
@@ -179,11 +181,11 @@ export function NoticesPage() {
   const notice = detail.isSuccess && !detail.isFetching ? detail.data : null
 
   const publishMutation = useMutation({
-    mutationFn: async ({ kind, notice }: PendingAction) => {
+    mutationFn: async ({ kind, notice }: PublishAction) => {
       if (kind === 'submit') {
         await submitBusinessApproval(queryClient, 'notice.publish', notice.id)
       } else {
-        await orpcClient.notices.publish({ id: notice.id })
+        await orpcClient.notices.publish({ id: notice.id, expectedVersion: notice.version })
       }
     },
     onSuccess: (_, action) => {
@@ -193,9 +195,12 @@ export function NoticesPage() {
       setPendingAction(null)
       invalidateNoticeQueries(queryClient)
     },
-    onError: (err) => {
+    onError: (err, action) => {
       invalidateNoticeQueries(queryClient)
       setPendingAction(null)
+      if (action.kind === 'publish') {
+        openDetail(action.notice)
+      }
       applyServerError(err)
     },
   })
@@ -237,7 +242,7 @@ export function NoticesPage() {
     setFormOpen(true)
   }
 
-  function requestAction(kind: PendingActionKind, notice: NoticeSummary) {
+  function requestAction(kind: Exclude<PendingActionKind, 'publish'>, notice: NoticeSummary) {
     setPendingAction({ kind, notice })
   }
 
@@ -246,9 +251,9 @@ export function NoticesPage() {
     openEditDialog(notice)
   }
 
-  function handlePublishFromDetail(notice: NoticeSummary) {
+  function handlePublishFromDetail(notice: NoticeDetail) {
     detailDrawer.drawerProps.onOpenChange(false)
-    requestAction(approvalRequired ? 'submit' : 'publish', notice)
+    setPendingAction(approvalRequired ? { kind: 'submit', notice } : { kind: 'publish', notice })
   }
 
   function handleRevokeFromDetail(notice: NoticeSummary) {
@@ -395,7 +400,9 @@ export function NoticesPage() {
                                   : m.notices_action_publish(),
                                 icon: Send,
                                 onClick: () =>
-                                  requestAction(approvalRequired ? 'submit' : 'publish', notice),
+                                  approvalRequired
+                                    ? requestAction('submit', notice)
+                                    : openDetail(notice),
                               },
                             ]
                           : []),

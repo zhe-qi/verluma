@@ -37,9 +37,13 @@ pnpm verify --changed
 
 ### 修改数据库
 
-CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 `generate` 只读预演比对 Schema 与迁移快照，只有 `no_changes` 通过。它不连接目标库，也不能判断手写 SQL 是否已在生产执行。若有差异，运行 `pnpm --filter @verluma/db db:generate` 并审查 SQL 和快照，再用 `pnpm --filter @verluma/db db:check-ddl` 检查 DDL。
+模板仓和新工程的空库基线按 `init`、`custom`、`comment` 依次创建结构、执行自定义 SQL、写入已安装模块的全部中文注释。已有工程保留原迁移和账本，只追加增量。
 
-运行 `pnpm test libs/db/src`。每个派生工程都保留 [db.test.ts](../libs/db/src/db.test.ts)，用 PGlite 执行本项目的真实迁移文件，验证表和字段注释、时间精度、重复写入种子数据的结果，以及非特权账号下的租户隔离。涉及多连接或行锁时，还要[使用真实 PostgreSQL](#可选的真实服务)。
+CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 `generate` 只读预演比对 Schema 与迁移快照，只有 `no_changes` 通过。它不连接目标库，也不能判断手写 SQL 是否已在生产执行。若有差异，运行 `pnpm --filter @verluma/db db:generate` 并审查 SQL 和快照。
+
+审查结构迁移后或仅改注释时，运行 `pnpm --filter @verluma/db db:comments:generate`。它在内存 PGlite 中重放本地迁移，与 `*.comments.ts` 比对，有差异时才追加注释迁移。最后用 `pnpm --filter @verluma/db db:check-ddl` 检查 DDL。
+
+运行 `pnpm test libs/db/src`。每个派生工程都保留 [db.test.ts](../libs/db/src/db.test.ts)，用 PGlite 从空库执行本项目的真实迁移，直接检查表、列和枚举的注释差异为零，再验证时间精度、重复写入种子数据的结果和非特权账号下的租户隔离。涉及多连接或行锁时，还要[使用真实 PostgreSQL](#可选的真实服务)。
 
 <!-- module:exports -->
 

@@ -83,7 +83,7 @@ import {
   reconcileStaleImportJobs,
 } from './tasks.ts'
 
-const IMPORT_PASSWORD = 'ImportPass#123'
+const IMPORT_PASSWORD = 'ImportPass#1234'
 
 interface SseHarness {
   readonly events: SseEventMessage[]

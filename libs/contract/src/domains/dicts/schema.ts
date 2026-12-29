@@ -188,17 +188,27 @@ export const UpdateDictItemInputSchema = z
   })
 export type UpdateDictItemInput = z.infer<typeof UpdateDictItemInputSchema>
 
-export const MoveDictItemInputSchema = z
-  .object({
-    dictTypeId: dictItemFields.dictTypeId,
-    id: UuidSchema.meta({ description: '要移动的字典项 ID' }),
-    targetId: UuidSchema.meta({ description: '参照字典项 ID' }),
-    placement: z.enum(['before', 'after']).meta({ description: '移到参照项之前或之后' }),
-  })
-  .refine(({ id, targetId }) => id !== targetId, {
-    path: ['targetId'],
-    message: '参照项不能是要移动的字典项',
-  })
+const moveItemFields = {
+  dictTypeId: dictItemFields.dictTypeId,
+  id: UuidSchema.meta({ description: '要移动的字典项 ID' }),
+}
+
+export const MoveDictItemInputSchema = z.union([
+  z
+    .strictObject({
+      ...moveItemFields,
+      targetId: UuidSchema.meta({ description: '参照字典项 ID' }),
+      placement: z.enum(['before', 'after']).meta({ description: '移到参照项之前或之后' }),
+    })
+    .refine(({ id, targetId }) => id !== targetId, {
+      path: ['targetId'],
+      message: '参照项不能是要移动的字典项',
+    }),
+  z.strictObject({
+    ...moveItemFields,
+    position: z.int32().positive().meta({ description: '移动后在整个字典中的位置，从 1 开始' }),
+  }),
+])
 export type MoveDictItemInput = z.infer<typeof MoveDictItemInputSchema>
 
 export const MoveDictItemOutputSchema = z.object({ moved: z.literal(true) })

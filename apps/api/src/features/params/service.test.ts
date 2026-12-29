@@ -147,9 +147,17 @@ describe('系统参数 PATCH 行锁回归', () => {
               assert.include(error, { code: 'INVALID_PARAM_VALUE', status: 422 })
             }
             const param = yield* createParam({ ...input, value: '365' })
-            const error = yield* Effect.flip(updateParam({ id: param.id, valueType: 'string' }))
+            const error = yield* Effect.flip(
+              updateParam({
+                id: param.id,
+                expectedUpdatedAt: param.updatedAt,
+                valueType: 'string',
+              }),
+            )
             assert.include(error, { code: 'INVALID_PARAM_VALUE', status: 422 })
-            const invalid = yield* Effect.flip(updateParam({ id: param.id, value: '1e3' }))
+            const invalid = yield* Effect.flip(
+              updateParam({ id: param.id, expectedUpdatedAt: param.updatedAt, value: '1e3' }),
+            )
             assert.include(invalid, { code: 'INVALID_PARAM_VALUE', status: 422 })
             const db = yield* DbService
             const [saved] = yield* db.use((d) =>
@@ -186,7 +194,12 @@ describe('系统参数 PATCH 行锁回归', () => {
           )
           assert.isDefined(param)
           assert.deepEqual(yield* getPublicStartupParams(), { siteName: null })
-          yield* updateParam({ id: param!.id, isPublic: true, value: ' 新站名 ' })
+          const saved = yield* updateParam({
+            id: param!.id,
+            expectedUpdatedAt: param!.updatedAt.toString(),
+            isPublic: true,
+            value: ' 新站名 ',
+          })
           assert.deepEqual(yield* getPublicStartupParams(), { siteName: '新站名' })
           assert.include(
             (yield* listPublicParams()).items.map((item) => item.key),
@@ -208,9 +221,11 @@ describe('系统参数 PATCH 行锁回归', () => {
             ['sys.site_name'],
           )
           assert.isUndefined(next.nextCursor)
-          const error = yield* Effect.flip(updateParam({ id: param!.id, value: '   ' }))
+          const error = yield* Effect.flip(
+            updateParam({ id: param!.id, expectedUpdatedAt: saved.updatedAt, value: '   ' }),
+          )
           assert.propertyVal(error, 'code', 'INVALID_PARAM_VALUE')
-          yield* updateParam({ id: param!.id, isPublic: false })
+          yield* updateParam({ id: param!.id, expectedUpdatedAt: saved.updatedAt, isPublic: false })
           assert.notInclude(
             (yield* listPublicParams()).items.map((item) => item.key),
             'sys.site_name',
@@ -246,7 +261,11 @@ describe('系统参数 PATCH 行锁回归', () => {
           )
           assert.isDefined(preset)
           assert.isDefined(custom)
-          const updated = yield* updateParam({ id: preset!.id, value: '7' })
+          const updated = yield* updateParam({
+            id: preset!.id,
+            expectedUpdatedAt: preset!.updatedAt.toString(),
+            value: '7',
+          })
           assert.strictEqual(updated.value, '7')
           const error = yield* Effect.flip(removeParam(preset!.id))
           assert.include(error, { code: 'IMMUTABLE_RESOURCE', status: 409 })
@@ -260,7 +279,7 @@ describe('系统参数 PATCH 行锁回归', () => {
       ),
   )
 
-  it.effect('更新可附带修订时间，旧修订重试不得覆盖刚刚保存的值', () =>
+  it.effect('更新必须附带修订时间，旧修订重试不得覆盖刚刚保存的值', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -273,11 +292,13 @@ describe('系统参数 PATCH 行锁回归', () => {
           )
           const target = { id: original!.id, expectedUpdatedAt: original!.updatedAt.toString() }
           assert.isFalse(UpdateParamInputSchema.safeParse(target).success)
+          const form = { id: target.id, value: original!.value, description: '乙只改说明' }
+          assert.isFalse(UpdateParamInputSchema.safeParse(form).success)
           const saved = yield* updateParam(
             UpdateParamInputSchema.parse({ ...target, value: '用户确认' }),
           )
           const stale = yield* Effect.flip(
-            updateParam(UpdateParamInputSchema.parse({ ...target, value: '迟到' })),
+            updateParam(UpdateParamInputSchema.parse({ ...target, ...form })),
           )
           assert.include(stale, { code: 'CONFLICT', status: 409 })
           assert.notEqual(saved.updatedAt, target.expectedUpdatedAt)
@@ -331,17 +352,24 @@ describe('系统参数 PATCH 行锁回归', () => {
                 })
               }),
           })
-          const bad = yield* Effect.exit(updateParam({ id: param!.id, valueType: 'number' })).pipe(
-            Effect.provideService(DbService, tracked),
-          )
+          const bad = yield* Effect.exit(
+            updateParam({
+              id: param!.id,
+              expectedUpdatedAt: param!.updatedAt.toString(),
+              valueType: 'number',
+            }),
+          ).pipe(Effect.provideService(DbService, tracked))
           assert.isTrue(Exit.isFailure(bad))
           if (Exit.isFailure(bad)) {
             assert.propertyVal(Cause.squash(bad.cause), 'code', 'INVALID_PARAM_VALUE')
           }
           assert.deepStrictEqual(steps, ['lock'])
-          const good = yield* updateParam({ id: param!.id, valueType: 'number', value: '42' }).pipe(
-            Effect.provideService(DbService, tracked),
-          )
+          const good = yield* updateParam({
+            id: param!.id,
+            expectedUpdatedAt: param!.updatedAt.toString(),
+            valueType: 'number',
+            value: '42',
+          }).pipe(Effect.provideService(DbService, tracked))
           assert.strictEqual(good.valueType, 'number')
           assert.strictEqual(good.value, '42')
           assert.deepStrictEqual(steps, ['lock', 'lock', 'update'])

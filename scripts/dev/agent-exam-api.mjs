@@ -91,6 +91,7 @@ function client(base, user) {
     },
     notices: {
       create: call('notices/create'),
+      getById: call('notices/getById'),
       publish: call('notices/publish'),
       revoke: call('notices/revoke'),
     },

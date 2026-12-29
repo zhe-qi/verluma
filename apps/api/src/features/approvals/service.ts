@@ -48,7 +48,7 @@ import {
   signalTask,
   executeTask,
 } from './ports.ts'
-import { assertInstanceReadable } from './queries.ts'
+import { assertInstanceReadable, snapshotDeadline, snapshotExpired } from './queries.ts'
 import { approvalRepo, type InstanceRow, type NodeRow, type VersionRow } from './repo.ts'
 
 const invalid = (reason: string) => appError('UNPROCESSABLE_ENTITY', { reason })
@@ -337,6 +337,10 @@ const advance = Effect.fnUntraced(function* (
   version: VersionRow,
   after?: { stepId: string; outcome: 'approve' | 'reject' },
 ) {
+  const deadline = yield* snapshotDeadline(instance)
+  if (snapshotExpired(deadline, yield* currentInstant)) {
+    return yield* finish(instance, 'expired', null)
+  }
   const result = traverse(version.graph, instance.fields, {}, after)
   const repo = yield* repository
   return yield* match(result)
@@ -350,13 +354,17 @@ const advance = Effect.fnUntraced(function* (
           return yield* invalid('节点可用审批人数不足')
         }
         const now = yield* currentInstant
+        const nodeDeadline = now.add({ minutes: step.config.timeoutMinutes ?? 1440 })
         const row = yield* repo.createNode({
           instanceId: instance.id,
           stepId: step.id,
           title: step.title,
           quorum: step.config.quorum,
           status: canAssign ? 'active' : 'rejected',
-          deadlineAt: now.add({ minutes: step.config.timeoutMinutes ?? 1440 }),
+          deadlineAt:
+            deadline && Temporal.Instant.compare(deadline, nodeDeadline) < 0
+              ? deadline
+              : nodeDeadline,
           createdAt: now,
         })
         if (!canAssign) {
@@ -481,8 +489,13 @@ function activeNode(instance: InstanceRow, nodeId: string) {
   }
   return Effect.flatMap(repository, (repo) => repo.node(instance.id, nodeId))
 }
-const beforeDeadline = Effect.fnUntraced(function* (node: NodeRow) {
+const beforeDeadline = Effect.fnUntraced(function* (instance: InstanceRow, node: NodeRow) {
+  // 对升级前已创建且尚未按业务期限截断的节点，也按实际快照复核。
+  const deadline = yield* snapshotDeadline(instance)
   const now = yield* currentInstant
+  if (snapshotExpired(deadline, now)) {
+    return yield* conflict('业务快照已失效，请重新申请')
+  }
   if (node.status !== 'active' || Temporal.Instant.compare(now, node.deadlineAt) >= 0) {
     return yield* conflict('当前节点已经表决或超过截止时间')
   }
@@ -511,7 +524,7 @@ export const vote = Effect.fn('approvals.vote')(function* (
   ) {
     return yield* appError('FORBIDDEN', { action: 'approval:vote' })
   }
-  const now = yield* beforeDeadline(node)
+  const now = yield* beforeDeadline(instance, node)
   if (input.decision === 'reject' && !input.reason?.trim()) {
     return yield* invalid('驳回必须填写理由')
   }
@@ -550,7 +563,7 @@ export const withdraw = Effect.fn('approvals.withdraw')(function* (input: { id: 
     return yield* conflict('当前申请无法撤回')
   }
   const node = yield* activeNode(instance, instance.currentNodeId)
-  yield* beforeDeadline(node)
+  yield* beforeDeadline(instance, node)
   yield* repo.changeNode(node.id, 'withdrawn')
   const awaiting = yield* repo.awaitingVotes(node.id)
   yield* finish(
@@ -578,7 +591,7 @@ export const remind = Effect.fn('approvals.remind')(function* (input: {
     return yield* appError('FORBIDDEN', { action: 'approval:read' })
   }
   const node = yield* activeNode(instance, input.nodeId)
-  const now = yield* beforeDeadline(node)
+  const now = yield* beforeDeadline(instance, node)
   if (
     node.lastRemindedAt &&
     now.epochMilliseconds - node.lastRemindedAt.epochMilliseconds < 60_000
@@ -646,12 +659,16 @@ export const inspectWaitingNode = Effect.fn('approvals.advance')(function* (
   }
   const node = yield* repo.node(instanceId, instance.currentNodeId)
   if (node.status === 'active') {
+    const deadline = yield* snapshotDeadline(instance)
     const now = yield* currentInstant
-    if (Temporal.Instant.compare(now, node.deadlineAt) < 0) {
+    if (!snapshotExpired(deadline, now) && Temporal.Instant.compare(now, node.deadlineAt) < 0) {
       return {
         nodeId: node.id,
         since: node.createdAt.toString(),
-        deadline: node.deadlineAt.toString(),
+        deadline: (deadline && Temporal.Instant.compare(deadline, node.deadlineAt) < 0
+          ? deadline
+          : node.deadlineAt
+        ).toString(),
       }
     }
     yield* repo.changeNode(node.id, 'expired')

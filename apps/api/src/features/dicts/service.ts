@@ -238,8 +238,8 @@ export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDi
   const user = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
-  const { dictTypeId, id, targetId, placement } = input
-  if (id === targetId) {
+  const { dictTypeId, id } = input
+  if ('targetId' in input && id === input.targetId) {
     return yield* appError('BAD_REQUEST')
   }
 
@@ -266,8 +266,7 @@ export const moveDictItem = Effect.fn('dicts.moveItem')(function* (input: MoveDi
           dictTypeId,
           sortOrder: plan.toIndex,
           position: plan.toIndex,
-          targetId,
-          placement,
+          ...('targetId' in input ? { targetId: input.targetId, placement: input.placement } : {}),
         },
       })
       yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(parent.code)))

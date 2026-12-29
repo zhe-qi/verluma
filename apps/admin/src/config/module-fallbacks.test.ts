@@ -74,6 +74,7 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
       onComplete: completeLogin,
     }),
   ).toBeNull()
+  expect(enterpriseIdentity.EnterpriseRecovery({ onDone: apply })).toBeNull()
   expect(completeLogin).not.toHaveBeenCalled()
   expect(apply).not.toHaveBeenCalled()
   expect(enterpriseIdentity.managedSignInLabel()).toBe('')

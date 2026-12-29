@@ -14,6 +14,8 @@ export const EnterpriseMappingSchema = z
     links: z.array(z.strictObject({ subjectId: identifier, userId: UuidSchema })),
     allowCreate: z.boolean(),
     reactivate: z.array(identifier).refine(unique).optional(),
+    releaseHold: z.array(identifier).refine(unique).optional(),
+    excluded: z.array(identifier).refine(unique).optional(),
     rules: z.array(
       z.strictObject({
         id: identifier,
@@ -31,6 +33,8 @@ export const EnterpriseMappingSchema = z
       unique(m.primaryOverrides.map((x) => x.subjectId)) &&
       unique(m.links.map((x) => x.subjectId)) &&
       unique(m.links.map((x) => x.userId)) &&
+      unique([...(m.reactivate ?? []), ...(m.releaseHold ?? []), ...(m.excluded ?? [])]) &&
+      !m.links.some((link) => m.excluded?.includes(link.subjectId)) &&
       unique(m.rules.map((x) => x.id)) &&
       m.rules.every(
         (r) =>
@@ -46,6 +50,10 @@ export const EnterpriseApplicationSchema = z.strictObject({
   appId: identifier,
 })
 export const EnterpriseConnectorSchema = z.strictObject({ id: UuidSchema })
+export const ApproveRecoveryInputSchema = EnterpriseConnectorSchema.extend({
+  subjectId: identifier,
+  requestId: UuidSchema,
+})
 export const PreviewEnterpriseInputSchema = EnterpriseConnectorSchema.extend({
   mapping: EnterpriseMappingSchema,
 })
@@ -85,6 +93,10 @@ export const EnterpriseSyncResultSchema = z.strictObject({
         outcome: z.enum(['applied', 'held', 'skipped']).optional(),
         conflict: z.string().optional(),
         canReactivate: z.boolean().optional(),
+        canReleaseHold: z.boolean().optional(),
+        boundUserId: UuidSchema.optional(),
+        canUnlink: z.boolean().optional(),
+        unlinking: z.boolean().optional(),
         reactivating: z.boolean().optional(),
         manualReview: z
           .array(
@@ -138,6 +150,8 @@ export const EnterpriseInspectionSchema = z.strictObject({
       leaderDepartmentIds: z.array(identifier),
       status: z.enum(['active', 'left', 'out_of_scope']),
       roleIds: z.array(identifier),
+      boundUserId: UuidSchema.optional(),
+      canUnlink: z.boolean().optional(),
     }),
   ),
   capabilities: z.array(

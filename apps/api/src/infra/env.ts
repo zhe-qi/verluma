@@ -5,6 +5,7 @@ import { Context, Effect, Layer } from 'effect'
 import { z } from 'zod'
 
 import { CodeKeySchema } from '@verluma/contract'
+import { loadPasswordBlocklist } from '@verluma/db/password-policy'
 
 const BooleanStringSchema = z.enum(['true', 'false']).transform((value) => value === 'true')
 const ConcreteUrlSchema = z.url().pipe(
@@ -123,13 +124,16 @@ const EnvObjectSchema = z.object({
     .optional(),
   ENTERPRISE_SYNC_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(100),
   ENTERPRISE_EXPANSION_THRESHOLD: z.coerce.number().int().positive().optional(),
-  AUTH_2FA_POLICY: z.enum(['optional', 'super-admin', 'all']).default('optional'),
+  AUTH_2FA_POLICY: z.enum(['disabled', 'optional', 'super-admin', 'all']).default('disabled'),
+  AUTH_PASSWORD_BLOCKLIST_FILE: z.string().trim().min(1).optional(),
   AUTH_2FA_ROLES: z
     .string()
     .default('')
     .transform((value) => (value === '' ? [] : value.split(',')))
     .pipe(z.array(CodeKeySchema)),
   AUTH_DBSC_ENABLED: BooleanStringSchema.default(false),
+  AUTH_SESSION_IDLE_SECONDS: z.coerce.number().int().min(120).max(3600).default(900),
+  AUTH_SESSION_MAX_SECONDS: z.coerce.number().int().min(300).max(86400).default(28800),
 
   // 通用 Webhook HMAC 示例（渠道无关；密钥留空则不注册任何回调渠道，严禁与 BETTER_AUTH_SECRET 复用）
   WEBHOOK_PROVIDER_NAME: z.string().trim().min(1).default('generic'),
@@ -194,6 +198,20 @@ export function isTest(env: RuntimeModeEnv): boolean {
  * API 与 Worker 启动时的环境变量校验；根目录 `.env.example` 提供最小本地配置。
  */
 export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
+  if (env.AUTH_2FA_POLICY === 'disabled' && env.AUTH_2FA_ROLES.length > 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_2FA_ROLES'],
+      message: '指定强制绑定角色前，须将 AUTH_2FA_POLICY 设为 optional、super-admin 或 all',
+    })
+  }
+  if (env.AUTH_SESSION_IDLE_SECONDS > env.AUTH_SESSION_MAX_SECONDS) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['AUTH_SESSION_IDLE_SECONDS'],
+      message: '闲置期限不能超过会话最长存活时间',
+    })
+  }
   if (env.STATE_PROVIDER === 'redis' && !env.REDIS_URL) {
     ctx.addIssue({ code: 'custom', path: ['REDIS_URL'], message: 'Redis 状态后端需要 REDIS_URL' })
   }
@@ -302,12 +320,31 @@ export function parseEnvSchema<S extends z.ZodType>(
 /**
  * 应用环境配置 Effect Service。
  */
-export class EnvService extends Context.Service<EnvService, AppEnv>()('@verluma/api/EnvService') {
-  static layer(source: Record<string, string | undefined> = process.env) {
+export class EnvService extends Context.Service<
+  EnvService,
+  AppEnv & { readonly passwordBlocklist?: ReadonlySet<string> }
+>()('@verluma/api/EnvService') {
+  static fromEnv(env: AppEnv) {
+    const file = env.AUTH_PASSWORD_BLOCKLIST_FILE
+    if (!file) {
+      return Layer.succeed(EnvService, env)
+    }
     return Layer.effect(
       EnvService,
+      Effect.tryPromise({
+        try: async () => ({ ...env, passwordBlocklist: await loadPasswordBlocklist(file) }),
+        catch: () =>
+          new Error(
+            'AUTH_PASSWORD_BLOCKLIST_FILE 无法读取或格式错误，请逐行提供 SHA-256 十六进制摘要',
+          ),
+      }),
+    )
+  }
+
+  static layer(source: Record<string, string | undefined> = process.env) {
+    return Layer.unwrap(
       Effect.try({
-        try: () => EnvService.of(parseEnv(source)),
+        try: () => EnvService.fromEnv(parseEnv(source)),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }),
     )

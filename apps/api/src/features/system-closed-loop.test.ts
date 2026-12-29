@@ -105,7 +105,7 @@ const adminActor: AuthenticatedUser = {
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const CROSS_DEPT_CUSTOM_ROLE_CODE = 'cross_dept_custom_role'
-const IMPORT_PASSWORD = 'ImportPass#123'
+const IMPORT_PASSWORD = 'ImportPass#1234'
 
 describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实种子 + Cedar WASM）', () => {
   let harness: PgliteTestHarness
@@ -153,6 +153,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           'import:create',
           'import:read',
           'export:create',
+          'export:read',
           'user:write',
           'user:read',
           'resource:read',
@@ -209,6 +210,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
             'import:create',
             'import:read',
             'export:create',
+            'export:read',
             'user:write',
             'user:read',
             'resource:read',
@@ -500,7 +502,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     await runWithLayer(
       resetUserPassword({
         id: created.id,
-        newPassword: 'AdminReset#789',
+        newPassword: 'AdminReset#7890',
         mustChangePassword: true,
       }),
     )
@@ -544,15 +546,15 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         new Headers({ authorization: 'Bearer ' + response.headers.get('set-auth-token') }),
       )
     }
-    const readSession = await signIn(created.username, 'AdminReset#789')
+    const readSession = await signIn(created.username, 'AdminReset#7890')
     const session = await Effect.runPromise(readSession)
     expect(session).toMatchObject({ userId: created.id, email: null })
 
     // 管理员重置密码后，当前会话须先完成强制改密，才能更新个人资料。
     await runWithLayer(
       changePassword({
-        currentPassword: 'AdminReset#789',
-        newPassword: 'AfterReset#123',
+        currentPassword: 'AdminReset#7890',
+        newPassword: 'AfterReset#1234',
         revokeOtherSessions: true,
       }),
       userActor,
@@ -636,7 +638,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           username: 'batch_u1',
           name: '批量用户1',
           email: 'batch_u1@verluma.dev',
-          password: 'BatchPass#123',
+          password: 'BatchPass#12345',
           mustChangePassword: true,
           departmentId: DEPT_RD_ID,
           roleIds: [],
@@ -650,7 +652,7 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
           username: 'batch_u2',
           name: '批量用户2',
           email: 'batch_u2@verluma.dev',
-          password: 'BatchPass#123',
+          password: 'BatchPass#12345',
           mustChangePassword: true,
           departmentId: DEPT_RD_ID,
           roleIds: [],
@@ -660,8 +662,8 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     )
 
     const readBatchSessions = Effect.all([
-      await signIn(u1.username, 'BatchPass#123'),
-      await signIn(u2.username, 'BatchPass#123'),
+      await signIn(u1.username, 'BatchPass#12345'),
+      await signIn(u2.username, 'BatchPass#12345'),
     ])
     expect(await Effect.runPromise(readBatchSessions)).toMatchObject([
       { userId: u1.id },
@@ -1261,12 +1263,19 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
         actor,
       )
     const job = await create()
+    const forged = await runWithLayer(
+      Effect.flip(
+        createExportJob({
+          jobType: 'users',
+          format: 'csv',
+          filters: { keyword: 'scope_export_', _exportScope: 'ALL' },
+        }),
+      ),
+      actor,
+    )
+    expect(forged.code).toBe('UNPROCESSABLE_ENTITY')
     const later = await runWithLayer(
-      createExportJob({
-        jobType: 'users',
-        format: 'csv',
-        filters: { keyword: 'scope_export_', _exportScope: { version: 2, plan: { kind: 'ALL' } } },
-      }),
+      createExportJob({ jobType: 'users', format: 'csv', filters: { keyword: 'scope_export_' } }),
       actor,
     )
     expect(later.filters).toEqual({ keyword: 'scope_export_' })

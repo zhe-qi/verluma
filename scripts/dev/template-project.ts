@@ -52,7 +52,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('printing') ? [] : ['@verluma/typst']),
     ...(selected.has('exports')
       ? []
-      : ['@verluma/excelize', '@verluma/csv', 'fflate', 'string-width', 'saxes']),
+      : ['@verluma/excelize', '@verluma/csv', 'fflate', 'string-width']),
+    ...(selected.has('exports') || selected.has('enterprise-identity') ? [] : ['saxes']),
   ]
   switch (path) {
     case 'apps/admin/messages/en.json':

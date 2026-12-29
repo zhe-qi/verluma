@@ -15,6 +15,7 @@ import { ExternalAuthority } from '#infra/external-authority'
 import { parseExternalConfig } from '#infra/external-config'
 import { makeExternalOAuth } from '#infra/external-oauth'
 import { registerExternalClients } from '#infra/external-register'
+import { SessionStoreService } from '#infra/session-store'
 import { setUserDepartment } from '#shared/scope-strategy'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
@@ -97,6 +98,7 @@ it.skipIf(!hasDepartmentScope)(
         Layer.provideMerge(
           Layer.mergeAll(
             harness.dbLayer,
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
             AuthzService.layer,
             AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
             redisLayerStub(),

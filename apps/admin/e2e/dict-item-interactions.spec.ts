@@ -110,10 +110,9 @@ test('指针拖动立即改变顺序，请求失败后按服务端顺序恢复',
     await release.promise
     await route.abort('failed')
   })
-  const handle = drawer.getByRole('img', { name: '调整排序：CHARLIE' })
-  await handle.click()
-  await expect(page.getByRole('menu')).toHaveCount(0)
+  const handle = drawer.getByRole('button', { name: '调整排序：CHARLIE' })
   await handle.dragTo(rows.first(), { targetPosition: { x: 60, y: 3 } })
+  await expect(page.getByRole('spinbutton')).toHaveCount(0)
   expect((await requestReceived).postDataJSON()).toMatchObject({
     json: { dictTypeId, id: items[2]!.id, targetId: items[0]!.id, placement: 'before' },
   })
@@ -141,7 +140,7 @@ test('连续拖动同一行两次，第二次立即显示，刷新后顺序一�
     items.splice(target + Number(input.placement === 'after'), 0, moved!)
     await route.fulfill({ json: { json: { moved: true } } })
   })
-  const handle = drawer.getByRole('img', { name: '调整排序：ALPHA' })
+  const handle = drawer.getByRole('button', { name: '调整排序：ALPHA' })
   async function dragAfter(index: number) {
     const target = rows.nth(index)
     const height = await target.evaluate((row) => row.clientHeight)
@@ -172,6 +171,44 @@ test('超过 50 项时可翻页，再次打开同一字典从第一页开始', a
   await expect(rows.first()).toContainText('VALUE_0')
 })
 
+test('第 51 项可用键盘移到首位，也可点击移回单独一页', async ({ page }) => {
+  const values = Array.from({ length: 51 }, (_, index) => `value_${index}`)
+  const { drawer, rows, items } = await openItems(page, values)
+  const last = items[50]!
+  const moves: number[] = []
+  await page.route('**/api/rpc/admin/dicts/moveItem', (route) => {
+    const { json } = route.request().postDataJSON()
+    expect(json).toEqual({ dictTypeId, id: last.id, position: moves.length ? 51 : 1 })
+    moves.push(json.position)
+    items.splice(items.indexOf(last), 1)
+    items.splice(json.position - 1, 0, last)
+    return route.fulfill({ json: { json: { moved: true } } })
+  })
+  await drawer.getByRole('button', { name: '下一页' }).click()
+  await expect(rows).toHaveCount(1)
+  const move = drawer.getByRole('button', { name: '调整排序：VALUE_50' })
+  await expect(move).toBeVisible()
+  await move.press('Enter')
+  const position = page.getByRole('spinbutton', { name: '目标位置（1–51）' })
+  await expect(position).toHaveValue('51')
+  await position.fill('52')
+  await position.press('Enter')
+  await expect(position).toBeVisible()
+  expect(moves).toEqual([])
+  await position.fill('1')
+  await position.press('Enter')
+  await expect(rows.first()).toContainText('VALUE_50')
+  await expect(rows).toHaveCount(50)
+  await expect(page.getByText('「VALUE_50」已移至第 1 位。')).toBeVisible()
+  await move.click()
+  await expect(position).toHaveValue('1')
+  await position.fill('51')
+  await page.getByRole('button', { name: '确认', exact: true }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('VALUE_50')
+  expect(moves).toEqual([1, 51])
+})
+
 test('断网排序失败后恢复原顺序，重连只刷新数据', async ({ page }) => {
   const { drawer, rows } = await openItems(page)
   let writes = 0
@@ -182,7 +219,7 @@ test('断网排序失败后恢复原顺序，重连只刷新数据', async ({ pa
 
   await page.evaluate(() => window.dispatchEvent(new Event('offline')))
   await drawer
-    .getByRole('img', { name: '调整排序：CHARLIE' })
+    .getByRole('button', { name: '调整排序：CHARLIE' })
     .dragTo(rows.nth(1), { targetPosition: { x: 60, y: 3 } })
   await expect.poll(() => writes).toBe(1)
   await expect(rows.last()).toContainText('CHARLIE')
@@ -211,5 +248,6 @@ test('只读账号可以查看多条字典项，表格隐藏写入操作', async
   const { drawer, rows } = await openItems(page, ['alpha', 'bravo'], 'member')
   await expect(rows.nth(1)).toContainText('BRAVO')
   await expect(drawer.getByRole('img', { name: /调整排序/ })).toHaveCount(0)
+  await expect(drawer.getByRole('button', { name: /调整排序/ })).toHaveCount(0)
   await expect(drawer.getByRole('button', { name: /编辑字典项|删除字典项/ })).toHaveCount(0)
 })

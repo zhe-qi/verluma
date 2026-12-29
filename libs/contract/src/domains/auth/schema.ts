@@ -78,6 +78,10 @@ export type StepUpInput = z.infer<typeof StepUpInputSchema>
 export const StepUpOutputSchema = z.object({ proof: challenge })
 
 export const AuthMeOutputSchema = z.object({
+  twoFactorAvailable: z
+    .boolean()
+    .optional()
+    .meta({ description: '当前账号是否开放两步验证设置，未返回时关闭' }),
   twoFactorRequired: z
     .boolean()
     .optional()
@@ -136,7 +140,7 @@ export const ChangePasswordInputSchema = z.object({
     .min(1)
     .max(128)
     .meta({ description: '当前登录密码（用于二次确认身份）' }),
-  newPassword: PasswordSchema.meta({ description: '新登录密码（8~128 位）' }),
+  newPassword: PasswordSchema.meta({ description: '新登录密码（15~128 位）' }),
   revokeOtherSessions: z
     .boolean()
     .default(true)

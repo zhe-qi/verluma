@@ -60,7 +60,7 @@ export const contract = {
 
   update: audited(
     adminProcedure('department:write')
-      .errors(departmentWriteErrors)
+      .errors({ ...departmentWriteErrors, ...departmentRemoveErrors })
       .meta(
         contractRoute({
           method: 'PATCH',

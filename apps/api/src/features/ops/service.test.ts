@@ -2,18 +2,22 @@ import { assert, describe, it } from '@effect/vitest'
 import { Clock, Effect, Layer } from 'effect'
 import { afterAll, beforeAll } from 'vitest'
 
+import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
+import { WebhookService } from '#infra/webhook.layer'
+import { appError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
-import { webhookEvents } from '@verluma/db/schema'
+import { auditLayerStub, createHatchetStub, redisLayerStub } from '#testing/stubs/index'
+import { outboxEvents, webhookEvents } from '@verluma/db/schema'
 import { SEED_IDS } from '@verluma/db/seed'
 
 import {
   getRuntimeStatus,
   invalidateAuthzCache,
   listCacheKeys,
+  replayWebhookEvent,
   listWebhookEvents,
 } from './service.ts'
 
@@ -77,6 +81,51 @@ describe('管理运维服务', () => {
     })
     afterAll(async () => {
       await harness.close()
+    })
+
+    it.effect('审计失败回滚重放预留与发件箱，重试提交后只派发一次', () => {
+      const hatchet = createHatchetStub()
+      const layer = WebhookService.layer({ onProcess: () => Effect.void }).pipe(
+        Layer.provide(Layer.merge(harness.dbLayer, hatchet.layer)),
+      )
+      return Effect.gen(function* () {
+        const db = yield* DbService
+        const receivedAt = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+        const [event] = yield* db.use((d) =>
+          d
+            .insert(webhookEvents)
+            .values({
+              provider: 'audit',
+              merchantAccount: 'test',
+              eventId: 'atomic-replay',
+              status: 'failed',
+              attempts: 5,
+              payload: {},
+              receivedAt,
+            })
+            .returning(),
+        )
+        const replay = replayWebhookEvent(event!.id)
+        const error = yield* Effect.flip(
+          replay.pipe(
+            Effect.provideService(AuditService, {
+              record: () => appError('INTERNAL_SERVER_ERROR'),
+            }),
+          ),
+        )
+        assert.equal(error.code, 'INTERNAL_SERVER_ERROR')
+        assert.isEmpty(hatchet.controller.enqueued)
+        assert.equal(yield* db.use((d) => d.$count(outboxEvents)), 0)
+        assert.deepEqual(yield* db.use((d) => d.select().from(webhookEvents)), [event])
+        assert.equal((yield* replay).outcome, 'queued')
+        assert.equal((yield* Effect.flip(replay)).code, 'STATE_TRANSITION_CONFLICT')
+        assert.equal(yield* db.use((d) => d.$count(outboxEvents)), 1)
+        assert.lengthOf(hatchet.controller.enqueued, 1)
+      }).pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(Layer.mergeAll(layer, harness.dbLayer, auditLayerStub())),
+        Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+      )
     })
 
     it.effect('按契约排序字段和方向分页', () =>

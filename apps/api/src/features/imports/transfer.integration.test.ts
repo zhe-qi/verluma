@@ -43,7 +43,7 @@ import { executeImportJob } from './tasks.ts'
 const url = process.env['VERLUMA_TEST_IMPORT_DATABASE_URL']
 const endpoint = process.env['VERLUMA_TEST_TRANSFER_S3']
 const rows = Number(process.env['VERLUMA_TEST_IMPORT_ROWS'] ?? 100)
-const password = 'ImportPass#123'
+const password = 'ImportPass#1234'
 
 // 只在独立迁移库运行。随机创建测试桶与合成主体，直接调用阶段处理器以分离调度耗时。
 it.skipIf(!url || !endpoint).each(['csv', 'xlsx'] as const)(

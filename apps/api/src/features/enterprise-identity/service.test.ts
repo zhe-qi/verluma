@@ -1,11 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import process from 'node:process'
 
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { updateDepartment } from '#features/departments/service'
 import { assignUserRoles, updateUser } from '#features/users/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -14,6 +15,7 @@ import { EnvService } from '#infra/env'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
+import { ModuleRegistry, createModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
 import { canAccessRow, resolveDataScope } from '#shared/scope-plan'
@@ -25,6 +27,7 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { redisLayerStub } from '#testing/stubs/index'
 import {
   auditLogs,
+  departments,
   enterpriseConnectors,
   enterpriseIdentities,
   enterpriseSyncRuns,
@@ -35,8 +38,10 @@ import {
 import { SEED_IDS as ids, seedDatabase } from '@verluma/db/seed'
 
 import type { Mapping } from './logic.ts'
-import { runEnterpriseJob } from './module.ts'
+import { moduleManifest, runEnterpriseJob } from './module.ts'
+import * as provisioning from './provisioning.ts'
 import { readDirectory } from './provisioning.ts'
+import { enterpriseLoginEligibility } from './queries.ts'
 import {
   connectEnterprise,
   reconcileEnterprise,
@@ -250,10 +255,70 @@ describe('企业身份预览、授权与撤权', () => {
             d.select().from(userRoles).where(eq(userRoles.userId, userId)),
           )
           expect(yield* grants).toHaveLength(3)
+          // 登录只接受有效的部门范围，重复标签不能导致误拒。撤掉部门来源后只回收该规则。
+          const checkWecomLogin = Effect.gen(function* () {
+            const source = yield* enterpriseLoginEligibility.source(tenantId, id, 3600)
+            const account = yield* enterpriseLoginEligibility.binding(
+              source!.connector,
+              'employee-1',
+              3600,
+            )
+            const login = Effect.fnUntraced(function* (scenario?: 'direct-tag' | 'both-tags') {
+              const member = yield* Effect.promise(() =>
+                withDirectoryFixture(
+                  'wecom',
+                  'joined',
+                  (input, options) =>
+                    readDirectory({ ...input, loginSubjectId: 'employee-1' }, options),
+                  { scenario },
+                ),
+              )
+              expect(member.complete).toBe(true)
+              const probe = vi
+                .spyOn(provisioning, 'readEnterpriseDirectory')
+                .mockResolvedValueOnce(member)
+              return yield* enterpriseLoginEligibility
+                .verify(source!, { appSecret: 'test-secret' }, 'employee-1', account!, 3600)
+                .pipe(Effect.ensuring(Effect.sync(() => probe.mockRestore())))
+            })
+            expect(yield* login()).toMatchObject({ userId })
+            expect(yield* login('both-tags')).toMatchObject({ userId })
+            expect(yield* login('direct-tag')).toBeNull()
+            expect((yield* grants).map((g) => g.sourceId).toSorted()).toEqual([
+              id + '/leader',
+              id + '/member',
+            ])
+            expect((yield* confirm(mapping, fixture('joined'))).state).toBe('applied')
+          })
+          if (platform === 'wecom') {
+            yield* checkWecomLogin
+          }
           // 在预览和确认之间运行一次无变化的定时核对，不应让管理员重新提交。
           expect((yield* confirm(mapping, fixture('joined'), undefined, poll)).state).toBe(
             'applied',
           )
+          // 续期不改变撤权，已确认映射仍需保护，防止从部门页面把连接器置于异常状态。
+          const reduced = {
+            ...mapping,
+            rules: mapping.rules.filter((rule) => rule.id !== 'leader'),
+          }
+          expect
+            .soft((yield* confirm(reduced, fixture('joined'), undefined, poll)).state)
+            .toBe('applied')
+          expect((yield* confirm(mapping, fixture('joined'))).state).toBe('applied')
+          const disable = yield* updateDepartment({ id: ids.deptOps, status: 'disabled' }).pipe(
+            Effect.provideService(
+              ModuleRegistry,
+              createModuleRegistry([moduleManifest], ['enterprise-identity']),
+            ),
+            Effect.result,
+          )
+          expect
+            .soft(disable)
+            .toMatchObject({ _tag: 'Failure', failure: { code: 'DEPENDENCY_IN_USE' } })
+          if (disable._tag === 'Success') {
+            yield* updateDepartment({ id: ids.deptOps, status: 'active' })
+          }
           // 失败可重试，已提交后重放只查询摘要。非钉钉连接器不接受 Stream 事件。
           const event = {
             trigger: 'stream' as const,
@@ -435,6 +500,63 @@ describe('企业身份预览、授权与撤权', () => {
             ],
           }
           expect((yield* confirm(localMapping, linked)).state).toBe('applied')
+          const linkedAgain: DirectoryReader = (app, credentials, query, signal) =>
+            linked(app, credentials, { ...query, trackedSubjectIds: [] }, signal)
+          const cleared = { ...localMapping, links: [], allowCreate: false }
+          expect(
+            (yield* syncEnterprise(
+              id,
+              { mode: 'preview', mapping: { ...cleared, excluded: ['employee-1'] } },
+              keyring,
+              linkedAgain,
+            )).state,
+          ).toBe('blocked')
+          expect.soft(yield* confirm(cleared, linkedAgain)).toMatchObject({
+            summary: expect.arrayContaining([
+              expect.objectContaining({
+                subjectId: 'linked',
+                boundUserId: memberId,
+                userId: memberId,
+              }),
+            ]),
+          })
+          const linkSession = randomUUID()
+          const store = yield* SessionStoreService
+          yield* store.seedSession({
+            id: linkSession,
+            userId: memberId,
+            token: linkSession,
+            ipAddress: null,
+            userAgent: null,
+            expiresAt: (yield* currentInstant).add({ seconds: 3600 }),
+          })
+          const unlinked = yield* confirm(
+            { ...cleared, allowCreate: true, excluded: ['linked'] },
+            linkedAgain,
+          )
+          expect.soft(unlinked).toMatchObject({
+            summary: expect.arrayContaining([
+              expect.objectContaining({
+                subjectId: 'linked',
+                unlinking: true,
+                removedGrants: expect.arrayContaining([
+                  expect.objectContaining({ roleId: manager }),
+                ]),
+              }),
+            ]),
+          })
+          expect.soft(unlinked).not.toMatchObject({
+            summary: expect.arrayContaining([
+              expect.objectContaining({ subjectId: 'linked', boundUserId: memberId }),
+            ]),
+          })
+          yield* reconcile(linkedAgain)
+          expect.soft((yield* bindings).some((b) => b.subjectId === 'linked')).toBe(false)
+          expect.soft(yield* store.findSessionById(linkSession)).toBeNull()
+          const detached = yield* loadPrincipalFromDb(memberId, true)
+          expect.soft(detached?.roles.some((r) => r.id === manager)).toBe(false)
+          expect.soft(detached?.roles.some((r) => r.id === ids.roleMember)).toBe(true)
+          expect((yield* confirm(localMapping, linkedAgain)).state).toBe('applied')
           const local = yield* loadPrincipalFromDb(memberId, true)
           expect(local?.roles.some((role) => role.id === manager)).toBe(true)
           expect(local?.departmentIds).toEqual([ids.deptRd])
@@ -570,6 +692,83 @@ describe('企业身份预览、授权与撤权', () => {
                 ...['a', 'b'].map((subjectId) => ({ ...employee, subjectId, primaryId: '101' })),
               ],
             }
+          }
+          // 扩权待审时，本轮核验过的老员工仍可登录。只核对一人不能刷新整轮成功时间。
+          const age = withCurrentTenant(
+            Effect.gen(function* () {
+              yield* db.use((d) =>
+                d
+                  .update(enterpriseConnectors)
+                  .set({ lastSuccessAt: sql`now()-interval '2 hours'` })
+                  .where(eq(enterpriseConnectors.id, id)),
+              )
+              yield* db.use((d) =>
+                d
+                  .update(enterpriseIdentities)
+                  .set({ verifiedAt: sql`now()-interval '2 hours'` })
+                  .where(eq(enterpriseIdentities.connectorId, id)),
+              )
+            }),
+          )
+          const eligible = enterpriseLoginEligibility.source(tenantId, id, 3600)
+          yield* age
+          expect(yield* eligible).toBeNull()
+          expect((yield* reconcile(plusTwo)).state).toBe('blocked')
+          expect.soft(yield* eligible).not.toBeNull()
+          expect(yield* bindings).toHaveLength(2)
+          yield* age
+          yield* syncEnterprise(
+            id,
+            { mode: 'reconcile', subjectId: 'employee-1' },
+            keyring,
+            plusTwo,
+          )
+          const fresh = yield* eligible
+          expect(fresh).not.toBeNull()
+          expect
+            .soft(
+              Temporal.Instant.compare(
+                fresh!.connector.lastSuccessAt!.add({ seconds: 3600 }),
+                yield* currentInstant,
+              ),
+            )
+            .toBeLessThan(0)
+          expect(
+            yield* enterpriseLoginEligibility.binding(fresh!.connector, 'employee-1', 3600),
+          ).toMatchObject({ userId })
+          expect(yield* enterpriseLoginEligibility.binding(fresh!.connector, 'a', 3600)).toBeNull()
+          expect(
+            yield* enterpriseLoginEligibility.binding(fresh!.connector, 'linked', 3600),
+          ).toBeNull()
+          const checkRowAccess = Effect.gen(function* () {
+            yield* age
+            const partial = yield* reconcile(async (...args) => {
+              const current = await plusTwo(...args)
+              return {
+                complete: false,
+                unavailableSubjectIds: ['linked'],
+                members: current.members.filter((m) => m.subjectId !== 'linked'),
+              }
+            })
+            expect.soft(partial).toMatchObject({
+              state: 'blocked',
+              reason: expect.stringContaining('权限'),
+              summary: expect.arrayContaining([
+                expect.objectContaining({ subjectId: 'linked', outcome: 'skipped' }),
+              ]),
+            })
+            expect.soft(yield* eligible).not.toBeNull()
+            expect(yield* bindings).toHaveLength(2)
+            const untouched = (yield* bindings).find((b) => b.subjectId === 'linked')!
+            expect(
+              Temporal.Instant.compare(
+                untouched.verifiedAt.add({ seconds: 3600 }),
+                yield* currentInstant,
+              ),
+            ).toBeLessThan(0)
+          })
+          if (platform === 'feishu') {
+            yield* checkRowAccess
           }
           // 只核对一人也不能绕开扩权阈值。
           const one = yield* syncEnterprise(
@@ -770,6 +969,105 @@ describe('企业身份预览、授权与撤权', () => {
           expect((yield* loadPrincipalFromDb(first.userId, true))?.departmentIds).toContain(
             ids.deptRdBackend,
           )
+          // 模拟旧库中已损坏的无关映射。缺少个人证据时不得离职，也不能续期或扩权。
+          const brokenMapping = {
+            ...localMapping,
+            departments: [
+              ...localMapping.departments,
+              { externalId: 'unused', departmentId: ids.deptLegal },
+            ],
+          }
+          expect((yield* confirm(brokenMapping, plusTwo)).state).toBe('applied')
+          const oldDepartment = (status: 'active' | 'disabled') =>
+            db.use((d) =>
+              d.update(departments).set({ status }).where(eq(departments.id, ids.deptLegal)),
+            )
+          yield* oldDepartment('disabled')
+          const targeted = (read: DirectoryReader) =>
+            syncEnterprise(id, { mode: 'reconcile', subjectId: 'a' }, keyring, read)
+          expect((yield* targeted(async () => ({ complete: false, members: [] }))).state).toBe(
+            'failed',
+          )
+          expect((yield* loadPrincipalFromDb(first.userId, true))?.isDisabled).toBe(false)
+          const former = (yield* bindings).find((b) => b.subjectId === 'a')!
+          const localRole = randomUUID()
+          yield* db.use((d) =>
+            d.insert(userRoles).values({
+              userId: first.userId,
+              roleId: manager,
+              departmentId: ids.deptRd,
+              source: 'manual',
+              id: localRole,
+            }),
+          )
+          const activeSession = randomUUID()
+          yield* store.seedSession({
+            id: activeSession,
+            userId: first.userId,
+            token: activeSession,
+            ipAddress: null,
+            userAgent: null,
+            expiresAt: (yield* currentInstant).add({ seconds: 3600 }),
+          })
+          yield* targeted(plusTwo)
+          expect((yield* bindings).find((b) => b.subjectId === 'a')).toEqual(former)
+          const withdrawal = yield* targeted(leaveA)
+          expect.soft(withdrawal).toMatchObject({ summary: [{ subjectId: 'a', status: 'left' }] })
+          expect.soft((yield* loadPrincipalFromDb(first.userId, true))?.isDisabled).toBe(true)
+          expect.soft(yield* store.findSessionById(activeSession)).toBeNull()
+          const remains = yield* db.use((d) =>
+            d.select().from(userRoles).where(eq(userRoles.userId, first.userId)),
+          )
+          expect.soft(remains).toMatchObject([{ id: localRole }])
+          expect
+            .soft(
+              yield* db.use((d) =>
+                d.select().from(auditLogs).where(eq(auditLogs.resourceId, first.userId)),
+              ),
+            )
+            .toContainEqual(
+              expect.objectContaining({
+                afterSnapshot: expect.objectContaining({ status: 'left', trigger: 'manual' }),
+              }),
+            )
+          yield* oldDepartment('active')
+          yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.id, localRole)))
+          expect((yield* confirm({ ...localMapping, reactivate: ['a'] }, plusTwo)).state).toBe(
+            'applied',
+          )
+          // 必须额外明确解除人工停用，定时任务和普通复职都不能代替该操作。
+          yield* updateUser({ id: moved.userId, status: 'disabled' })
+          const leaveB: DirectoryReader = async (...args) => {
+            const current = await plusTwo(...args)
+            return {
+              ...current,
+              members: current.members.map((m) =>
+                m.subjectId === 'b' ? { ...m, status: 'left' as const } : m,
+              ),
+            }
+          }
+          yield* reconcile(leaveB)
+          yield* reconcile(plusTwo)
+          const release = yield* syncEnterprise(
+            id,
+            { mode: 'preview', mapping: localMapping },
+            keyring,
+            plusTwo,
+          )
+          expect.soft(release).toMatchObject({
+            summary: expect.arrayContaining([
+              expect.objectContaining({ subjectId: 'b', canReleaseHold: true }),
+            ]),
+          })
+          expect((yield* loadPrincipalFromDb(moved.userId, true))?.isDisabled).toBe(true)
+          expect
+            .soft(yield* confirm({ ...localMapping, releaseHold: ['b'] }, plusTwo))
+            .toMatchObject({
+              summary: expect.arrayContaining([
+                expect.objectContaining({ subjectId: 'b', reactivating: true }),
+              ]),
+            })
+          expect.soft((yield* loadPrincipalFromDb(moved.userId, true))?.isDisabled).toBe(false)
           // 批次中断期间仍能处理新离职。不能把管理员此前的手动停用改为允许复职。
           writes = 0
           expect((yield* interruptSecond({ ...localMapping, rules: [] })).state).toBe('blocked')

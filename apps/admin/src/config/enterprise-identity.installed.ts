@@ -4,11 +4,13 @@ import { m } from '@/paraglide/messages.js'
 import { Network } from 'lucide-react'
 import { lazy } from 'react'
 
+export const EnterpriseRecovery = lazy(() => import('@/features/auth/enterprise-identity/recovery'))
 export const EnterpriseLogin = lazy(() => import('@/features/auth/enterprise-identity'))
 export const managedSignInLabel = m.enterprise_identity_login_managed
 export const managedEnrollHint = m.enterprise_identity_login_enroll
 
 export const enterpriseStepUpLabels: [string, () => string][] = [
+  ['enterpriseIdentity.approveRecovery', m.enterprise_identity_recovery_review],
   ['enterpriseIdentity.connect', m.enterprise_identity_connect],
   ['enterpriseIdentity.confirm', m.enterprise_identity_apply],
   ['enterpriseIdentity.reconcile', m.enterprise_identity_reconcile],

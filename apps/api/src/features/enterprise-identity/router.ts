@@ -5,6 +5,7 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import {
+  approveRecovery,
   connectApplication,
   enterpriseStatus,
   inspectEnterprise,
@@ -21,6 +22,11 @@ export const adminRouter = {
   status: admin.status.handler(
     handlerGen(function* () {
       return yield* enterpriseStatus()
+    }),
+  ),
+  approveRecovery: admin.approveRecovery.handler(
+    handlerGen(function* ({ input }) {
+      return yield* approveRecovery(input)
     }),
   ),
   connect: admin.connect.handler(

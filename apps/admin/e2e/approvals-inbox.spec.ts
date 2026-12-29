@@ -268,6 +268,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   const startedId = uuid(81)
   const restartedId = uuid(82)
   const operations: string[] = []
+  let activeNodeId = nodeId
   let hasVote = false
   let canWithdraw = true
   let withdrawn = false
@@ -319,7 +320,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
           resubmissionOf: isResubmission ? startedId : null,
           version: isResubmission ? 2 : 1,
           graph: { version: 3, steps: [], transitions: [] },
-          currentNodeId: active ? nodeId : null,
+          currentNodeId: active ? activeNodeId : null,
           nodes: [],
           events: [],
           canRemind: active,
@@ -337,7 +338,7 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
         operations.push('vote')
         expect(rpcInput(route)).toEqual({
           id: startedId,
-          nodeId,
+          nodeId: activeNodeId,
           decision: 'reject',
           reason: '补齐资料',
         })
@@ -378,7 +379,12 @@ test('发起、催办、投票、撤回重提和执行重试使用同一详情',
   await detail.getByRole('button', { name: '投驳回票' }).click()
   await expect(detail.getByText('驳回须填写审批意见。')).toBeVisible()
   expect(operations).toEqual(['start', 'remind'])
-  await detail.getByRole('textbox', { name: '审批意见' }).fill('补齐资料')
+  const reason = detail.getByRole('textbox', { name: '审批意见' })
+  await reason.fill('只给上一节点的意见')
+  activeNodeId = uuid(1002)
+  await page.clock.fastForward(10_000)
+  await expect(reason).toHaveValue('')
+  await reason.fill('补齐资料')
   await detail.getByRole('button', { name: '投驳回票' }).click()
   await expect(detail.getByRole('button', { name: '投驳回票' })).toBeHidden()
   await detail.getByRole('button', { name: '撤回' }).click()

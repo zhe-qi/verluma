@@ -148,7 +148,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
   const resolvedHealthLayer = options?.health
     ? Layer.succeed(HealthRegistry, options.health)
     : HealthRegistry.layer
-  const envLayer = Layer.succeed(EnvService, EnvService.of(env))
+  const envLayer = EnvService.fromEnv(env)
   const dbLayer = (
     options?.dbLayer ??
     DbService.layerPostgres(env.DATABASE_URL, { checkMigrations: isProduction(env) })
@@ -216,7 +216,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
     filterNoticeRecipients: moduleRegistry.sseNoticeAudience,
   }).pipe(Layer.provide(Layer.mergeAll(dbLayer, redisLayer)))
 
-  const sessionStoreLayer = SessionStoreService.layerLive.pipe(Layer.provide(dbLayer))
+  const sessionStoreLayer = SessionStoreService.layerLive.pipe(Layer.provide([dbLayer, envLayer]))
 
   const authLayer = AuthService.layerLive(env, moduleRegistry.auth(env)).pipe(
     Layer.provide(

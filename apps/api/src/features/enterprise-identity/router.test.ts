@@ -216,6 +216,16 @@ describe.skipIf(!hasDepartmentScope)('企业身份管理 RPC', () => {
       status: 200,
       data: { configured: false, applications: [], connectors: [] },
     })
+    expect(
+      await call('approveRecovery', {
+        id: randomUUID(),
+        subjectId: 'employee-1',
+        requestId: randomUUID(),
+      }),
+    ).toMatchObject({
+      status: 403,
+      data: { code: 'STEP_UP_REQUIRED', data: { stepUp: { method: 'passkey', reusable: false } } },
+    })
     expect(await call('status', {}, {})).toMatchObject({
       status: 401,
       data: { code: 'UNAUTHORIZED' },

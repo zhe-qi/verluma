@@ -301,11 +301,19 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
 // 父字典已加锁。先把同序号和稀疏序号排成连续位置，再模拟移除和插入。
 // 无移动时不整理旧序号，实际移动也只改写序号发生变化的行。
 export const moveDictItemRepo = Effect.fnUntraced(function* (
-  { dictTypeId, id, targetId, placement }: MoveDictItemInput,
+  input: MoveDictItemInput,
   actorId: string,
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
+  const { dictTypeId, id } = input
+  // 指定的是移动后的全局位置，直接匹配锁内排名。越界时没有目标行，也不会改写顺序。
+  const target =
+    'position' in input ? sql`t.pos = ${input.position - 1}` : sql`t.id = ${input.targetId}`
+  const toIndex =
+    'position' in input
+      ? sql`t.pos`
+      : sql`t.pos - (s.pos < t.pos)::int + ${input.placement === 'after' ? 1 : 0}::int`
   const [move] = yield* db.executeRows<{
     oldSortOrder: number
     fromIndex: number
@@ -316,8 +324,8 @@ export const moveDictItemRepo = Effect.fnUntraced(function* (
       from ${dictItems} where dict_type_id = ${dictTypeId} and deleted_at is null
     ), move as (
       select s.sort_order as "oldSortOrder", s.pos as "fromIndex",
-        t.pos - (s.pos < t.pos)::int + ${placement === 'after' ? 1 : 0}::int as "toIndex"
-      from ranked s cross join ranked t where s.id = ${id} and t.id = ${targetId}
+        ${toIndex} as "toIndex"
+      from ranked s cross join ranked t where s.id = ${id} and ${target}
     ), desired as (
       select r.id, case
         when pos = "fromIndex" then "toIndex"

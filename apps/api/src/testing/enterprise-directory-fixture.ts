@@ -23,6 +23,7 @@ type Scenario =
   | 'abnormal'
   | 'stale'
   | 'different-scopes'
+  | 'mixed-hrm'
 
 interface Route {
   path: string
@@ -100,12 +101,20 @@ function dingRoutes(departments: number[], scenario?: Scenario): Route[] {
       },
     },
     {
+      path: '/v1.0/hrm/employees/dimissionInfos',
+      query: { userIdList: JSON.stringify([subject]) },
+      response: { result: [{ userId: subject, status: 2 }] },
+    },
+    {
       path: '/topapi/smartwork/hrm/employee/listdimission',
-      body: { userid_list: subject },
+      body: { userid_list: scenario === 'mixed-hrm' ? 'a,b,c,d,e' : subject },
       response: {
         errcode: 0,
         success: true,
-        result: [{ userid: subject, status: scenario === 'left' ? 2 : 1 }],
+        result:
+          scenario === 'mixed-hrm'
+            ? ['a', 'b', 'c', 'd', 'e'].map((userid, i) => ({ userid, status: i + 1 }))
+            : [{ userid: subject, status: scenario === 'left' ? 2 : 1 }],
       },
     },
   ]
@@ -354,6 +363,12 @@ function feishuRoutes(department: number[], scenario?: Scenario): Route[] {
   routes.push({
     path: '/open-apis/directory/v1/employees/mget',
     query,
+    body: { employee_ids: ['hidden'], required_fields: fields },
+    response: { code: 0, data: { employees: [] } },
+  })
+  routes.push({
+    path: '/open-apis/directory/v1/employees/mget',
+    query,
     body: { employee_ids: [subject], required_fields: fields },
     response: { code: 0, data: { employees: [employee] } },
   })
@@ -416,9 +431,11 @@ export async function withDirectoryFixture<T>(
         const validToken =
           pathname === exchanges[platform].path
             ? !request.headers.authorization && !query.access_token
-            : platform === 'feishu'
-              ? request.headers.authorization === `Bearer ${token}`
-              : query.access_token === token
+            : pathname === '/v1.0/hrm/employees/dimissionInfos'
+              ? request.headers['x-acs-dingtalk-access-token'] === token && !query.access_token
+              : platform === 'feishu'
+                ? request.headers.authorization === `Bearer ${token}`
+                : query.access_token === token
         delete query.access_token
         const route = routes.find(
           (item) =>

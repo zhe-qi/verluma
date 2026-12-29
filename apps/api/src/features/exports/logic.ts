@@ -9,15 +9,11 @@ import {
   USER_EXPORT_COLUMNS,
   type CreateUsersExportInput,
   type UserExportColumn,
-  LoginLogEventSchema,
-  LoginLogStatusSchema,
-  ParamValueTypeSchema,
-  RecordStatusSchema,
+  EXPORT_FILTER_SCHEMAS,
   UuidSchema,
   type ExportJobStatus,
   type ExportJobType,
   type ExportJob,
-  type Permission,
 } from '@verluma/contract'
 
 // 普通任务可在同一次领取内准备并发布，审批任务必须额外领取一次。累计次数保留用于追踪。
@@ -28,84 +24,36 @@ export function exportAttemptLimit(job: { approvalId: string | null }) {
   return job.approvalId === null ? EXPORT_ATTEMPT_LIMIT : APPROVED_EXPORT_ATTEMPT_LIMIT
 }
 
-/** 各导出任务类型对应的目标业务读权限（创建与 Worker 执行双端强制校验） */
-export const EXPORT_JOB_READ_PERMISSION = {
-  users: 'user:read',
-  audit_logs: 'audit:read',
-  dicts: 'dict:read',
-  params: 'param:read',
-  login_logs: 'audit:read',
-} as const satisfies Record<ExportJobType, Permission>
+/** 按导出业务类型收窄后的强类型筛选计划。 */
+export type ParsedExportFilter = {
+  [Kind in ExportJobType]: {
+    readonly kind: Kind
+    readonly filter: z.infer<(typeof EXPORT_FILTER_SCHEMAS)[Kind]>
+  }
+}[ExportJobType]
 
-const OptionalKeywordSchema = z.string().trim().min(1).max(128).optional().catch(undefined)
-
-const DictsExportFilterSchema = z.object({
-  status: RecordStatusSchema.optional().catch(undefined),
-  keyword: OptionalKeywordSchema,
-})
-
-const ParamsExportFilterSchema = z.object({
-  valueType: ParamValueTypeSchema.optional().catch(undefined),
-  isPublic: z.boolean().optional().catch(undefined),
-  keyword: OptionalKeywordSchema,
-})
-
-const AuditLogsExportFilterSchema = z.object({
-  action: OptionalKeywordSchema,
-  resourceType: OptionalKeywordSchema,
-  traceId: OptionalKeywordSchema,
-  keyword: OptionalKeywordSchema,
-})
-
-const UsersExportFilterSchema = z.object({
-  departmentId: UuidSchema.optional().catch(undefined),
-  status: RecordStatusSchema.optional().catch(undefined),
-  keyword: OptionalKeywordSchema,
-})
-
-const LoginLogsExportFilterSchema = z.object({
-  eventType: LoginLogEventSchema.optional().catch(undefined),
-  status: LoginLogStatusSchema.optional().catch(undefined),
-  keyword: OptionalKeywordSchema,
-})
-
-/** 按导出业务类型收窄后的强类型筛选计划（纯数据，交由 repo 投影为参数化 Drizzle 谓词） */
-export type ParsedExportFilter =
-  | { readonly kind: 'dicts'; readonly filter: z.infer<typeof DictsExportFilterSchema> }
-  | { readonly kind: 'params'; readonly filter: z.infer<typeof ParamsExportFilterSchema> }
-  | { readonly kind: 'audit_logs'; readonly filter: z.infer<typeof AuditLogsExportFilterSchema> }
-  | { readonly kind: 'users'; readonly filter: z.infer<typeof UsersExportFilterSchema> }
-  | { readonly kind: 'login_logs'; readonly filter: z.infer<typeof LoginLogsExportFilterSchema> }
-
-/**
- * 纯函数核心：按业务类型白名单解析并清洗导出 `filters` 快照，非法或未知字段自动剥离。
- */
+/** 仅兼容已入库的历史快照及内部元数据。新建请求须经严格契约校验。 */
 export function parseExportFilters(
   jobType: ExportJobType,
   rawFilters: Record<string, unknown> | null,
 ): ParsedExportFilter {
   const input = rawFilters ?? {}
+  const schema = EXPORT_FILTER_SCHEMAS[jobType]
+  const fields: Record<string, unknown> = {}
+  for (const [key, field] of Object.entries(schema.shape)) {
+    if (Object.hasOwn(input, key)) {
+      const parsed = field.safeParse(input[key])
+      if (parsed.success) {
+        fields[key] = parsed.data
+      }
+    }
+  }
   return match(jobType)
-    .with('dicts', () => ({
-      kind: 'dicts' as const,
-      filter: DictsExportFilterSchema.parse(input),
-    }))
-    .with('params', () => ({
-      kind: 'params' as const,
-      filter: ParamsExportFilterSchema.parse(input),
-    }))
-    .with('audit_logs', () => ({
-      kind: 'audit_logs' as const,
-      filter: AuditLogsExportFilterSchema.parse(input),
-    }))
-    .with('users', () => ({
-      kind: 'users' as const,
-      filter: UsersExportFilterSchema.parse(input),
-    }))
-    .with('login_logs', () => ({
-      kind: 'login_logs' as const,
-      filter: LoginLogsExportFilterSchema.parse(input),
-    }))
+    .with('dicts', (kind) => ({ kind, filter: EXPORT_FILTER_SCHEMAS[kind].parse(fields) }))
+    .with('params', (kind) => ({ kind, filter: EXPORT_FILTER_SCHEMAS[kind].parse(fields) }))
+    .with('audit_logs', (kind) => ({ kind, filter: EXPORT_FILTER_SCHEMAS[kind].parse(fields) }))
+    .with('users', (kind) => ({ kind, filter: EXPORT_FILTER_SCHEMAS[kind].parse(fields) }))
+    .with('login_logs', (kind) => ({ kind, filter: EXPORT_FILTER_SCHEMAS[kind].parse(fields) }))
     .exhaustive()
 }
 

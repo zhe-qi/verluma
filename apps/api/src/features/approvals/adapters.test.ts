@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { assert, describe, it } from '@effect/vitest'
 import { and, eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
+import { TestClock } from 'effect/testing'
 import { beforeAll, vi } from 'vitest'
 
 import {
+  cancelExportJob,
   createExportJob,
   createUsersListExportJob,
   executeExportJob,
@@ -41,6 +43,7 @@ import { hatchetLayerStub, redisLayerStub, storageLayerStub } from '#testing/stu
 import { CreateNoticeInputSchema, type ApprovalGraph } from '@verluma/contract'
 import {
   approvalNotifications,
+  approvalNodes,
   auditLogs,
   departmentLeaders,
   departments,
@@ -503,7 +506,12 @@ describe('审批示例与站内信集成', () => {
           )
           assert.strictEqual(noDirectCreate.code, 'UNPROCESSABLE_ENTITY')
           const draft = yield* asUser(owner, createNotice(input))
-          const noDirectPublish = yield* Effect.flip(asUser(owner, publishNotice(draft.id)))
+          const noDirectPublish = yield* Effect.flip(
+            asUser(
+              owner,
+              publishNotice(draft.id, (yield* asUser(owner, getNoticeById(draft.id))).version),
+            ),
+          )
           assert.strictEqual(noDirectPublish.code, 'UNPROCESSABLE_ENTITY')
           yield* db.use((d) =>
             d
@@ -657,6 +665,139 @@ describe('审批示例与站内信集成', () => {
           assert.lengthOf(records, 1)
           assert.strictEqual(records[0]?.afterSnapshot?.['approvalInstanceId'], id)
           unsubscribe?.()
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
+  it.effect('缺少读取、发起或查看审批能力时拒绝受理，自助导出按实际范围核定', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* createDefinition('export.users.full', true)
+          const permissions = [
+            'user:read',
+            'export:create',
+            'export:read',
+            'approval:read',
+            'approval:start',
+          ] as const
+          const input = { jobType: 'users', format: 'csv' } as const
+          for (const missing of ['export:read', 'approval:start', 'approval:read']) {
+            yield* db.use((d) =>
+              d
+                .update(roles)
+                .set({
+                  permissions: permissions.filter((item) => item !== missing),
+                  dataScope: 'ALL',
+                })
+                .where(eq(roles.id, reviewerRole)),
+            )
+            const denied = yield* Effect.flip(asUser(reviewer, createExportJob(input)))
+            assert.strictEqual(denied.code, 'FORBIDDEN')
+          }
+          const pending = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.ownerId, reviewer)),
+          )
+          assert.isEmpty(pending)
+          const allowed = yield* asUser(
+            reviewer,
+            createExportJob({ ...input, filters: { status: 'active' } }),
+          )
+          assert.strictEqual(allowed.status, 'pending')
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
+  it.effect('送审后必须先撤回再取消，取消后原节点不能表决也不能重提', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          yield* createDefinition('export.users.full', true)
+          const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
+          yield* executeExportJob({ exportJobId: full.id, protocolVersion: 1 }, 'prepare')
+          const input = { businessType: 'export.users.full', businessId: full.id }
+          const started = yield* asUser(owner, start(input))
+          const nodeId = (yield* asUser(reviewer, detail(started))).currentNodeId!
+          const denied = yield* Effect.flip(asUser(owner, cancelExportJob(full.id)))
+          assert.strictEqual(denied.code, 'STATE_TRANSITION_CONFLICT')
+          const [job] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, full.id)),
+          )
+          assert.strictEqual(job?.stage, 'approval')
+          yield* asUser(owner, withdraw(started))
+          assert.isTrue((yield* asUser(owner, detail(started))).canResubmit)
+          assert.strictEqual((yield* asUser(owner, cancelExportJob(full.id))).stage, 'cancelled')
+          assert.isFalse((yield* asUser(owner, detail(started))).canResubmit)
+          const late = yield* Effect.flip(
+            asUser(reviewer, vote({ ...started, nodeId, decision: 'approve' })),
+          )
+          assert.strictEqual(late.code, 'CONFLICT')
+          const replay = yield* Effect.flip(
+            asUser(owner, start({ ...input, resubmissionOf: started.id })),
+          )
+          assert.strictEqual(replay.code, 'STATE_TRANSITION_CONFLICT')
+          yield* executeResult(started.id, true, 0)
+          assert.strictEqual((yield* asUser(owner, detail(started))).status, 'withdrawn')
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
+  it.effect('临近快照过期送审，初审和复核共用截止上限，到期后不能投票', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          yield* createDefinition('export.users.full', true)
+          const full = yield* asUser(owner, createExportJob({ jobType: 'users', format: 'csv' }))
+          yield* executeExportJob({ exportJobId: full.id, protocolVersion: 1 }, 'prepare')
+          const db = yield* DbService
+          const [job] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, full.id)),
+          )
+          yield* TestClock.adjust('1438 minutes')
+          const started = yield* asUser(
+            owner,
+            start({ businessType: 'export.users.full', businessId: full.id }),
+          )
+          yield* TestClock.adjust('1 minute')
+          yield* approveStep(started.id, 'first')
+          const current = yield* asUser(reviewer, detail(started))
+          assert.lengthOf(current.nodes, 2)
+          for (const node of current.nodes) {
+            assert.strictEqual(node.deadlineAt, job!.snapshotExpiresAt!.toString())
+          }
+          const nodeId = current.currentNodeId!
+          // 模拟升级前已经排队、记录的审批截止时间晚于快照失效时间的旧节点。
+          yield* db.use((d) =>
+            d
+              .update(approvalNodes)
+              .set({
+                deadlineAt: job!.snapshotExpiresAt!.add({ hours: 1 }),
+              })
+              .where(eq(approvalNodes.id, nodeId)),
+          )
+          yield* TestClock.adjust('1 minute')
+          assert.isFalse((yield* asUser(reviewer, detail(started))).canVote)
+          assert.isFalse((yield* asUser(owner, detail(started))).canRemind)
+          assert.strictEqual(
+            (yield* Effect.flip(asUser(owner, remind({ ...started, nodeId })))).code,
+            'CONFLICT',
+          )
+          const late = yield* Effect.flip(
+            asUser(reviewer, vote({ ...started, nodeId, decision: 'approve' })),
+          )
+          assert.strictEqual(late.code, 'CONFLICT')
+          yield* inspectWaitingNode(started.id, nodeId)
+          yield* executeResult(started.id, true, 0)
+          assert.strictEqual((yield* asUser(owner, detail(started))).status, 'expired')
+          const [ended] = yield* db.use((d) =>
+            d.select().from(exportJobs).where(eq(exportJobs.id, full.id)),
+          )
+          assert.strictEqual(ended?.errorCode, 'APPROVAL_EXPIRED')
         }),
       )
       .pipe(Effect.provide(testLayer())),

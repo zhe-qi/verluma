@@ -293,6 +293,27 @@ describe('字典可见性与子项写入回归', () => {
             (yield* read()).map((item) => item.id),
             rows.map((item) => item.id),
           )
+
+          const toPosition = (position: number) =>
+            moveDictItem({ dictTypeId, id: first.id, position })
+          yield* toPosition(51)
+          yield* toPosition(51)
+          assert.strictEqual((yield* read())[50]?.id, first.id)
+          assert.lengthOf(audits, 3)
+          assert.deepStrictEqual(audits.at(-1)?.afterSnapshot, {
+            id: first.id,
+            dictTypeId,
+            sortOrder: 50,
+            position: 50,
+          })
+          assert.strictEqual((yield* Effect.flip(toPosition(56))).code, 'NOT_FOUND')
+          assert.lengthOf(audits, 3)
+          assert.strictEqual((yield* read())[50]?.id, first.id)
+          yield* toPosition(1)
+          assert.deepStrictEqual(
+            (yield* read()).map((item) => item.id),
+            rows.map((item) => item.id),
+          )
         }),
       )
       .pipe(

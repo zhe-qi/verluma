@@ -217,6 +217,65 @@ function InstanceHistory({ detail }: { detail: ApprovalDetail }) {
   )
 }
 
+function VoteForm({
+  id,
+  nodeId,
+  pending,
+  onVote,
+}: {
+  id: string
+  nodeId: string
+  pending: boolean
+  onVote: (action: Extract<InstanceAction, { kind: 'approve' | 'reject' }>) => void
+}) {
+  const reasonId = useId()
+  const [reason, setReason] = useState('')
+  const [reasonError, setReasonError] = useState(false)
+  function vote(decision: 'approve' | 'reject') {
+    const parsed = ApprovalVoteSchema.safeParse({
+      id,
+      nodeId,
+      decision,
+      reason: reason.trim() || undefined,
+    })
+    if (parsed.success) {
+      onVote({ kind: decision, input: parsed.data })
+    } else {
+      setReasonError(true)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={reasonId}>{m.approvals_vote_reason()}</Label>
+      <Textarea
+        id={reasonId}
+        aria-invalid={reasonError}
+        aria-describedby={reasonError ? `${reasonId}-error` : undefined}
+        maxLength={1000}
+        value={reason}
+        onChange={(event) => {
+          setReason(event.target.value)
+          setReasonError(false)
+        }}
+      />
+      {reasonError && (
+        <p className="text-destructive text-xs" id={`${reasonId}-error`}>
+          {m.approvals_vote_reason_required()}
+        </p>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={pending} onClick={() => vote('approve')}>
+          {actionLabels.approve()}
+        </Button>
+        <Button variant="outline" disabled={pending} onClick={() => vote('reject')}>
+          {actionLabels.reject()}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function ApprovalDetailDrawer({
   id,
   onClose,
@@ -227,9 +286,6 @@ export function ApprovalDetailDrawer({
   onResubmit: (id: string) => void
 }) {
   const queryClient = useQueryClient()
-  const reasonId = useId()
-  const [reason, setReason] = useState('')
-  const [reasonError, setReasonError] = useState(false)
   const detailOptions = orpc.approvals.detail.queryOptions({ input: { id } })
   const query = useQuery({
     ...detailOptions,
@@ -246,8 +302,6 @@ export function ApprovalDetailDrawer({
     mutationFn: runAction,
     onSuccess: ({ id: updatedId }, action) => {
       invalidateApprovalInstances(queryClient)
-      setReason('')
-      setReasonError(false)
       toast.success(successLabels[action.kind]())
       if (action.kind === 'resubmit') {
         onResubmit(updatedId)
@@ -262,55 +316,17 @@ export function ApprovalDetailDrawer({
     },
   })
 
-  function vote(decision: 'approve' | 'reject') {
-    const parsed = ApprovalVoteSchema.safeParse({
-      id,
-      nodeId: currentNodeId,
-      decision,
-      reason: reason.trim() || undefined,
-    })
-    if (parsed.success) {
-      mutation.mutate({ kind: decision, input: parsed.data })
-    } else {
-      setReasonError(true)
-    }
-  }
-
   const footer = detail && (
     <div className="space-y-3">
       {detail.canVote && currentNodeId && (
         <Can permission="approval:vote">
-          <div className="space-y-2">
-            <Label htmlFor={reasonId}>{m.approvals_vote_reason()}</Label>
-            <Textarea
-              id={reasonId}
-              aria-invalid={reasonError}
-              aria-describedby={reasonError ? `${reasonId}-error` : undefined}
-              maxLength={1000}
-              value={reason}
-              onChange={(event) => {
-                setReason(event.target.value)
-                setReasonError(false)
-              }}
-            />
-            {reasonError && (
-              <p className="text-destructive text-xs" id={`${reasonId}-error`}>
-                {m.approvals_vote_reason_required()}
-              </p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              <Button disabled={mutation.isPending} onClick={() => vote('approve')}>
-                {actionLabels.approve()}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={mutation.isPending}
-                onClick={() => vote('reject')}
-              >
-                {actionLabels.reject()}
-              </Button>
-            </div>
-          </div>
+          <VoteForm
+            key={currentNodeId}
+            id={id}
+            nodeId={currentNodeId}
+            pending={mutation.isPending}
+            onVote={mutation.mutate}
+          />
         </Can>
       )}
       <div className="flex flex-wrap gap-2">

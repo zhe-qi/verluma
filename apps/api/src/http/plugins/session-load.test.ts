@@ -283,7 +283,7 @@ it.skipIf(!provider)(
         user.id,
       )
     })
-    await sql`UPDATE session SET expires_at = now() + interval '1 day' WHERE user_id IN ${sql(ids)}`
+    await sql`UPDATE session SET expires_at = now() + interval '1 minute' WHERE user_id IN ${sql(ids)}`
     await requests('renew', users.length, async (user) => {
       const renewed: string[] = []
       const session = await runtime.runPromise(

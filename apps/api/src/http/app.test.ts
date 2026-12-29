@@ -1916,7 +1916,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
       const cookie = login.cookies.find((item) => item.name.endsWith('session_token'))!
       const token = login.json<{ token: string }>().token
       const nowMs = await runtime.runPromise(Clock.currentTimeMillis)
-      const shortExpiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 86_400_000)
+      const shortExpiresAt = Temporal.Instant.fromEpochMilliseconds(nowMs + 60_000)
       await harness.pg.query('UPDATE "session" SET expires_at = $1 WHERE token = $2', [
         shortExpiresAt.toString(),
         token,
@@ -1929,7 +1929,7 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
         payload: {},
       })
       expect(result.statusCode).toBe(200)
-      expect(result.cookies.find((item) => item.name === cookie.name)?.maxAge).toBe(7 * 86400)
+      expect(result.cookies.find((item) => item.name === cookie.name)?.maxAge).toBe(8 * 3600)
       const renewed = await runtime.runPromise(sessionStore!.findSessionByToken(token))
       expect(renewed?.session.expiresAt.epochMilliseconds).toBeGreaterThan(
         shortExpiresAt.epochMilliseconds,

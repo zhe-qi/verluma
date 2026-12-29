@@ -107,10 +107,11 @@ export async function checkNotice(notices, count, received, verify = check) {
     await observe()
     const draft = await notices.create({ ...input, publishNow: false })
     await observe()
-    await notices.publish({ id: draft.id })
+    const { version } = await notices.getById({ id: draft.id })
+    await notices.publish({ id: draft.id, expectedVersion: version })
     expected.push(['notice.published', draft.id, 2])
     await observe()
-    await assert.rejects(notices.publish({ id: draft.id }), {
+    await assert.rejects(notices.publish({ id: draft.id, expectedVersion: version }), {
       code: 'STATE_TRANSITION_CONFLICT',
       status: 409,
     })

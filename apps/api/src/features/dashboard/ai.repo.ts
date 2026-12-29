@@ -6,6 +6,7 @@ import { DbService } from '#infra/db.layer'
 import { activeRoleGrantSql } from '#shared/active-role-grant'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { usersInDepartments } from '#shared/scope-strategy'
+import { roleGrantScopeSql } from '#shared/users-list-filters'
 import { auditLogs, roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
@@ -80,13 +81,7 @@ export const queryOrgMetricsRepo = Effect.fnUntraced(function* (
             .from(users)
             .innerJoin(userRoles, eq(userRoles.userId, users.id))
             .innerJoin(roles, eq(roles.id, userRoles.roleId))
-            .where(
-              and(
-                userScopeSql(scope),
-                activeRoleGrantSql(),
-                sql`(${userRoles.departmentId} is null or ${toScopeSql(scope, { departmentIdCol: userRoles.departmentId, ownerIdCol: users.id }) ?? sql`true`})`,
-              ),
-            )
+            .where(and(userScopeSql(scope), activeRoleGrantSql(), roleGrantScopeSql(scope)))
             .groupBy(sql`grouping sets ((${roles.id}, ${roles.name}, ${roles.code}), ())`)
             .orderBy(desc(distinctUsers), asc(roles.id))
           const userCount = rows.find((row) => row.grandTotal)?.count ?? 0

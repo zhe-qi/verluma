@@ -6,7 +6,7 @@ import type { DbService } from '#infra/db.layer'
 import type { HatchetService } from '#infra/hatchet.layer'
 import type { ApprovalBusinessRegistration } from '#shared/approval-bindings'
 
-import { bindFullUserExportRepo } from './repo.ts'
+import { bindFullUserExportRepo, findExportJobByIdRepo } from './repo.ts'
 import {
   finishUnapprovedExport,
   executeFullUserExportApproval,
@@ -24,6 +24,18 @@ export const fullUserExportApprovalRegistration: ApprovalBusinessRegistration = 
       fields: ['rowCount'],
       prepare: (input) => prepareFullUserExportApproval(input).pipe(Effect.provideContext(context)),
       bind: (input) => bindFullUserExportRepo(input).pipe(Effect.provideContext(context)),
+      snapshotDeadline: (input) =>
+        findExportJobByIdRepo(input.businessId).pipe(
+          Effect.map((job) =>
+            job?.status === 'pending' &&
+            job.stage === 'approval' &&
+            job.approvalId === input.instanceId &&
+            job.snapshotDigest === input.businessVersion
+              ? job.snapshotExpiresAt
+              : null,
+          ),
+          Effect.provideContext(context),
+        ),
       execute: (input) =>
         input.result === 'approved'
           ? executeFullUserExportApproval(input).pipe(Effect.provideContext(context))

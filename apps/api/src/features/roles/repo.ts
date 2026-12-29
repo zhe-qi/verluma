@@ -19,6 +19,7 @@ import {
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
+import { roleGrantScopeSql } from '#shared/users-list-filters'
 import {
   ROLE_SCALAR_PATCH_FIELDS,
   ROLE_SYSTEM_LOCKED_FIELDS,
@@ -298,10 +299,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
     eq(userRoles.roleId, input.id),
     isNull(users.deletedAt),
     scopeFilter,
-    toScopeSql(scope, {
-      departmentIdCol: sql<string | null>`coalesce(${userRoles.departmentId}, ${userDepartmentId})`,
-      ownerIdCol: users.id,
-    }),
+    roleGrantScopeSql(scope),
     keywordFilter(input.keyword, [users.name, users.username, users.email]),
   )
   const orderCol = ROLE_MEMBER_SORT_COLUMNS[input.sortBy ?? 'assignedAt']

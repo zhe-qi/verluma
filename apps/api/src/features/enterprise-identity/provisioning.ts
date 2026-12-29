@@ -18,7 +18,7 @@ export interface DirectoryInput {
   readonly platform: DirectoryPlatform
   readonly includeTree?: boolean
   readonly skipNames?: boolean
-  readonly dingtalkHrm?: boolean
+  readonly dingtalkHrm?: EnterpriseCredentials['dingtalkHrm']
   readonly loginSubjectId?: string
   readonly loginRules?: readonly { externalId: string; externalRoleId?: string }[]
   readonly accessToken: string
@@ -45,6 +45,7 @@ export interface DirectoryMember {
 export interface DirectorySnapshot {
   readonly departments?: Array<{ externalId: string; parentId: string | null; name?: string }>
   readonly complete: boolean
+  readonly unavailableSubjectIds?: readonly string[]
   readonly reason?: string
   readonly members: readonly DirectoryMember[]
 }
@@ -87,6 +88,7 @@ class Directory {
   readonly names = new Map<string, string>()
   readonly parents = new Map<string, string>()
   readonly members = new Map<string, DirectoryMember>()
+  readonly unavailable = new Set<string>()
   readonly #leadership = new Map<string, Map<string, boolean>>()
 
   add(
@@ -450,7 +452,21 @@ const feishuEmployees = z.object({
 })
 const feishuDetails = z.object({
   code: success,
-  data: feishuEmployees.shape.data.omit({ page_response: true }),
+  data: z.object({
+    employees: z.array(feishuEmployee),
+    abnormals: z
+      .array(
+        z.object({
+          id,
+          row_error: z.literal(1000),
+          field_errors: z
+            .record(z.string(), z.int())
+            .refine((fields) => !Object.keys(fields).length)
+            .optional(),
+        }),
+      )
+      .optional(),
+  }),
 })
 const feishuRoles = z.object({
   code: success,
@@ -558,14 +574,18 @@ async function feishu(context: Context) {
   for (let index = 0; index < missing.length; index += pageSize) {
     const employeeIds = missing.slice(index, index + pageSize)
     // oxlint-disable-next-line no-await-in-loop -- 批查每次最多 100 人，串行避免限流。
-    const employees = await feishuById(request, employeeIds)
+    const employees = await feishuById(request, employeeIds, directory.unavailable)
     for (const employee of employees) {
       addFeishu(directory, employee)
     }
   }
 }
 
-async function feishuById(request: DirectoryClient, employeeIds: string[]) {
+async function feishuById(
+  request: DirectoryClient,
+  employeeIds: string[],
+  unavailable?: Set<string>,
+) {
   const { data } = feishuDetails.parse(
     await request('/open-apis/directory/v1/employees/mget', feishuQuery, {
       employee_ids: employeeIds,
@@ -573,6 +593,11 @@ async function feishuById(request: DirectoryClient, employeeIds: string[]) {
     }),
   )
   const expected = new Set(employeeIds)
+  // 只隔离明确无行权限的、此次请求中的标识。登录、列异常或不一致响应继续拒绝。
+  for (const row of data.abnormals ?? []) {
+    check(unavailable && expected.delete(row.id))
+    unavailable.add(row.id)
+  }
   for (const employee of data.employees) {
     check(expected.delete(employee.base_info.employee_id))
   }
@@ -629,7 +654,10 @@ function selectedRoles(input: DirectoryInput, directory: Directory) {
 const dingDeparture = z.object({
   errcode: success,
   success: z.literal(true),
-  result: z.array(z.object({ userid: id, status: z.literal([1, 2]) })),
+  result: z.array(z.object({ userid: id, status: z.literal([1, 2, 3, 4, 5]) })),
+})
+const dingDepartureV1 = z.object({
+  result: z.array(z.object({ userId: id, status: z.literal([1, 2, 3, 4]) })),
 })
 
 // 通讯录缺席和未激活均不能证明离职。仅在服务端已开启智能人事读取的应用中核对。
@@ -639,18 +667,23 @@ async function checkDepartures({ request, input, directory }: Context) {
   )
   for (let i = 0; i < candidates.length; i += 50) {
     const batch = candidates.slice(i, i + 50)
-    check(batch.every((subject) => !subject.includes(',')))
+    const modern = input.dingtalkHrm === 'v1'
+    check(modern || batch.every((subject) => !subject.includes(',')))
     // oxlint-disable-next-line no-await-in-loop -- 智能人事每批最多 50 人，串行限制请求频率。
-    const raw = await request(
-      '/topapi/smartwork/hrm/employee/listdimission',
-      {},
-      { userid_list: batch.join(',') },
-    )
+    const raw = await (modern
+      ? request('/v1.0/hrm/employees/dimissionInfos', { userIdList: JSON.stringify(batch) })
+      : request(
+          '/topapi/smartwork/hrm/employee/listdimission',
+          {},
+          { userid_list: batch.join(',') },
+        ))
     const expected = new Set(batch)
-    for (const row of dingDeparture.parse(raw).result) {
-      check(expected.delete(row.userid))
+    const rows = modern ? dingDepartureV1.parse(raw).result : dingDeparture.parse(raw).result
+    for (const row of rows) {
+      const subject = 'userId' in row ? row.userId : row.userid
+      check(expected.delete(subject))
       if (row.status === 2) {
-        directory.members.set(row.userid, inactive(row.userid, 'left'))
+        directory.members.set(subject, inactive(subject, 'left'))
       }
     }
   }
@@ -874,11 +907,19 @@ export async function readDirectory(
       }
     }
     for (const subjectId of input.trackedSubjectIds ?? []) {
-      if (!directory.members.has(subjectId)) {
+      if (!directory.members.has(subjectId) && !directory.unavailable.has(subjectId)) {
         directory.members.set(subjectId, inactive(subjectId, 'out_of_scope'))
       }
     }
-    return directory.snapshot(input.includeTree)
+    const snapshot = directory.snapshot(input.includeTree)
+    return directory.unavailable.size
+      ? {
+          ...snapshot,
+          complete: false,
+          unavailableSubjectIds: [...directory.unavailable],
+          reason: '部分已跟踪成员缺少行级读取权限',
+        }
+      : snapshot
   } catch (error) {
     // 严禁把含凭证的 URL、上游原文或半批数据带入同步记录。
     const reason = error instanceof DirectoryError ? error.message : '通讯录请求失败或响应不完整'

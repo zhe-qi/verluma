@@ -67,6 +67,15 @@ function validateScopeMode(scope: CreateRoleInput['dataScope'] | undefined) {
   return Effect.void
 }
 
+function validateBinding(grant: ReturnType<typeof roleGrant>) {
+  if (requiresDepartment(grant) && !isDepartmentRoleAllowed(grant)) {
+    return appError('UNPROCESSABLE_ENTITY', {
+      reason: '部门角色不能包含全局操作、全部或自定义数据范围，请调整权限或范围',
+    })
+  }
+  return Effect.void
+}
+
 function validatePermissions(permissions: readonly string[]) {
   const unknown = findUnknownPermissions(permissions)
   if (unknown.length > 0) {
@@ -183,6 +192,7 @@ export const createRole = Effect.fn('roles.create')(function* (input: CreateRole
         scopeOverrides,
       }
       yield* assertCanGrantRole(user, grant, 'role:write')
+      yield* validateBinding(grant)
       // 部门有效性校验移入事务并使用 FOR SHARE，防止并发软删部门后写入悬空 role_departments
       yield* assertActiveCustomDepartments(grant)
       const created = yield* createRoleRepo(
@@ -288,6 +298,7 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         }
         // 既有授权不会随角色编辑改写适用部门。即使超管也不能把局部授权改成全局操作。
         if (touchesAuthorization) {
+          yield* validateBinding(nextGrant)
           const kinds = yield* roleBindingKindsRepo(input.id)
           if (kinds.restricted && !isDepartmentRoleAllowed(nextGrant)) {
             return yield* appError('UNPROCESSABLE_ENTITY', {

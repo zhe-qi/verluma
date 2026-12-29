@@ -20,6 +20,7 @@ import { DbService } from './db.layer.ts'
 import { loadEnterpriseConfig } from './enterprise-config.ts'
 import { openCredentials, type EnterpriseCredentials } from './enterprise-credentials.ts'
 import { authorizationUrl, exchangeLoginCode } from './enterprise-login-provider.ts'
+import { prepareReplacement, submitReplacement } from './enterprise-recovery.ts'
 import type { AppEnv } from './env.ts'
 import { RedisService } from './redis.layer.ts'
 import { SessionStoreService } from './session-store.ts'
@@ -30,6 +31,7 @@ interface Source {
   approvedVersion: bigint
 }
 type Binding = {
+  enterpriseManaged: boolean
   twoFactorEnabled: boolean
   userId: string
   epoch: number
@@ -75,6 +77,7 @@ const contextSchema = z.object({
 })
 const pendingSchema = contextSchema.extend({ verifier: z.string() })
 const identifiedSchema = contextSchema.extend({
+  enterpriseManaged: z.boolean(),
   subjectId: z.string(),
   twoFactorEnabled: z.boolean(),
   bindingId: z.uuid(),
@@ -85,7 +88,7 @@ const authCode = z.string().min(1).max(2048)
 const exchangeSchema = z.object({ state: z.string().regex(/^[0-9a-f]{64}$/), code: authCode })
 type Attempt = z.infer<typeof contextSchema>
 // 仅轮换凭证或重新确认映射使登录挑战失效。最终签发仍校验本次反查时的连接器版本。
-const revision = ({ connector, mapping, approvedVersion }: Source) =>
+export const enterpriseLoginRevision = ({ connector, mapping, approvedVersion }: Source) =>
   digest([
     connector.tenantId,
     connector.id,
@@ -175,7 +178,8 @@ export function makeEnterpriseLogin(
     return
   }
   const origin = admin.origin
-  const redirectUri = origin + '/api/auth/enterprise/callback'
+  const callbackUri = (platform: Source['connector']['platform']) =>
+    origin + '/api/auth/enterprise/callback/' + platform
   const config = loadEnterpriseConfig(file)
   const load = Effect.fnUntraced(function* (
     attempt: Pick<Attempt, 'id' | 'mode'> & Partial<Attempt>,
@@ -190,7 +194,7 @@ export function makeEnterpriseLogin(
       return yield* invalid()
     }
     const source = yield* eligibility.source(tenantId, attempt.id, ttl)
-    if (!source || (attempt.revision && revision(source) !== attempt.revision)) {
+    if (!source || (attempt.revision && enterpriseLoginRevision(source) !== attempt.revision)) {
       return yield* invalid()
     }
     const app = source.connector
@@ -205,11 +209,17 @@ export function makeEnterpriseLogin(
   const identify = Effect.fnUntraced(function* (
     nonce: string,
     proof: z.infer<typeof exchangeSchema>,
-    inline: boolean,
+    receivedPath: string | null,
   ) {
     const { verifier, ...attempt } = yield* read(key('pending', nonce, proof.state), pendingSchema)
     const { app, credentials } = yield* load(attempt)
-    if (inline !== (app.platform === 'dingtalk' && attempt.mode === 'client')) {
+    const redirectUri = callbackUri(app.platform)
+    // 只接受授权请求登记的精确回调路径，钉钉客户端授权码只能走同源 POST。
+    const expectedPath =
+      app.platform === 'dingtalk' && attempt.mode === 'client'
+        ? null
+        : new URL(redirectUri).pathname
+    if (receivedPath !== expectedPath) {
       return yield* invalid()
     }
     const subjectId = yield* Effect.tryPromise({
@@ -237,6 +247,7 @@ export function makeEnterpriseLogin(
     if (
       !binding ||
       binding.userId !== attempt.userId ||
+      binding.enterpriseManaged !== attempt.enterpriseManaged ||
       binding.bindingId !== attempt.bindingId ||
       binding.epoch !== attempt.epoch ||
       binding.twoFactorEnabled !== attempt.twoFactorEnabled
@@ -303,12 +314,15 @@ export function makeEnterpriseLogin(
               tenantId: app.tenantId,
               id,
               mode,
-              revision: revision(source),
+              revision: enterpriseLoginRevision(source),
               verifier,
             }),
             300,
           )
-          const url = authorizationUrl({ app, mode, redirectUri, verifier }, state)
+          const url = authorizationUrl(
+            { app, mode, redirectUri: callbackUri(app.platform), verifier },
+            state,
+          )
           return url ? { url } : { url: null, state, clientId: app.appId, corpId: app.enterpriseId }
         }),
       )
@@ -320,38 +334,44 @@ export function makeEnterpriseLogin(
     },
   )
 
-  const callback = createAuthEndpoint('/enterprise/callback', { method: 'GET' }, async (ctx) => {
-    ctx.setHeader('cache-control', 'no-store')
-    ctx.setHeader('referrer-policy', 'no-referrer')
-    const nonce = await ctx.getSignedCookie(cookie, ctx.context.secret)
-    const returnTo = origin + '/sign-in#enterprise-login'
-    const fail = () => ctx.redirect(returnTo + '-failed')
-    if (!ctx.request || !nonce) {
-      throw fail()
-    }
-    requestState(ctx.request, origin, false)
-    const query = new URL(ctx.request.url).searchParams
-    const codes = [...query.getAll('authCode'), ...query.getAll('code')]
-    const proof = exchangeSchema.safeParse({ state: query.get('state'), code: codes[0] })
-    if (
-      !proof.success ||
-      query.has('error') ||
-      query.getAll('state').length !== 1 ||
-      codes.length !== 1
-    ) {
-      throw fail()
-    }
-    const ok = await run(
-      ctx.request,
-      Effect.gen(function* () {
-        const identified = yield* identify(nonce, proof.data, false)
-        const redis = yield* RedisService
-        yield* redis.set(key('complete', nonce), JSON.stringify(identified), 60)
-        return true
-      }),
-    ).catch(() => false)
-    throw ctx.redirect(ok ? returnTo : returnTo + '-failed')
-  })
+  const callback = createAuthEndpoint(
+    '/enterprise/callback/:platform',
+    { method: 'GET' },
+    async (ctx) => {
+      ctx.setHeader('cache-control', 'no-store')
+      ctx.setHeader('referrer-policy', 'no-referrer')
+      const nonce = await ctx.getSignedCookie(cookie, ctx.context.secret)
+      const returnTo = origin + '/sign-in#enterprise-login'
+      const fail = () => ctx.redirect(returnTo + '-failed')
+      if (!ctx.request || !nonce) {
+        throw fail()
+      }
+      requestState(ctx.request, origin, false)
+      const { pathname, searchParams: query } = new URL(ctx.request.url)
+      const codes = [...query.getAll('authCode'), ...query.getAll('code')]
+      const proof = exchangeSchema.safeParse({ state: query.get('state'), code: codes[0] })
+      if (
+        !proof.success ||
+        query.has('error') ||
+        // 已接入协议均未约定响应签发者，不能将未知 iss 作为可忽略参数。
+        query.has('iss') ||
+        query.getAll('state').length !== 1 ||
+        codes.length !== 1
+      ) {
+        throw fail()
+      }
+      const ok = await run(
+        ctx.request,
+        Effect.gen(function* () {
+          const identified = yield* identify(nonce, proof.data, pathname)
+          const redis = yield* RedisService
+          yield* redis.set(key('complete', nonce), JSON.stringify(identified), 60)
+          return true
+        }),
+      ).catch(() => false)
+      throw ctx.redirect(ok ? returnTo : returnTo + '-failed')
+    },
+  )
 
   const complete = createAuthEndpoint(
     '/enterprise/complete',
@@ -367,7 +387,7 @@ export function makeEnterpriseLogin(
       const attempt = await run(
         ctx.request,
         'code' in ctx.body
-          ? identify(nonce, exchangeSchema.parse(ctx.body), true)
+          ? identify(nonce, exchangeSchema.parse(ctx.body), null)
           : read(key('complete', nonce), identifiedSchema),
       )
       const login = await run(ctx.request, verify(attempt))
@@ -398,7 +418,10 @@ export function makeEnterpriseLogin(
         }
         const factor = ctx.context.createAuthCookie('two_factor', { maxAge })
         await ctx.setSignedCookie(factor.name, identifier, ctx.context.secret, factor.attributes)
-        return ctx.json({ twoFactorRedirect: true })
+        return ctx.json({
+          twoFactorRedirect: true,
+          ...(login.enterpriseManaged && { recoveryAvailable: true }),
+        })
       }
       const user = await adapter.findUserById(userId)
       if (!user) {
@@ -407,6 +430,68 @@ export function makeEnterpriseLogin(
       const session = await adapter.createSession(userId)
       await setSessionCookie(ctx, { session, user })
       return ctx.json({ ok: true })
+    },
+  )
+
+  // 恢复入口只接受已通过企业首因子的本次浏览器挑战。成功提交也不签发会话。
+  const recovery = createAuthEndpoint(
+    '/enterprise/recovery',
+    {
+      method: 'POST',
+      body: z.strictObject({
+        code: z
+          .string()
+          .regex(/^\d{6}$/)
+          .optional(),
+      }),
+    },
+    async (ctx) => {
+      ctx.setHeader('cache-control', 'no-store')
+      requestState(ctx.request, origin)
+      const factor = ctx.context.createAuthCookie('two_factor')
+      const identifier = await ctx.getSignedCookie(factor.name, ctx.context.secret)
+      if (!identifier || !identifier.startsWith('2fa-enterprise-')) {
+        throw denied()
+      }
+      const code = ctx.body.code
+      // 与常规二次验证共用一次性挑战，防止登录成功后重放尚未过期的旧 Cookie。
+      const adapter = ctx.context.internalAdapter
+      const challenge =
+        code === undefined
+          ? await adapter.findVerificationValue(identifier)
+          : await adapter.consumeVerificationValue(identifier)
+      if (!challenge) {
+        throw denied()
+      }
+      const response = await run(
+        ctx.request,
+        Effect.gen(function* () {
+          const attempt = yield* read(
+            key('factor', identifier),
+            identifiedSchema,
+            code !== undefined,
+          )
+          if (
+            !attempt.enterpriseManaged ||
+            !attempt.twoFactorEnabled ||
+            challenge.value !== attempt.userId ||
+            challenge.expiresAt.getTime() <= (yield* currentInstant).epochMilliseconds
+          ) {
+            return yield* invalid()
+          }
+          const redis = yield* RedisService
+          if ((yield* redis.incrWithExpire(key('recovery-limit', attempt.userId), 180)) > 10) {
+            return yield* invalid()
+          }
+          yield* verify(attempt)
+          const draftKey = key('recovery', identifier)
+          if (code === undefined) {
+            return yield* prepareReplacement(env.BETTER_AUTH_SECRET, draftKey, attempt.subjectId)
+          }
+          return yield* submitReplacement(env.BETTER_AUTH_SECRET, draftKey, code, attempt)
+        }),
+      )
+      return ctx.json(response)
     },
   )
 
@@ -448,6 +533,7 @@ export function makeEnterpriseLogin(
           enterpriseLoginStart: start,
           enterpriseLoginCallback: callback,
           enterpriseLoginComplete: complete,
+          enterpriseRecovery: recovery,
         },
         hooks: {
           before: [

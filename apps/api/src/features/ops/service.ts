@@ -4,6 +4,7 @@ import { Clock, Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
+import { DbService } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { appError } from '#shared/errors'
@@ -269,27 +270,32 @@ export const replayWebhookEvent = Effect.fn('ops.replayWebhookEvent')(function* 
   yield* CurrentActor
   const webhook = yield* WebhookService
   const audit = yield* AuditService
-  const row = yield* webhook.replayEvent(id)
+  const db = yield* DbService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const row = yield* webhook.replayEvent(id)
 
-  yield* audit.record('webhook_event', {
-    action: 'ops:webhook_replay',
-    resourceId: row.id,
-    afterSnapshot: {
-      provider: row.provider,
-      eventId: row.eventId,
-      previousStatus: row.previousStatus,
-    },
-  })
+      yield* audit.record('webhook_event', {
+        action: 'ops:webhook_replay',
+        resourceId: row.id,
+        afterSnapshot: {
+          provider: row.provider,
+          eventId: row.eventId,
+          previousStatus: row.previousStatus,
+        },
+      })
 
-  return {
-    id: row.id,
-    provider: row.provider,
-    previousStatus: row.previousStatus,
-    status: row.status,
-    dispatched: true,
-    outcome: 'queued' as const,
-    replayedAt: row.replayedAt,
-  }
+      return {
+        id: row.id,
+        provider: row.provider,
+        previousStatus: row.previousStatus,
+        status: row.status,
+        dispatched: true,
+        outcome: 'queued' as const,
+        replayedAt: row.replayedAt,
+      }
+    }),
+  )
 })
 
 /** 手工触发 Webhook 滞留与可重试失败事件兜底补漏巡检。 */
@@ -307,23 +313,28 @@ export const reconcileWebhooks = Effect.fn('ops.reconcileWebhooks')(function* (
 
   const audit = yield* AuditService
   const nowMs = yield* Clock.currentTimeMillis
-  const result = yield* maybeWebhook.value.reconcileStaleEvents({
-    limit: input.limit,
-    staleAfterMs: input.staleAfterSeconds * 1_000,
-    maxAttempts: input.maxAttempts,
-  })
+  const db = yield* DbService
+  return yield* db.withTransaction(
+    Effect.gen(function* () {
+      const result = yield* maybeWebhook.value.reconcileStaleEvents({
+        limit: input.limit,
+        staleAfterMs: input.staleAfterSeconds * 1_000,
+        maxAttempts: input.maxAttempts,
+      })
 
-  yield* audit.record('webhook_event', {
-    action: 'ops:webhook_reconcile',
-    afterSnapshot: {
-      requeued: result.requeued,
-      eventIds: [...result.eventIds],
-    },
-  })
+      yield* audit.record('webhook_event', {
+        action: 'ops:webhook_reconcile',
+        afterSnapshot: {
+          requeued: result.requeued,
+          eventIds: [...result.eventIds],
+        },
+      })
 
-  return {
-    requeued: result.requeued,
-    eventIds: [...result.eventIds],
-    reconciledAt: Temporal.Instant.fromEpochMilliseconds(nowMs).toString(),
-  }
+      return {
+        requeued: result.requeued,
+        eventIds: [...result.eventIds],
+        reconciledAt: Temporal.Instant.fromEpochMilliseconds(nowMs).toString(),
+      }
+    }),
+  )
 })

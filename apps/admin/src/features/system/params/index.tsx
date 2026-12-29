@@ -66,9 +66,7 @@ export function ParamsPage() {
     useRouteKeywordPagination()
   const { flashRow, highlight } = useRowHighlight()
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingParam, setEditingParam] = useState<(Param & { expectedUpdatedAt?: string }) | null>(
-    null,
-  )
+  const [editingParam, setEditingParam] = useState<Param | null>(null)
   const [deletingParam, setDeletingParam] = useState<Param | null>(null)
 
   const listQuery = useQuery({
@@ -113,7 +111,7 @@ export function ParamsPage() {
     setDialogOpen(true)
   }
 
-  function openEditDialog(param: Param & { expectedUpdatedAt?: string }) {
+  function openEditDialog(param: Param) {
     setEditingParam(param)
     // 保留 useForm 的新建默认值，避免下一次渲染把编辑回填覆盖为空白。
     form.reset(
@@ -136,7 +134,7 @@ export function ParamsPage() {
       if (editingParam) {
         return orpcClient.params.update({
           id: editingParam.id,
-          expectedUpdatedAt: editingParam.expectedUpdatedAt,
+          expectedUpdatedAt: editingParam.updatedAt,
           name: values.name,
           value: values.value,
           valueType: values.valueType,
@@ -187,7 +185,7 @@ export function ParamsPage() {
         return
       }
       return () => {
-        openEditDialog({ ...param, value: draft.value, expectedUpdatedAt: draft.updatedAt })
+        openEditDialog({ ...param, value: draft.value })
         return form.state.values.key === draft.key && form.state.values.value === draft.value
       }
     },

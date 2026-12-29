@@ -247,9 +247,12 @@ export const updateNotice = Effect.fn('notices.update')(function* (input: Update
   )
 })
 
-export const publishNotice = Effect.fn('notices.publish')(function* (id: string) {
+export const publishNotice = Effect.fn('notices.publish')(function* (
+  id: string,
+  expectedVersion: string,
+) {
   const requestActor = yield* CurrentActor
-  return yield* publishNoticeForActor(id, requestActor.id)
+  return yield* publishNoticeForActor(id, requestActor.id, expectedVersion)
 })
 
 export const prepareNoticeApproval = Effect.fn('notices.prepareApproval')(function* ({
@@ -283,20 +286,26 @@ export const executeNoticeApproval = Effect.fn('notices.executeApproval')(functi
   instanceId: string
   applicantId: string
 }) {
-  yield* publishNoticeForActor(input.businessId, input.applicantId, input)
+  yield* publishNoticeForActor(
+    input.businessId,
+    input.applicantId,
+    input.businessVersion,
+    input.instanceId,
+  )
 })
 
 const publishNoticeForActor = Effect.fnUntraced(function* (
   id: string,
   actorId: string,
-  approval?: { businessVersion: string; instanceId: string },
+  expectedVersion: string,
+  approvalInstanceId?: string,
 ) {
   const db = yield* DbService
   const audit = yield* AuditService
 
   return yield* withNoticeWriter(actorId, (user) =>
     Effect.gen(function* () {
-      if (!approval && (yield* requiresApproval('notice.publish'))) {
+      if (!approvalInstanceId && (yield* requiresApproval('notice.publish'))) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
           reason: '请刷新公告列表后提交审批',
         })
@@ -312,8 +321,10 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
           to: 'published',
         })
       }
-      if (approval && noticeVersion(draft) !== approval.businessVersion) {
-        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '公告草稿已变更，请重新发起审批' })
+      if (noticeVersion(draft) !== expectedVersion) {
+        return yield* approvalInstanceId
+          ? appError('UNPROCESSABLE_ENTITY', { reason: '公告草稿已变更，请重新发起审批' })
+          : appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '公告草稿' })
       }
       const targets = yield* resolveTargets(
         draft.targetScope,
@@ -336,7 +347,7 @@ const publishNoticeForActor = Effect.fnUntraced(function* (
       yield* audit.record('notice', {
         action: 'notice:publish',
         resourceId: dto.id,
-        afterSnapshot: approval ? { ...dto, approvalInstanceId: approval.instanceId } : dto,
+        afterSnapshot: approvalInstanceId ? { ...dto, approvalInstanceId } : dto,
       })
       yield* schedulePublishBroadcast(db, dto)
       return dto

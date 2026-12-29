@@ -230,7 +230,7 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
   )
   it.effect('目标变化、过期、旧能力版本、取消抢先均不执行', () =>
     Effect.gen(function* () {
-      const { db, create, read, decide, item, count, parent } = yield* fixture()
+      const { db, owner, create, read, decide, item, count, parent } = yield* fixture()
       const start = () => create(item).pipe(Effect.flatMap((r) => read(r.id)))
       const frozen = yield* start()
       vi.stubEnv('AGENT_WRITES', 'drain')
@@ -253,6 +253,9 @@ describe.skipIf(!url)('P4 独立 PostgreSQL 事务', () => {
       expect((yield* decide(c, { action: 'cancel' })).state).toBe('cancelled')
       expect((yield* decide(c, confirm)).state).toBe('cancelled')
       const future = Temporal.Instant.from(d.expiresAt).epochMilliseconds + 1
+      // 让会话在提案过期时仍有效，确保命中的是提案冲突而非闲置注销。
+      yield* TestClock.adjust('14 minutes')
+      expect(yield* (yield* SessionStoreService).recordActivity(owner, owner, false)).not.toBeNull()
       yield* TestClock.setTime(future)
       expect((yield* Effect.flip(decide(d, confirm))).code).toBe('CONFLICT')
       expect(yield* count()).toHaveLength(0)

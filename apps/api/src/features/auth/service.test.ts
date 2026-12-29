@@ -238,6 +238,65 @@ describe('auth 密码重置与改密安全边界', () => {
     await harness.close()
   })
 
+  for (const [kind, next] of [
+    ['同值', 'VerlumaMember!2026'],
+    ['等价', 'ＶｅｒｌｕｍａMember!2026'],
+    ['常见', 'passwordpassword'],
+    ['过短', 'OldPass!2026'],
+  ] as const) {
+    effectIt.effect('强制改密拒绝' + kind + '密码且保留原凭据和会话代次', () => {
+      const logs: AuditLogInput[] = []
+      return harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            yield* db.use((d) =>
+              d.update(users).set({ mustChangePassword: true }).where(eq(users.id, MEMBER_USER_ID)),
+            )
+            const read = db.use((d) =>
+              d
+                .select({
+                  mustChange: users.mustChangePassword,
+                  epoch: users.sessionEpoch,
+                  password: accounts.password,
+                })
+                .from(users)
+                .innerJoin(accounts, eq(users.id, accounts.userId))
+                .where(eq(users.id, MEMBER_USER_ID)),
+            )
+            const before = yield* read
+            const exit = yield* Effect.exit(
+              changePassword({
+                currentPassword: 'VerlumaMember!2026',
+                newPassword: next,
+                revokeOtherSessions: true,
+              }),
+            )
+            assert.strictEqual(extractErrorCode(exit), 'VALIDATION_ERROR')
+            if (kind === '同值' || kind === '等价') {
+              assert.isTrue(Exit.isFailure(exit))
+              if (Exit.isFailure(exit)) {
+                assert.match((Cause.squash(exit.cause) as AppError).message, /相同或等价/)
+              }
+            }
+            assert.deepStrictEqual(yield* read, before)
+            assert.isEmpty(logs)
+          }),
+        )
+        .pipe(
+          Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
+          Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
+          Effect.provide(
+            Layer.mergeAll(
+              harness.dbLayer,
+              auditLayerStub(logs),
+              SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+            ),
+          ),
+        )
+    })
+  }
+
   effectIt.effect('保留其他会话时改密也递增代次并撤销本用户的待验证登录挑战', () =>
     harness
       .runInRollbackTx(() =>
@@ -399,7 +458,12 @@ describe('auth 密码重置与改密安全边界', () => {
         .pipe(
           Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
           Effect.provide(
-            EnvService.layer({ ...defaults, NODE_ENV: 'test', AUTH_2FA_ROLES: 'member' }),
+            EnvService.layer({
+              ...defaults,
+              NODE_ENV: 'test',
+              AUTH_2FA_POLICY: 'optional',
+              AUTH_2FA_ROLES: 'member',
+            }),
           ),
           Effect.provide(Layer.merge(harness.dbLayer, auditLayerStub(logs))),
         ),
@@ -555,7 +619,7 @@ describe('auth 密码重置与改密安全边界', () => {
           })
           const change = changePassword({
             currentPassword: 'UpdatedPass#2026',
-            newPassword: 'ThirdPass#2026',
+            newPassword: 'ThirdPass#20260',
             revokeOtherSessions: true,
           })
           const logs: AuditLogInput[] = []

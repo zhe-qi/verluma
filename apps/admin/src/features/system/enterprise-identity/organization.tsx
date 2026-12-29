@@ -363,6 +363,11 @@ function Members({
                 {m.enterprise_identity_memberships()} ·{' '}
                 {member.departmentIds.map((id) => departments.get(id)?.name || id).join(' · ')}
               </p>
+              {member.boundUserId && (
+                <p className="text-muted-foreground text-xs">
+                  {m.enterprise_identity_bound_account({ id: member.boundUserId })}
+                </p>
+              )}
               {member.roleIds.length > 0 && (
                 <p className="text-muted-foreground text-xs">
                   {m.enterprise_identity_external_roles()} · {member.roleIds.join(' / ')}
@@ -434,7 +439,11 @@ export function Organization({
     mapping.primaryOverrides.map((item) => [item.subjectId, item.externalId]),
   )
   const requests = new Set(mapping.reactivate)
-  const subjectIds = [...new Set([...accounts.keys(), ...overrides.keys(), ...requests])]
+  const exclusions = new Set(mapping.excluded)
+  const releases = new Set(mapping.releaseHold)
+  const subjectIds = [
+    ...new Set([...accounts.keys(), ...overrides.keys(), ...requests, ...exclusions, ...releases]),
+  ]
   const roleIds = [
     ...new Set(
       [...mapping.rules.flatMap((rule) => rule.externalRoleId ?? []), ...extraRoles.split(/[,，]/)]
@@ -630,6 +639,8 @@ export function Organization({
                       {departmentPath(departments, overrides.get(subjectId)!)}
                     </p>
                   )}
+                  {exclusions.has(subjectId) && <p>{m.enterprise_identity_excluded()}</p>}
+                  {releases.has(subjectId) && <p>{m.enterprise_identity_release()}</p>}
                   {requests.has(subjectId) && <p>{m.enterprise_identity_reactivate()}</p>}
                 </div>
                 <Button

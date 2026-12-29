@@ -56,7 +56,7 @@ export async function runCommentsCommand(
   if (options.command === 'check') {
     write(formatCommentDiff(changes))
     if (changes.length > 0) {
-      write('✗ 注释一致性检查未通过，请执行 apply 同步。')
+      write('✗ 注释一致性检查未通过，请核对注释声明和待执行的迁移。')
       return { exitCode: 1, changeCount: changes.length }
     }
     return { exitCode: 0, changeCount: 0 }

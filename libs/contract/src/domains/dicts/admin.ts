@@ -149,7 +149,7 @@ export const contract = {
         contractRoute({
           method: 'POST',
           path: '/dicts/{dictTypeId}/items/{id}/move',
-          summary: '在字典内将一项移到参照项之前或之后',
+          summary: '将字典项移到指定位置或参照项之前、之后',
           tags: ['字典管理'],
         }),
       )

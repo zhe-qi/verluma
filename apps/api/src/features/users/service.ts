@@ -17,7 +17,7 @@ import {
   type AuthenticatedUser,
 } from '#shared/data-scope'
 import { appError } from '#shared/errors'
-import { hashPasswordEffect } from '#shared/password'
+import { hashNewPassword } from '#shared/password'
 import { loadPrincipalFromDb, reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import {
@@ -247,7 +247,18 @@ const changeMemberships = Effect.fnUntraced(function* (
       )
     }
   }
-  yield* changeUserMembershipsRepo(user.id, primary, [...next], [...current.intersection(remove)])
+  const removed = current.intersection(remove)
+  yield* changeUserMembershipsRepo(user.id, primary, [...next], [...removed])
+  return before.authorityRoles
+    .filter(({ departmentId }) => departmentId && removed.has(departmentId))
+    .map(({ roleId, departmentId, source, sourceId, status, active }) => ({
+      roleId,
+      departmentId,
+      source,
+      sourceId,
+      status,
+      active,
+    }))
 })
 
 /** 同事务写入后回读最新用户详情；若同事务内回读缺失则属于内部不变式异常而非 404 */
@@ -458,7 +469,7 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
       if (input.status === 'active') {
         yield* assertLocallyManaged(beforeDetail.user)
       }
-      yield* changeMemberships(actor, beforeDetail, input)
+      const revokedRoleBindings = yield* changeMemberships(actor, beforeDetail, input)
       // 禁用启用超管前，先在事务内锁定全部启用超管并校验剩余数量，防止并发互禁把启用超管清零
       if (input.status === 'disabled' && beforeDetail.user.isSuperAdmin) {
         yield* assertSuperAdminSurvivorGuard([beforeDetail.user.id], activeSuperAdminIds)
@@ -481,7 +492,10 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         .record('user', {
           action: 'user:update',
           resourceId: afterDetail.user.id,
-          beforeSnapshot: toAdminUser(beforeDetail),
+          beforeSnapshot: {
+            ...toAdminUser(beforeDetail),
+            ...(revokedRoleBindings?.length && { revokedRoleBindings }),
+          },
           afterSnapshot: toAdminUser(afterDetail),
         })
         .pipe(withAuditActor(actor))
@@ -593,7 +607,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
     .with({ kind: 'deny' }, ({ why }) => appError('FORBIDDEN', { action: 'user:write' }, { why }))
     .exhaustive()
 
-  const passwordHash = yield* hashPasswordEffect(input.newPassword)
+  const passwordHash = yield* hashNewPassword(input.newPassword, 'newPassword')
 
   const targetUserId = yield* db.withTransaction(
     Effect.gen(function* () {

@@ -8,8 +8,16 @@ import {
   entityBaseFields,
   nullableField,
 } from '#core/primitives'
-import { ExportFileFormatSchema, ExportJobStatusSchema } from '#enums'
+import {
+  ExportFileFormatSchema,
+  ExportJobStatusSchema,
+  RecordStatusSchema,
+  LoginLogEventSchema,
+  LoginLogStatusSchema,
+  ParamValueTypeSchema,
+} from '#enums'
 
+import type { Permission } from '../../permissions.ts'
 import { ListUsersInputSchema } from '../users/schema.ts'
 
 export const ExportStageSchema = z.enum(['prepare', 'approval', 'publish', 'done', 'cancelled'])
@@ -36,6 +44,15 @@ export type CreateUsersExportInput = z.infer<typeof CreateUsersExportInputSchema
 export const EXPORT_JOB_TYPES = ['dicts', 'params', 'audit_logs', 'login_logs', 'users'] as const
 export const ExportJobTypeSchema = z.enum(EXPORT_JOB_TYPES)
 export type ExportJobType = z.infer<typeof ExportJobTypeSchema>
+
+/** 各导出任务类型对应的目标业务读权限（创建与 Worker 执行双端强制校验） */
+export const EXPORT_JOB_READ_PERMISSION = {
+  users: 'user:read',
+  audit_logs: 'audit:read',
+  dicts: 'dict:read',
+  params: 'param:read',
+  login_logs: 'audit:read',
+} as const satisfies Record<ExportJobType, Permission>
 
 const exportJobFields = {
   jobType: ExportJobTypeSchema.meta({ description: '导出业务类型' }),
@@ -77,18 +94,54 @@ export const ListExportJobsInputSchema = createOffsetQuerySchema(EXPORT_JOB_SORT
 })
 export type ListExportJobsInput = z.infer<typeof ListExportJobsInputSchema>
 
-export const ListExportJobsOutputSchema = createOffsetPageSchema(ExportJobSchema)
+export const ListExportJobsOutputSchema = createOffsetPageSchema(ExportJobSchema).extend({
+  fullUsersApprovalRequired: z
+    .boolean()
+    .optional()
+    .meta({ description: '按用户任务查询时，当前范围下无筛选导出是否需要审批' }),
+})
 export type ListExportJobsOutput = z.infer<typeof ListExportJobsOutputSchema>
 
 export const ExportJobIdInputSchema = z.object({
   id: UuidSchema.meta({ description: '导出任务 ID' }),
 })
 
-export const CreateExportJobInputSchema = z.object({
-  jobType: exportJobFields.jobType,
-  format: ExportFileFormatSchema.default('csv').meta({ description: '导出文件格式（csv / xlsx）' }),
-  filters: exportJobFields.filters.optional(),
-})
+const keyword = z.string().trim().min(1).max(128).optional()
+export const EXPORT_FILTER_SCHEMAS = {
+  dicts: z.strictObject({ status: RecordStatusSchema.optional(), keyword }),
+  params: z.strictObject({
+    valueType: ParamValueTypeSchema.optional(),
+    isPublic: z.boolean().optional(),
+    keyword,
+  }),
+  audit_logs: z.strictObject({ action: keyword, resourceType: keyword, traceId: keyword, keyword }),
+  login_logs: z.strictObject({
+    eventType: LoginLogEventSchema.optional(),
+    status: LoginLogStatusSchema.optional(),
+    keyword,
+  }),
+  users: z.strictObject({
+    departmentId: UuidSchema.optional(),
+    status: RecordStatusSchema.optional(),
+    keyword,
+  }),
+} satisfies Record<ExportJobType, z.ZodObject>
+
+export const CreateExportJobInputSchema = z
+  .strictObject({
+    jobType: exportJobFields.jobType,
+    format: ExportFileFormatSchema.default('csv').meta({
+      description: '导出文件格式（csv / xlsx）',
+    }),
+    filters: z.record(z.string(), z.union([z.string().trim(), z.boolean()])).optional(),
+  })
+  .refine(
+    ({ jobType, filters }) => !filters || EXPORT_FILTER_SCHEMAS[jobType].safeParse(filters).success,
+    {
+      path: ['filters'],
+      message: '筛选字段或取值不适用于当前导出类型',
+    },
+  )
 export type CreateExportJobInput = z.infer<typeof CreateExportJobInputSchema>
 
 export const ExportDownloadOutputSchema = z.object({

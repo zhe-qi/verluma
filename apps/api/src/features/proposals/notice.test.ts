@@ -145,6 +145,12 @@ const fixture = Effect.fnUntraced(function* () {
   }
 })
 
+// 提案和闲置会话的默认期限同为 15 分钟，模拟到期前本人仍在操作，单独验证提案过期。
+const keepReviewing = Effect.fnUntraced(function* (owner: string) {
+  yield* TestClock.adjust('14 minutes')
+  assert.isNotNull(yield* (yield* SessionStoreService).recordActivity(owner, owner, false))
+})
+
 function decide(
   { id, digest, version }: ProposalCard,
   action: 'confirm' | 'reject' | 'cancel' = 'confirm',
@@ -335,7 +341,8 @@ describe('修改已有公告草稿', () => {
       assert.isEmpty(yield* audits)
       const expiring = yield* fixture()
       const pending = yield* expiring.card
-      yield* TestClock.adjust('15 minutes')
+      yield* keepReviewing(expiring.owner)
+      yield* TestClock.adjust('1 minute')
       assert.deepEqual(yield* expiring.create, { id: pending.id, state: 'expired' })
       assert.equal((yield* Effect.flip(expiring.run(decide(pending)))).code, 'CONFLICT')
       assert.isEmpty(yield* expiring.audits)
@@ -353,7 +360,7 @@ describe('修改已有公告草稿', () => {
 
   it.effect('版本冲突不领单，业务审计落库后刚好到期则连同改稿回滚', () =>
     Effect.gen(function* () {
-      const { run, card, read, rows, audits } = yield* fixture()
+      const { owner, run, card, read, rows, audits } = yield* fixture()
       const pending = yield* card
       const before = yield* read
       const mismatch = decide({ ...pending, version: pending.version + 1 })
@@ -361,10 +368,11 @@ describe('修改已有公告草稿', () => {
       assert.deepEqual(yield* run(reviewProposal(pending.id)), pending)
 
       const audit = yield* AuditService
+      yield* keepReviewing(owner)
       const late = run(decide(pending)).pipe(
         Effect.provideService(AuditService, {
           record: (resource, entry) =>
-            audit.record(resource, entry).pipe(Effect.tap(() => TestClock.adjust('15 minutes'))),
+            audit.record(resource, entry).pipe(Effect.tap(() => TestClock.adjust('1 minute'))),
         }),
       )
       assert.equal((yield* Effect.flip(late)).code, 'CONFLICT')

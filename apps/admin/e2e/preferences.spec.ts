@@ -10,9 +10,14 @@ test.beforeEach(async ({ page }) => {
 
 test('保存显示名称直接采用服务端回执，重新打开显示最新值', async ({ page }) => {
   let profileReads = 0
+  let interactions = 0
   let user = ADMIN_PROFILE.user
   await page.route('**/api/rpc/admin/auth/me', (route) => {
-    profileReads++
+    if (route.request().headers()['x-verluma-activity'] === '1') {
+      interactions++
+    } else {
+      profileReads++
+    }
     return route.fulfill({ json: { json: { ...ADMIN_PROFILE, user } } })
   })
   await page.route('**/api/rpc/admin/auth/updateProfile', (route) => {
@@ -30,6 +35,7 @@ test('保存显示名称直接采用服务端回执，重新打开显示最新�
   await expect(profile).toBeHidden()
   await expect(settings.getByText('测试账号', { exact: true }).first()).toBeVisible()
   expect(profileReads).toBe(1)
+  expect(interactions).toBe(1)
   await edit.click()
   await expect(profile.getByLabel('显示名称')).toHaveValue('测试账号')
   await profile.getByLabel('显示名称').fill('未保存')
@@ -54,13 +60,18 @@ test('取消修改密码并重新打开后，不再回填旧输入', async ({ pa
 test('关闭两步验证只刷新一次资料，迟到的改名回执不覆盖验证状态', async ({ page }) => {
   let enabled = true
   let profileReads = 0
+  let interactions = 0
   let name = ADMIN_PROFILE.user.name
   const saving = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   await page.route('**/api/rpc/admin/auth/me', (route) => {
-    profileReads++
+    if (route.request().headers()['x-verluma-activity'] === '1') {
+      interactions++
+    } else {
+      profileReads++
+    }
     const user = { ...ADMIN_PROFILE.user, name, twoFactorEnabled: enabled }
-    return route.fulfill({ json: { json: { ...ADMIN_PROFILE, user } } })
+    return route.fulfill({ json: { json: { ...ADMIN_PROFILE, user, twoFactorAvailable: true } } })
   })
   await page.route('**/api/rpc/admin/auth/updateProfile', async (route) => {
     name = '测试账号'
@@ -95,6 +106,7 @@ test('关闭两步验证只刷新一次资料，迟到的改名回执不覆盖�
   const enable = page.getByRole('button', { name: '开启两步验证' })
   await expect(enable).toBeVisible()
   expect(profileReads).toBe(2)
+  expect(interactions).toBe(1)
   release.resolve()
   await expect(page.getByText('个人资料已更新')).toBeVisible()
   await expect(enable).toBeVisible()
@@ -266,7 +278,13 @@ test('用户视图保存状态和显示，可设为默认并恢复普通视图',
 test('重新生成恢复码验证当前密码，关闭弹窗后清除明文', async ({ page }) => {
   await page.route('**/api/rpc/admin/auth/me', (route) =>
     route.fulfill({
-      json: { json: { ...ADMIN_PROFILE, user: { ...ADMIN_PROFILE.user, twoFactorEnabled: true } } },
+      json: {
+        json: {
+          ...ADMIN_PROFILE,
+          twoFactorAvailable: true,
+          user: { ...ADMIN_PROFILE.user, twoFactorEnabled: true },
+        },
+      },
     }),
   )
   await page.route('**/api/auth/two-factor/generate-backup-codes', (route) => {

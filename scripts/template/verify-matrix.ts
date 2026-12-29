@@ -87,10 +87,25 @@ const verify = Effect.fnUntraced(function* (
   )
   const migrations = join(cwd, 'libs/db/migrations')
   const entries = yield* tryAsync(() => readdir(migrations))
-  assert.equal(entries.length, 1)
-  const initial = entries[0] ?? ''
-  assert.match(initial, /_initial$/)
-  const sql = yield* tryAsync(() => readFile(join(migrations, initial, 'migration.sql'), 'utf8'))
+  entries.sort()
+  assert.deepEqual(
+    entries.map((name) => name.replace(/^\d{14}_/, '')),
+    ['init', 'custom', 'comment'],
+  )
+  const readMigration = (name: string) =>
+    tryAsync(() => readFile(join(migrations, name, 'migration.sql'), 'utf8'))
+  const init = yield* readMigration(entries[0]!)
+  const custom = yield* readMigration(entries[1]!)
+  const comment = yield* readMigration(entries[2]!)
+  assert.doesNotMatch(init, /COMMENT ON|pg_trgm|user_live_search_idx/)
+  assert.doesNotMatch(custom, /COMMENT ON/)
+  assert.match(
+    custom,
+    /CREATE EXTENSION IF NOT EXISTS pg_trgm;.*CREATE INDEX "user_live_search_idx"/s,
+  )
+  assert.match(comment, /^COMMENT ON /m)
+  assert.doesNotMatch(comment, /^(?:CREATE|ALTER|DROP) /m)
+  const tables = createdTables(init)
   const agent = selected.includes('ai') || selected.includes('external')
   for (const file of [
     'apps/api/src/features/proposals/router.ts',
@@ -100,11 +115,11 @@ const verify = Effect.fnUntraced(function* (
   ]) {
     assert.equal(existsSync(join(cwd, file)), agent, file)
   }
-  assert.equal(createdTables(sql).includes('proposals'), agent)
-  assert.equal(createdTables(sql).includes('ai_runs'), selected.includes('ai'))
+  assert.equal(tables.includes('proposals'), agent)
+  assert.equal(tables.includes('ai_runs'), selected.includes('ai'))
   // 存量主库的回退表不属于新建工程。所有模板均使用标准会话表。
-  assert.ok(createdTables(sql).includes('session'))
-  assert.equal(createdTables(sql).includes('state_sessions'), false)
+  assert.ok(tables.includes('session'))
+  assert.equal(tables.includes('state_sessions'), false)
   const expectedTables = schemaSources
     .filter(({ file }) => file !== 'libs/db/src/schema/legacy-sessions.ts')
     .filter(
@@ -114,10 +129,10 @@ const verify = Effect.fnUntraced(function* (
     )
     .filter(({ file }) => requiredModules(file).every((id: string) => selected.includes(id)))
     .flatMap(({ tables }) => tables)
-  assert.deepEqual(createdTables(sql), [...new Set(expectedTables)].sort(compareNames))
+  assert.deepEqual(tables, [...new Set(expectedTables)].sort(compareNames))
   // R8：guardExempt 随安装结果生成——已排除模块的表名不得出现在触发器豁免列表，
   // 已安装模块的表名必须出现。只检查豁免子句，避免误伤 `notice_target_scope` 等枚举值。
-  const guardClause = sql.match(/AND table_name NOT IN \(([^)]*)\)/)?.[1] ?? ''
+  const guardClause = custom.match(/AND table_name NOT IN \(([^)]*)\)/)?.[1] ?? ''
   for (const [id, deliverable] of Object.entries(moduleDeliverables)) {
     for (const table of deliverable.guardExempt) {
       const listed = guardClause.includes(`'${table}'`)
@@ -307,7 +322,7 @@ const verify = Effect.fnUntraced(function* (
       [
         '--input-type=module-typescript',
         '-',
-        JSON.stringify(createdTables(sql)),
+        JSON.stringify(tables),
         JSON.stringify(guardExemptTables(selected)),
       ],
       {
@@ -366,7 +381,7 @@ const verify = Effect.fnUntraced(function* (
     )
   }
   yield* pnpm('--filter', '@verluma/admin', 'build')
-  console.log(`通过：装配 ${label}，初始迁移 ${createdTables(sql).length} 张表`)
+  console.log(`通过：装配 ${label}，初始迁移 ${tables.length} 张表`)
   yield* tryAsync(() => rm(cwd, { recursive: true, force: true }))
 })
 

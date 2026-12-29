@@ -18,7 +18,12 @@ import { loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
-import { AdminUserSchema, type RoleScopeOverride, type UpdateRoleInput } from '@verluma/contract'
+import {
+  AdminUserSchema,
+  type CreateRoleInput,
+  type RoleScopeOverride,
+  type UpdateRoleInput,
+} from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
@@ -72,6 +77,49 @@ describe('内置角色的授权配置保护（PGlite）', () => {
         Effect.provide(Layer.mergeAll(harness.dbLayer, AuthzService.layer, auditLayerStub())),
       )
   }
+
+  it.effect('新增和编辑都拒绝没有可用绑定方式的角色，账号与部门的合法角色可保存', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        if (!hasDepartmentScope) {
+          return
+        }
+        const input: CreateRoleInput = {
+          code: 'scope_guard',
+          name: '部门校验',
+          permissions: ['role:read'],
+          status: 'active',
+          dataScope: 'DEPT_ONLY',
+          customDepartmentIds: [],
+        }
+        assert.equal((yield* Effect.flip(createRole(input))).code, 'UNPROCESSABLE_ENTITY')
+        const saved = yield* createRole({ ...input, dataScope: 'SELF_ONLY' })
+        assert.equal(
+          (yield* Effect.flip(updateRole({ id: saved.id, dataScope: 'DEPT_ONLY' }))).code,
+          'UNPROCESSABLE_ENTITY',
+        )
+        assert.equal((yield* getRoleById(saved.id)).dataScope, 'SELF_ONLY')
+        const changed = yield* updateRole({
+          id: saved.id,
+          dataScope: 'DEPT_ONLY',
+          permissions: ['user:read'],
+        })
+        assert.equal(changed.dataScope, 'DEPT_ONLY')
+        assert.equal(
+          (yield* Effect.flip(
+            updateRole({
+              id: saved.id,
+              scopeOverrides: [
+                { permission: 'user:read', dataScope: 'ALL', customDepartmentIds: [] },
+              ],
+            }),
+          )).code,
+          'UNPROCESSABLE_ENTITY',
+        )
+      }),
+    ),
+  )
 
   it.effect('超管可修改每个内置角色的名称和说明', () =>
     runAs(

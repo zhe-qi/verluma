@@ -181,7 +181,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
           for (const operation of [
             createNotice(input).pipe(Effect.asVoid),
             updateNotice({ id, title: '撤权后更新' }).pipe(Effect.asVoid),
-            publishNotice(id).pipe(Effect.asVoid),
+            publishNotice(id, 'a'.repeat(64)).pipe(Effect.asVoid),
             revokeNotice(publishedId).pipe(Effect.asVoid),
             removeNotice(id).pipe(Effect.asVoid),
           ]) {
@@ -252,8 +252,15 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               const revokeDraftExit = yield* Effect.exit(revokeNotice(draft.id))
               expectAppErrorCode(revokeDraftExit, 'STATE_TRANSITION_CONFLICT')
 
+              const outdated = yield* Effect.exit(publishNotice(draft.id, opened.version))
+              expectAppErrorCode(outdated, 'OPTIMISTIC_LOCK_CONFLICT')
+              assert.strictEqual((yield* getNoticeById(draft.id)).status, 'draft')
+              yield* flushAfterCommit
+              assert.isEmpty(adminEvents)
+              assert.isFalse(auditSink.some(({ action }) => action === 'notice:publish'))
+
               // 发布草稿 -> published，提交后推送 notice.published SSE
-              const published = yield* publishNotice(draft.id)
+              const published = yield* publishNotice(draft.id, persisted.version)
               assert.strictEqual(published.status, 'published')
               assert.isNotNull(published.publishedAt)
               assert.strictEqual(published.publisherId, admin.id)
@@ -277,7 +284,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               assert.notProperty(byContent.items[0], 'content')
 
               // 重复发布 -> 409
-              const republishExit = yield* Effect.exit(publishNotice(draft.id))
+              const republishExit = yield* Effect.exit(publishNotice(draft.id, persisted.version))
               expectAppErrorCode(republishExit, 'STATE_TRANSITION_CONFLICT')
 
               // 已发布公告禁止编辑 -> 409
@@ -361,6 +368,11 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
             targetDepartmentIds: [],
             targetRoleIds: [SEED_IDS.roleMember],
           })
+          const opened = yield* getNoticeById(roleDraft.id)
+          yield* updateNotice({ id: roleDraft.id, targetRoleIds: [SEED_IDS.roleSuperAdmin] })
+          const stale = yield* Effect.exit(publishNotice(roleDraft.id, opened.version))
+          expectAppErrorCode(stale, 'OPTIMISTIC_LOCK_CONFLICT')
+          yield* updateNotice({ id: roleDraft.id, targetRoleIds: [SEED_IDS.roleMember] })
           const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
           yield* db.use((d) =>
             d
@@ -375,7 +387,9 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
             [departmentDraft, '目标部门'],
             [roleDraft, '目标角色'],
           ] as const) {
-            const error = yield* Effect.flip(publishNotice(draft.id))
+            const error = yield* Effect.flip(
+              publishNotice(draft.id, (yield* getNoticeById(draft.id)).version),
+            )
             assert.strictEqual(error.status, 404)
             assert.strictEqual(error.code, 'NOT_FOUND')
             assert.deepEqual(error.params, { resource })
@@ -385,7 +399,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
           }
           assert.deepEqual(
             auditSink.map((entry) => entry.action),
-            ['notice:create', 'notice:create'],
+            ['notice:create', 'notice:create', 'notice:update', 'notice:update'],
           )
         }),
       )

@@ -16,12 +16,16 @@ import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
-import { hashPasswordEffect, verifyPasswordEffect } from '#shared/password'
+import { hashNewPassword, verifyPasswordEffect } from '#shared/password'
 import { loadAccountAccessState } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { issueProof, readChallenge } from '#shared/step-up'
-import { hasMandatoryEnrollment, requiresTwoFactor } from '#shared/two-factor-policy'
+import {
+  hasMandatoryEnrollment,
+  requiresTwoFactor,
+  twoFactorAvailable,
+} from '#shared/two-factor-policy'
 import { ALL_PERMISSIONS, GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   AUTH_PROFILE_PATCH_FIELDS,
@@ -74,6 +78,7 @@ export const getAuthMe = Effect.fn('auth.me')(function* () {
   const policy = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
   return {
     ...toAuthMe(found, actor, permissions),
+    ...(twoFactorAvailable(actor, policy) && { twoFactorAvailable: true }),
     ...(requiresTwoFactor(actor, policy) && { twoFactorRequired: true }),
   }
 })
@@ -166,9 +171,17 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
   if (!matched) {
     return yield* appError('INVALID_CREDENTIALS')
   }
+  // 以与登录相同的凭据验证为准，拒绝 NFKC 等价输入。失败不能触碰代次、强制标记或审计。
+  if (yield* verifyPasswordEffect(input.newPassword, credential.password)) {
+    const message = '新密码不能与当前密码相同或等价'
+    return yield* appError('VALIDATION_ERROR', undefined, {
+      message,
+      issues: [{ path: ['newPassword'], message }],
+    })
+  }
   const expectedPasswordHash = credential.password
 
-  const passwordHash = yield* hashPasswordEffect(input.newPassword)
+  const passwordHash = yield* hashNewPassword(input.newPassword, 'newPassword')
   const keepSessionId = reqCtx?.sessionId ?? null
 
   yield* db.withTransaction(

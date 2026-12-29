@@ -1,6 +1,7 @@
 import { Effect, Layer } from 'effect'
 
 import { CurrentTx, DbService } from '#infra/db.layer'
+import { ApprovalWithdrawn } from '#shared/approval-bindings'
 import { ModuleRegistry, type ModuleManifest } from '#shared/module-manifest'
 import { approvalBusinessExecutions } from '@verluma/db/schema'
 
@@ -23,6 +24,14 @@ const approvalRequirement = Effect.fnUntraced(function* (businessType: string) {
 
 function approvalLayers() {
   return Layer.mergeAll(
+    // 撤回是不可逆终态。无锁读取，避免与先锁实例再锁业务行的执行器互锁。
+    Layer.succeed(
+      ApprovalWithdrawn,
+      Effect.fnUntraced(function* (instanceId: string) {
+        const row = yield* approvalRepo(yield* DbService).resubmission(instanceId)
+        return row.status === 'withdrawn'
+      }),
+    ),
     Layer.effect(ApprovalNotifications, makeApprovalNotifications()),
     Layer.effect(
       ApprovalOrganization,

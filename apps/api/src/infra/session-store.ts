@@ -13,13 +13,34 @@ import {
   sql,
   type SQL,
 } from 'drizzle-orm'
-import { Clock, Context, Effect, Layer } from 'effect'
+import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError } from '#shared/errors'
 import { dateToInstant, instantToDate } from '@verluma/db/columns'
 import { sessions, users, verifications } from '@verluma/db/schema'
 
 import { DbService, type DbServiceShape, type DrizzleDb } from './db.layer.ts'
+import { EnvService, type AppEnv } from './env.ts'
+
+type SessionPolicy = Partial<Pick<AppEnv, 'AUTH_SESSION_IDLE_SECONDS' | 'AUTH_SESSION_MAX_SECONDS'>>
+
+// SDK 期限、最近一次主动交互和初次签发三者取最早。旧会话尚无交互时保守地按签发时间计算闲置期限。
+function sessionLimits(policy?: SessionPolicy) {
+  const idle = policy?.AUTH_SESSION_IDLE_SECONDS ?? 900
+  const max = policy?.AUTH_SESSION_MAX_SECONDS ?? 28800
+  const deadline = sql<Date>`least(${sessions.expiresAt},
+    ${sessions.createdAt} + ${max} * interval '1 second',
+    coalesce(${sessions.lastActiveAt}, ${sessions.createdAt}) + ${idle} * interval '1 second')`.mapWith(
+    sessions.expiresAt,
+  )
+  return {
+    max,
+    deadline,
+    expiresAt(createdAt: number, lastActiveAt: number, expiresAt: number) {
+      return Math.min(expiresAt, createdAt + max * 1000, lastActiveAt + idle * 1000)
+    },
+  }
+}
 
 // 令牌、公钥和刷新序号只用于认证，在线设备列表与吊销审计均不读取。
 const sessionFields = {
@@ -31,9 +52,13 @@ const sessionFields = {
   expiresAt: sessions.expiresAt,
   createdAt: sessions.createdAt,
   updatedAt: sessions.updatedAt,
+  lastActiveAt: sessions.lastActiveAt,
 }
 
-function toRecord(row: Pick<typeof sessions.$inferSelect, keyof typeof sessionFields>) {
+function toRecord(
+  row: Pick<typeof sessions.$inferSelect, keyof typeof sessionFields>,
+  limits: ReturnType<typeof sessionLimits>,
+) {
   return {
     session: {
       id: row.id,
@@ -41,7 +66,13 @@ function toRecord(row: Pick<typeof sessions.$inferSelect, keyof typeof sessionFi
       ipAddress: row.ipAddress?.trim().slice(0, 128) || null,
       userAgent: row.userAgent?.trim().slice(0, 512) || null,
       deviceBound: row.deviceBound,
-      expiresAt: dateToInstant(row.expiresAt),
+      expiresAt: Temporal.Instant.fromEpochMilliseconds(
+        limits.expiresAt(
+          row.createdAt.getTime(),
+          (row.lastActiveAt ?? row.createdAt).getTime(),
+          row.expiresAt.getTime(),
+        ),
+      ),
       createdAt: dateToInstant(row.createdAt),
       updatedAt: dateToInstant(row.updatedAt),
     },
@@ -70,10 +101,13 @@ function activeOwner(d: DrizzleDb) {
   )
 }
 
-export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
+export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock, policy?: SessionPolicy) {
+  const limits = sessionLimits(policy)
   const now = () => Temporal.Instant.fromEpochMilliseconds(clock.currentTimeMillisUnsafe())
-  const live = () => gt(sessions.expiresAt, instantToDate(now()))
   const useDatabaseTime = clock === Context.get(Context.empty(), Clock.Clock)
+  const checkedAt = () =>
+    useDatabaseTime ? sql`clock_timestamp()` : sql`${now().toString()}::timestamptz`
+  const live = () => gt(limits.deadline, checkedAt())
 
   // 行锁等待期间会话也可能到期。外层查询拿到加锁行后再读数据库时钟，注入的虚拟时钟仍由调用方推进。
   function activeAfterLock(
@@ -84,7 +118,7 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
   ) {
     const locked = d.$with('locked_session').as(
       d
-        .select({ id: sessions.id, expiresAt: sessions.expiresAt })
+        .select({ id: sessions.id, expiresAt: limits.deadline.as('deadline') })
         .from(sessions)
         .where(and(eq(sessions.id, sessionId), activeOwner(d), ...conditions))
         .for(lock),
@@ -93,7 +127,7 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
       .with(locked)
       .select({ id: locked.id })
       .from(locked)
-      .where(gt(locked.expiresAt, useDatabaseTime ? sql`clock_timestamp()` : instantToDate(now())))
+      .where(gt(locked.expiresAt, checkedAt()))
   }
 
   const listUserSessions = Effect.fnUntraced(function* (userId: string) {
@@ -104,14 +138,14 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
         .where(and(eq(sessions.userId, userId), live()))
         .orderBy(desc(sessions.createdAt), sessions.id),
     )
-    return rows.map(toRecord)
+    return rows.map((row) => toRecord(row, limits))
   })
 
   const find = Effect.fnUntraced(function* (where: SQL) {
     const [row] = yield* db.use((d) =>
       d.select(sessionFields).from(sessions).where(and(where, live())).limit(1),
     )
-    return row ? toRecord(row) : null
+    return row ? toRecord(row, limits) : null
   })
 
   const hasActiveSession = Effect.fnUntraced(function* (
@@ -129,6 +163,33 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
         .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), live(), activeOwner(d)))
     })
     return rows.length > 0
+  })
+
+  // 必须先确认设备凭据，再按同一会话、主体及绑定状态加锁，过期或已撤销的会话不得续活。
+  const recordActivity = Effect.fnUntraced(function* (
+    sessionId: string,
+    userId: string,
+    deviceBound: boolean,
+  ) {
+    const [row] = yield* db.use((d) =>
+      d
+        .update(sessions)
+        .set({ lastActiveAt: checkedAt() })
+        .where(
+          inArray(
+            sessions.id,
+            activeAfterLock(
+              d,
+              sessionId,
+              'update',
+              eq(sessions.userId, userId),
+              eq(sessions.deviceBound, deviceBound),
+            ),
+          ),
+        )
+        .returning(sessionFields),
+    )
+    return row ? toRecord(row, limits).session.expiresAt : null
   })
 
   const getUserEpoch = Effect.fnUntraced(function* (userId: string) {
@@ -189,7 +250,7 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
         .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId), live()))
         .returning(sessionFields),
     )
-    return row ? toRecord(row) : null
+    return row ? toRecord(row, limits) : null
   })
 
   const revoke = Effect.fnUntraced(function* (
@@ -204,7 +265,8 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
           and(
             inArray(sessions.userId, userIds),
             keepSessionId ? ne(sessions.id, keepSessionId) : undefined,
-            live(),
+            // 清理物理期限内的所有旧令牌，避免日后放宽闲置策略时重新可用。
+            gt(sessions.expiresAt, checkedAt()),
           ),
         )
         .returning({ id: sessions.id }),
@@ -294,6 +356,8 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock) {
       .pipe(Effect.asVoid)
 
   return {
+    limits,
+    recordActivity,
     listUserSessions,
     findSessionById: (sessionId: string) => find(eq(sessions.id, sessionId)),
     findSessionByToken: (token: string) => find(eq(sessions.token, token)),
@@ -318,7 +382,11 @@ export class SessionStoreService extends Context.Service<SessionStoreService, Se
   static readonly layer = Layer.effect(
     SessionStoreService,
     Effect.gen(function* () {
-      return makeSessionStore(yield* DbService, yield* Clock.Clock)
+      return makeSessionStore(
+        yield* DbService,
+        yield* Clock.Clock,
+        Option.getOrUndefined(yield* Effect.serviceOption(EnvService)),
+      )
     }),
   )
 

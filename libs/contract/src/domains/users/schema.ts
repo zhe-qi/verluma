@@ -141,7 +141,7 @@ export const CreateUserInputSchema = z.object({
   name: userFields.name,
   email: userFields.email.optional(),
   username: UsernameSchema.meta({ description: '登录用户名（创建时必填，全局唯一）' }),
-  password: PasswordSchema.meta({ description: '初始登录密码（8~128 位）' }),
+  password: PasswordSchema.meta({ description: '初始登录密码（15~128 位）' }),
   mustChangePassword: z.boolean().default(true).meta({ description: '首次登录是否强制修改密码' }),
   departmentId: nullableField(userFields.departmentId)
     .optional()
@@ -220,7 +220,7 @@ export type AssignUserRolesInput = z.infer<typeof AssignUserRolesInputSchema>
 
 export const ResetUserPasswordInputSchema = z.object({
   id: UuidSchema.meta({ description: '用户 ID' }),
-  newPassword: PasswordSchema.meta({ description: '重置后的初始密码（8~128 位）' }),
+  newPassword: PasswordSchema.meta({ description: '重置后的初始密码（15~128 位）' }),
   mustChangePassword: z
     .boolean()
     .default(true)

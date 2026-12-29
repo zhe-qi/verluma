@@ -54,21 +54,27 @@ async function ensureCapWidgetReady(): Promise<void> {
   }
 }
 
-/**
- * 登录前人机校验：
- * - 先探测后端 provider；`stub` 开发态直接返回受控桩令牌；
- * - `cap` 生产态使用官方 `@cap.js/widget` 完成 SHA-256 PoW 求解与兑换，拿到一次性验证 token。
- */
-export async function solveLoginCaptcha(): Promise<CaptchaSolveResult> {
+export async function getLoginCaptchaProvider(): Promise<CaptchaSolveResult['provider']> {
   const res = await fetch(buildApiUrl('/api/auth/captcha/challenge?scene=admin-login'), {
     method: 'GET',
     credentials: 'include',
+    cache: 'no-store',
   })
   if (!res.ok) {
     throw new Error(m.login_captcha_config_failed({ status: res.status }))
   }
-  const probe = (await res.json()) as CaptchaProviderProbe
-  if (probe.provider !== 'cap') {
+  const probe = (await res.json()) as CaptchaProviderProbe | null
+  if (probe?.provider !== 'cap' && probe?.provider !== 'stub') {
+    throw new Error(m.login_captcha_failed())
+  }
+  return probe.provider
+}
+
+/** 只有明确配置开发桩时才签发测试令牌，Cap.js 每次提交都重新求解。 */
+export async function solveLoginCaptcha(
+  provider: CaptchaSolveResult['provider'],
+): Promise<CaptchaSolveResult> {
+  if (provider === 'stub') {
     return { token: 'stub-login-ok', provider: 'stub' }
   }
 

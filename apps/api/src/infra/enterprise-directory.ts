@@ -46,13 +46,10 @@ async function send(
   url: URL,
   options: DirectoryOptions,
   body?: object,
-  authorization?: string,
+  authorization?: Record<string, string>,
   retry = true,
 ): Promise<unknown> {
-  const headers = new Headers()
-  if (authorization) {
-    headers.set('Authorization', authorization)
-  }
+  const headers = new Headers(authorization)
   if (body) {
     headers.set('Content-Type', 'application/json')
   }
@@ -93,10 +90,14 @@ export function directoryClient(
     if (requests > 10_000) {
       throw new DirectoryError('本批通讯录请求已达上限')
     }
-    const url = endpoint(origins[platform], path, options)
+    const hrm = platform === 'dingtalk' && path === '/v1.0/hrm/employees/dimissionInfos'
+    const url = endpoint(hrm ? 'https://api.dingtalk.com' : origins[platform], path, options)
     url.search = new URLSearchParams(query).toString()
     if (platform === 'feishu') {
-      return send(url, options, body, `Bearer ${accessToken}`)
+      return send(url, options, body, { Authorization: `Bearer ${accessToken}` })
+    }
+    if (hrm) {
+      return send(url, options, body, { 'x-acs-dingtalk-access-token': accessToken })
     }
     url.searchParams.set('access_token', accessToken)
     return send(url, options, body)
@@ -152,7 +153,8 @@ function feishuScopes(query: DirectoryPermissions) {
     'directory:employee.base.active_status:read',
     'directory:employee.base.is_resigned:read',
     'directory:employee.work.staff_status:read',
-    ...(query.trackedSubjectIds?.length ? ['directory:employee:read'] : []),
+    // 首轮也必须能按标识补查，避免成员离开可见范围后才发现缺少权限。
+    'directory:employee:read',
     ...(query.roleIds.length ? ['contact:functional_role:readonly'] : []),
   ]
 }

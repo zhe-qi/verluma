@@ -247,12 +247,66 @@ export type Username = z.infer<typeof UsernameSchema>
 export const TrimmedStringSchema = z.string().trim()
 export const NonEmptyStringSchema = z.string().trim().min(1)
 
-/** 登录密码（8~128 位，不做 trim 以免意外改变用户输入）。 */
+// 仅用于新设密码。登录、绑定和复验仍接受原凭据，不能把旧用户挡在改密流程之外。
+const blockedPasswords = new Set([
+  'passwordpassword',
+  'password123456789',
+  'password12345678',
+  'password1234567',
+  '123456789abcdef',
+  'qwertyuiopasdfghjkl',
+  'qwertyuiop1234567890',
+  'iloveyouiloveyou',
+  'correcthorsebatterystaple',
+  'correct horse battery staple',
+  'verlumaadmin!2026',
+  'verlumamember!2026',
+  'verlumademo!2026',
+  'examplepass!2026',
+])
+const sequences = [
+  '0123456789',
+  '1234567890',
+  'abcdefghijklmnopqrstuvwxyz',
+  'qwertyuiopasdfghjklzxcvbnm',
+  '123456',
+  '123456789',
+  'qwerty',
+]
+
 export const PasswordSchema = z
   .string()
-  .min(8, '密码长度不少于 8 位')
+  .min(15, '密码长度不少于 15 位')
   .max(128, '密码长度不超过 128 位')
-  .meta({ description: '登录密码（8~128 位）' })
+  .superRefine((value, ctx) => {
+    if (value.length < 15 || value.length > 128) {
+      return
+    }
+    // Better Auth 使用 NFKC。保留首尾空格，避免兼容字符折叠后绕过最短长度或阻断清单。
+    const normalized = value.normalize('NFKC')
+    if (Array.from(value).length < 15 || Array.from(normalized).length < 15) {
+      ctx.addIssue({
+        code: 'too_small',
+        minimum: 15,
+        inclusive: true,
+        origin: 'string',
+        message: '密码长度不少于 15 位',
+      })
+      return
+    }
+    const key = normalized.toLowerCase()
+    if (
+      !value.isWellFormed() ||
+      blockedPasswords.has(key) ||
+      new Set(key).size === 1 ||
+      sequences.some((pattern) =>
+        pattern.repeat(Math.ceil(key.length / pattern.length)).startsWith(key),
+      )
+    ) {
+      ctx.addIssue({ code: 'custom', message: '请避开常见、公开示例或已泄露的密码' })
+    }
+  })
+  .meta({ description: '新设登录密码（15~128 位）' })
 export type Password = z.infer<typeof PasswordSchema>
 
 const CODE_KEY_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/

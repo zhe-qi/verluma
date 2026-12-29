@@ -1,14 +1,14 @@
 import { DashboardShell } from '@/components/shells/dashboard-shell'
 import { Button } from '@/components/ui/button'
 import { useAiWorkbenchPreview } from '@/config/ai.gen'
-import { getRequestErrorStatus } from '@/lib/error-handler'
+import { applyServerError, getRequestErrorStatus } from '@/lib/error-handler'
 import { orpc } from '@/lib/orpc'
 import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { m } from '@/paraglide/messages.js'
-import { authAccessKey, useAuthStore } from '@/stores/auth-store'
+import { authAccessKey, useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Undo2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type Dispatch, type SetStateAction } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -36,10 +36,19 @@ type Draft = {
   conflict: boolean
 }
 
-function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: string }) {
+function Workbench({
+  caps,
+  access,
+  draft,
+  setDraft,
+}: {
+  caps: WorkbenchCapabilities
+  access: string
+  draft: Draft | undefined
+  setDraft: Dispatch<SetStateAction<Draft | undefined>>
+}) {
   const client = useQueryClient()
   const agentDraft = useAiWorkbenchPreview()
-  const [draft, setDraft] = useState<Draft>()
   const [peek, setPeek] = useState(false)
   const [previewId, setPreviewId] = useState<string | null>()
   const [savedId, setSavedId] = useState<string>()
@@ -50,8 +59,31 @@ function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: stri
     enabled: viewing,
   })
   const stillActive = () => authAccessKey(useAuthStore.getState().auth.user) === access
+
+  async function handleError(error: unknown, action: 'save' | 'select') {
+    if (!stillActive()) {
+      return
+    }
+    const status = getRequestErrorStatus(error)
+    if (status !== 409) {
+      if (status === 403) {
+        void client.invalidateQueries({ queryKey: orpc.auth.me.key() })
+      }
+      applyServerError(error)
+      return
+    }
+    if (action === 'save') {
+      setDraft((old) => old && { ...old, conflict: true, requestId: crypto.randomUUID() })
+    } else {
+      toast.error(m.dashboard_workbench_select_conflict())
+    }
+    await current.refetch()
+  }
+
   const select = useMutation({
     ...orpc.dashboard.selectWorkbench.mutationOptions(),
+    // 离线时立即反馈失败，避免上线后自动提交旧的选择或草稿。
+    networkMode: 'always',
     onSuccess: async () => {
       if (!stillActive()) {
         return
@@ -60,16 +92,11 @@ function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: stri
       setSavedId(undefined)
       await current.refetch()
     },
-    onError: async (error) => {
-      if (!stillActive() || getRequestErrorStatus(error) !== 409) {
-        return
-      }
-      toast.error(m.dashboard_workbench_select_conflict())
-      await current.refetch()
-    },
+    onError: (error) => handleError(error, 'select'),
   })
   const save = useMutation({
     ...orpc.dashboard.saveWorkbench.mutationOptions(),
+    networkMode: 'always',
     onSuccess: async (receipt) => {
       if (!stillActive()) {
         return
@@ -84,13 +111,7 @@ function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: stri
         client.invalidateQueries({ queryKey: orpc.dashboard.workbenchHistory.key() }),
       ])
     },
-    onError: async (error) => {
-      if (!stillActive() || getRequestErrorStatus(error) !== 409) {
-        return
-      }
-      setDraft((old) => old && { ...old, conflict: true, requestId: crypto.randomUUID() })
-      await current.refetch()
-    },
+    onError: (error) => handleError(error, 'save'),
   })
 
   useEffect(() => {
@@ -295,13 +316,27 @@ function Workbench({ caps, access }: { caps: WorkbenchCapabilities; access: stri
   )
 }
 
+// 账号切换时清空布局草稿。权限刷新只重建查询和预览，卡片仍按最新权限渲染。
+function AccountWorkbench({ user }: { user: AdminAuthProfile }) {
+  const [draft, setDraft] = useState<Draft>()
+  const access = authAccessKey(user)
+  return (
+    <Workbench
+      key={access}
+      access={access}
+      caps={dashboardCapabilities(user)}
+      draft={draft}
+      setDraft={setDraft}
+    />
+  )
+}
+
 export function Dashboard() {
   const user = useAuthStore((state) => state.auth.user)
-  const access = authAccessKey(user)
   return (
     <DashboardShell>
       <div className="@container/dashboard mx-auto flex w-full max-w-[1560px] min-w-0 flex-col gap-4">
-        {user && <Workbench key={access} access={access} caps={dashboardCapabilities(user)} />}
+        {user && <AccountWorkbench key={user.id} user={user} />}
       </div>
     </DashboardShell>
   )

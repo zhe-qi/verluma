@@ -2,6 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 
 import { withDirectoryFixture } from '#testing/enterprise-directory-fixture'
 
+import { mapMember } from './logic.ts'
 import {
   readDirectory,
   readEnterpriseDirectory,
@@ -400,6 +401,122 @@ describe('企业通讯录只读适配器', () => {
     )
   })
 
+  it('钉钉人事旧接口仅状态 2 证明离职，未知值阻断快照', async () => {
+    const lookup = (status: number) =>
+      withDirectoryFixture(
+        'dingtalk',
+        'joined',
+        (input, options) => readDirectory({ ...input, dingtalkHrm: true }, options),
+        {
+          scenario: 'pending',
+          intercept({ path }) {
+            if (path.endsWith('listdimission')) {
+              return {
+                response: { errcode: 0, success: true, result: [{ userid: 'employee-1', status }] },
+              }
+            }
+          },
+        },
+      )
+    const statuses = await Promise.all([1, 2, 3, 4, 5, 6].map(lookup))
+    assert.deepEqual(
+      statuses.map((s) => s.members[0]?.status),
+      ['out_of_scope', 'left', 'out_of_scope', 'out_of_scope', 'out_of_scope', undefined],
+    )
+    incomplete(statuses[5]!)
+    const mixed = await withDirectoryFixture(
+      'dingtalk',
+      'joined',
+      (input, options) =>
+        readDirectory(
+          { ...input, dingtalkHrm: true, trackedSubjectIds: ['a', 'b', 'c', 'd', 'e'] },
+          options,
+        ),
+      { scenario: 'mixed-hrm' },
+    )
+    assert.isTrue(mixed.complete)
+    assert.deepEqual(
+      mixed.members.filter((m) => m.status === 'left').map((m) => m.subjectId),
+      ['b'],
+    )
+    assert.deepEqual(
+      mixed.members.filter((m) => m.status === 'out_of_scope').map((m) => m.subjectId),
+      ['a', 'c', 'd', 'e'],
+    )
+  })
+
+  it('钉钉新版智能人事使用请求头和用户标识数组核对离职', async () => {
+    const result = await withDirectoryFixture(
+      'dingtalk',
+      'joined',
+      (input, options) => readDirectory({ ...input, dingtalkHrm: 'v1' }, options),
+      { scenario: 'pending' },
+    )
+    assert.strictEqual(result.members[0]?.status, 'left')
+  })
+
+  it('飞书首次无跟踪记录也要求补查权限，缺少时不能启用', async () => {
+    const app = { platform: 'feishu' as const, appId: 'app-01', enterpriseId: 'corp-01' }
+    const first = (
+      input: Parameters<typeof readDirectory>[0],
+      options: Parameters<typeof readDirectory>[1],
+    ) =>
+      readEnterpriseDirectory(
+        app,
+        { appSecret: 'fixture-secret' },
+        { ...input, trackedSubjectIds: [] },
+        new AbortController().signal,
+        options,
+      )
+    assert.isTrue((await withDirectoryFixture('feishu', 'joined', first)).complete)
+    incomplete(
+      await withDirectoryFixture('feishu', 'joined', first, {
+        intercept({ exchange, response }) {
+          if (exchange && 'scope' in response && typeof response.scope === 'string') {
+            return {
+              response: {
+                ...response,
+                scope: response.scope.replace('directory:employee:read ', ''),
+              },
+            }
+          }
+        },
+      }),
+    )
+  })
+
+  it('飞书单行权限撤回不推断为离职，可独立核对其他员工，字段和服务异常仍阻断', async () => {
+    const check = (abnormal: object) =>
+      withDirectoryFixture(
+        'feishu',
+        'joined',
+        (input, options) =>
+          readDirectory({ ...input, trackedSubjectIds: ['employee-1', 'hidden'] }, options),
+        {
+          intercept({ path }) {
+            if (path.endsWith('employees/mget')) {
+              return {
+                response: {
+                  code: 0,
+                  data: { employees: [], abnormals: [{ id: 'hidden', ...abnormal }] },
+                },
+              }
+            }
+          },
+        },
+      )
+    const row = await check({ row_error: 1000 })
+    assert.isFalse(row.complete)
+    assert.deepEqual(row.unavailableSubjectIds, ['hidden'])
+    assert.deepEqual(
+      row.members.map((m) => m.subjectId),
+      ['employee-1'],
+    )
+    incomplete(await check({ row_error: 0, field_errors: { status: 1000 } }))
+    incomplete(await check({ row_error: 0, field_errors: { status: 2000 } }))
+    incomplete(await check({ row_error: 1000, id: 'other' }))
+  })
+
   it('飞书登录强制个人与部门详情权限，组织探测缺详情权限时仅显示部门标识', async () => {
     const app = { platform: 'feishu' as const, appId: 'app-01', enterpriseId: 'corp-01' }
     const credentials = { appSecret: 'fixture-secret' }
@@ -497,6 +614,43 @@ describe('企业通讯录只读适配器', () => {
     assert.deepEqual(both.members[0]?.roles, [direct, department])
     assert.deepEqual(onlyUser.members[0]?.roles, [direct])
     assert.deepEqual(onlyDept.members[0]?.roles, [department])
+  })
+
+  it('企业微信直接标签不能代替部门证据，同部门重复命中不阻断登录核验', async () => {
+    const authorize = async (scenario?: 'direct-tag' | 'both-tags') => {
+      const result = await withDirectoryFixture(
+        'wecom',
+        'joined',
+        (input, options) => readDirectory({ ...input, loginSubjectId: 'employee-1' }, options),
+        { scenario },
+      )
+      assert.isTrue(result.complete)
+      return mapMember('source', result.members[0]!, {
+        departments: [
+          { externalId: '101', departmentId: 'a' },
+          { externalId: '103', departmentId: 'b' },
+        ],
+        roots: ['101', '103'],
+        links: [],
+        primaryOverrides: [],
+        allowCreate: false,
+        rules: ['101', '103'].map((externalId) => ({
+          id: externalId,
+          kind: 'role',
+          roleId: 'reader',
+          externalId,
+          externalRoleId: '601',
+        })),
+      })
+    }
+    const both = await authorize('both-tags')
+    const onlyDept = await authorize()
+    const onlyUser = await authorize('direct-tag')
+    assert.deepEqual(both.grants, onlyDept.grants)
+    assert.deepEqual(both.unresolved, ['103'])
+    assert.deepEqual(onlyDept.unresolved, [])
+    assert.deepEqual(onlyUser.unresolved, ['101', '103'])
+    assert.deepEqual(onlyUser.grants, [])
   })
 
   it('企业微信的范围缩小与退出企业分别处理', async () => {

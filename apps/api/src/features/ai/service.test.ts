@@ -14,6 +14,8 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
+import { listRoleMembers } from '#features/roles/service'
+import { getUserById, listUsers } from '#features/users/service'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
 import { AiService, createAiService } from '#infra/ai.layer'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
@@ -41,7 +43,7 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { setUserDepartment } from '#shared/scope-strategy'
+import { setUserDepartment, setUserDepartments } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
@@ -2393,6 +2395,86 @@ describe('AI 会话基础切片', () => {
             argsJson: null,
             resultSummary: null,
           })
+        }),
+      )
+      .pipe(Effect.provide(services())),
+  )
+
+  it.effect('角色人数与详情、筛选和成员列表按授权归属判断，兼职不暴露主部门的账号授权', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = randomUUID()
+          const roleId = randomUUID()
+          const reader = withScope(
+            {
+              ...member,
+              roles: [{ ...member.roles[0]!, permissions: ['user:read', 'role:read'] }],
+            },
+            'CUSTOM',
+            [deptRd],
+          )
+          yield* insertTestUsers({ id, name: '兼职成员', username: 'role_scope' })
+          yield* db.use((d) =>
+            d.insert(roles).values({
+              id: roleId,
+              name: '兼职读者',
+              code: 'part_time_reader',
+              permissions: ['user:read'],
+              dataScope: 'SELF_ONLY',
+            }),
+          )
+          const grant = { userId: id, roleId }
+          yield* db.use((d) => d.insert(userRoles).values(grant))
+          const count = Effect.gen(function* () {
+            const result = yield* asActor(queryOrgMetricsForAi({ metric: 'users_by_role' }), reader)
+            return result.items.find((item) => item.key === roleId)?.count ?? 0
+          })
+          expect(yield* count).toBe(0)
+          yield* setUserDepartments(id, deptOps, [deptOps, deptRd])
+          const check = Effect.fnUntraced(function* (total: number) {
+            const page = { page: 1, pageSize: 20, sortOrder: 'asc' } as const
+            expect((yield* asActor(getUserById(id), reader)).roleIds).toEqual(total ? [roleId] : [])
+            expect(
+              (yield* asActor(listUsers({ ...page, roleId, sortBy: 'createdAt' }), reader))
+                .pagination.total,
+            ).toBe(total)
+            expect(
+              (yield* asActor(
+                listRoleMembers({ ...page, id: roleId, sortBy: 'assignedAt' }),
+                reader,
+              )).pagination.total,
+            ).toBe(total)
+            expect(yield* count).toBe(total)
+          })
+          yield* check(0)
+          const local = { ...grant, departmentId: deptRd }
+          yield* db.use((d) =>
+            d.insert(userRoles).values({
+              ...local,
+              source: 'dingtalk',
+              sourceId: 'expired',
+              expiresAt: sql`now() - interval '1 minute'`,
+            }),
+          )
+          expect(yield* count).toBe(0)
+          yield* db.use((d) =>
+            d.insert(userRoles).values([
+              local,
+              {
+                ...local,
+                source: 'dingtalk',
+                sourceId: 'active',
+                expiresAt: sql`now() + interval '1 hour'`,
+              },
+            ]),
+          )
+          yield* check(1)
+          yield* db.use((d) =>
+            d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, roleId)),
+          )
+          expect(yield* count).toBe(0)
         }),
       )
       .pipe(Effect.provide(services())),

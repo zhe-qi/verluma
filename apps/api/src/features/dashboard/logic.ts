@@ -750,7 +750,7 @@ function buildFailedLoginActivity(row: LoginActivityRow) {
     ),
     actorName: truncate(actorName, 100),
     createdAt: row.occurredAt.toString(),
-    actionPath: '/system/audit-logs',
+    actionPath: '/system/audit-logs?tab=login',
   } satisfies DashboardActivityItem
 }
 

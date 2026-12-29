@@ -34,6 +34,7 @@ import { SseHubService } from '#shared/sse-hub'
 import {
   requiresTwoFactor,
   hasMandatoryEnrollment,
+  twoFactorAvailable,
   type TwoFactorPolicy,
 } from '#shared/two-factor-policy'
 import { UsernameSchema } from '@verluma/contract'
@@ -68,6 +69,7 @@ export interface AuthRequestState {
   login?: { settings: LockoutSettings; subject: string }
   sessionUserId?: string
   deviceBound?: boolean
+  lastActiveAt?: Date
   managedEnrollment?: boolean
   enterpriseLogin?: {
     twoFactorEnabled: boolean
@@ -648,10 +650,8 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         }
       }
     }
-    const confirmEnrollment =
-      (ctx.path === '/two-factor/verify-totp' || ctx.path === '/two-factor/verify-backup-code') &&
-      userId !== undefined
-    if (browser || passkeyWrite || credentialManagementPaths.has(ctx.path) || confirmEnrollment) {
+    const manageTwoFactor = ctx.path.startsWith('/two-factor/') && userId !== undefined
+    if (browser || passkeyWrite || credentialManagementPaths.has(ctx.path) || manageTwoFactor) {
       if (!userId || !state) {
         throw new APIError('UNAUTHORIZED', { message: '请先登录' })
       }
@@ -666,8 +666,14 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         const error = appError('PASSWORD_CHANGE_REQUIRED')
         throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
       }
+      if (manageTwoFactor && !twoFactorAvailable(user, policy)) {
+        throw new APIError('FORBIDDEN', {
+          code: 'TWO_FACTOR_DISABLED',
+          message: '当前环境未开放两步验证设置',
+        })
+      }
       // 只允许无密码托管账号用刚签发的浏览器会话完成首次绑定。后续不得覆盖、关闭或导出密钥。
-      if (user.enterpriseManaged && ctx.path.startsWith('/two-factor/')) {
+      if (user.enterpriseManaged && manageTwoFactor) {
         state.managedEnrollment = true
         const session = await getSessionFromCtx(ctx)
         const now = await runHook(ctx.request, Clock.currentTimeMillis)

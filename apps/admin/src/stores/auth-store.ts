@@ -17,6 +17,7 @@ export interface AdminAuthProfile {
   readonly enterpriseManaged?: boolean
   readonly mustChangePassword: boolean
   readonly twoFactorEnabled: boolean
+  readonly twoFactorAvailable?: boolean
   readonly twoFactorRequired?: boolean
 }
 
@@ -62,6 +63,7 @@ function mapAuthMeToProfile(me: AuthMeOutput): AdminAuthProfile {
     enterpriseManaged: me.user.enterpriseManaged,
     mustChangePassword: me.user.mustChangePassword,
     twoFactorEnabled: me.user.twoFactorEnabled,
+    twoFactorAvailable: me.twoFactorAvailable === true,
     twoFactorRequired: me.twoFactorRequired === true,
   }
 }

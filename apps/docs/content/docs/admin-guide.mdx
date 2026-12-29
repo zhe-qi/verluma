@@ -69,7 +69,7 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 用户列表把状态、部门和表格显示设置按账号保存在当前浏览器。默认视图仅在没有显式关键词、状态、部门和 `view` 参数时提供筛选。清空默认筛选后用 `view=all` 保留「全部」状态。复用 `src/lib/list-search.ts` 解析地址栏参数，未安装部门模块时省略部门筛选。
 
-提交可以通过 TanStack Query 的 `useMutation` 调用 `orpcClient.params.create` 或 `orpcClient.params.update`。成功后按实际变更刷新相关列表、详情和业务缓存。删除后核对当前页为空或已超出页数时的页面表现。
+提交可以通过 TanStack Query 的 `useMutation` 调用 `orpcClient.params.create` 或 `orpcClient.params.update`。更新时把打开编辑表单时的 `updatedAt` 原样传给 `expectedUpdatedAt`。列表自动刷新时保留原版本。收到版本冲突时，保留输入，重新读取最新值并核对差异后再提交。成功后按实际变更刷新相关列表、详情和业务缓存。删除后核对当前页为空或已超出页数时的页面表现。
 
 </Step>
 <Step>

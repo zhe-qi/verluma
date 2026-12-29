@@ -25,6 +25,9 @@ export interface ReviewTarget {
   subjectId: string
   conflict?: string
   canReactivate?: boolean
+  canReleaseHold?: boolean
+  boundUserId?: string
+  canUnlink?: boolean
 }
 
 type SummaryRow = NonNullable<EnterpriseSyncResult['summary']>[number]
@@ -151,9 +154,14 @@ export function MemberEditor({
   onClose: () => void
 }) {
   const { subjectId, conflict } = target
-  const requested = mapping.reactivate?.includes(subjectId) ?? false
+  const isRelease = target.canReleaseHold || mapping.releaseHold?.includes(subjectId)
+  const command = isRelease ? 'releaseHold' : 'reactivate'
+  const requested = mapping[command]?.includes(subjectId) ?? false
+  const [excluded, setExcluded] = useState(mapping.excluded?.includes(subjectId) ?? false)
   const [reactivate, setReactivate] = useState(requested)
   const member = inspection?.members.find((item) => item.subjectId === subjectId)
+  const boundUserId = target.boundUserId ?? member?.boundUserId
+  const canUnlink = target.canUnlink ?? member?.canUnlink
   const [account, setAccount] = useState(
     mapping.links.find((link) => link.subjectId === subjectId)?.userId ?? '',
   )
@@ -164,7 +172,9 @@ export function MemberEditor({
     (item) => !member || member.departmentIds.includes(item.externalId),
   )
   const duplicate =
-    account && mapping.links.some((item) => item.subjectId !== subjectId && item.userId === account)
+    !excluded &&
+    account &&
+    mapping.links.some((item) => item.subjectId !== subjectId && item.userId === account)
   const options = departments.map(({ externalId }) => {
     const name = inspection?.departments.find((item) => item.externalId === externalId)?.name
     return { value: externalId, label: name ? name + ' · ' + externalId : externalId }
@@ -187,10 +197,31 @@ export function MemberEditor({
           <DialogDescription className="wrap-anywhere tabular-nums">{subjectId}</DialogDescription>
         </DialogHeader>
         {conflict && <p className="text-destructive text-sm wrap-anywhere">{conflict}</p>}
-        {!target.canReactivate && !requested && (
+        {boundUserId && (
+          <p className="text-sm font-medium wrap-anywhere tabular-nums">
+            {m.enterprise_identity_bound_account({ id: boundUserId })}
+          </p>
+        )}
+        {(canUnlink || mapping.excluded?.includes(subjectId)) && (
+          <div className="space-y-2 rounded-md border p-3">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <Switch checked={excluded} onCheckedChange={setExcluded} />
+              {m.enterprise_identity_unlink()}
+            </label>
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              {m.enterprise_identity_excluded_hint()}
+            </p>
+          </div>
+        )}
+        {!target.canReactivate && !isRelease && !requested && !excluded && (
           <div className="grid min-w-0 gap-2 text-sm">
             <span className="font-medium">{m.enterprise_identity_user()}</span>
-            <LocalPicker kind="account" value={account} onChange={setAccount} clearable />
+            {(!boundUserId || !!account) && (
+              <LocalPicker kind="account" value={account} onChange={setAccount} clearable />
+            )}
+            <p className="text-muted-foreground text-xs leading-relaxed">
+              {m.enterprise_identity_binding_note()}
+            </p>
             {duplicate && (
               <p role="alert" className="text-destructive">
                 {m.enterprise_identity_duplicate_account()}
@@ -222,14 +253,16 @@ export function MemberEditor({
             {m.enterprise_identity_primary_hint()}
           </p>
         </div>
-        {(target.canReactivate || requested) && (
+        {(target.canReactivate || isRelease || requested) && (
           <div className="space-y-2 rounded-md border p-3">
             <label className="flex items-center gap-2 text-sm font-medium">
               <Switch checked={reactivate} onCheckedChange={setReactivate} />
-              {m.enterprise_identity_reactivate()}
+              {isRelease ? m.enterprise_identity_release() : m.enterprise_identity_reactivate()}
             </label>
             <p className="text-muted-foreground text-xs leading-relaxed">
-              {m.enterprise_identity_reactivate_hint()}
+              {isRelease
+                ? m.enterprise_identity_release_hint()
+                : m.enterprise_identity_reactivate_hint()}
             </p>
           </div>
         )}
@@ -242,7 +275,7 @@ export function MemberEditor({
             disabled={Boolean(duplicate)}
             onClick={() => {
               const links = mapping.links.filter((item) => item.subjectId !== subjectId)
-              if (account) {
+              if (account && !excluded) {
                 links.push({ subjectId, userId: account })
               }
               const primaryOverrides = mapping.primaryOverrides.filter(
@@ -252,14 +285,23 @@ export function MemberEditor({
                 primaryOverrides.push({ subjectId, externalId: primary })
               }
               const next = { ...mapping, links, primaryOverrides }
-              const requests = mapping.reactivate?.filter((id) => id !== subjectId) ?? []
+              const exclusions = mapping.excluded?.filter((id) => id !== subjectId) ?? []
+              if (excluded) {
+                exclusions.push(subjectId)
+              }
+              if (exclusions.length) {
+                next.excluded = exclusions
+              } else {
+                delete next.excluded
+              }
+              const requests = mapping[command]?.filter((id) => id !== subjectId) ?? []
               if (reactivate) {
                 requests.push(subjectId)
               }
               if (requests.length) {
-                next.reactivate = requests
+                next[command] = requests
               } else {
-                delete next.reactivate
+                delete next[command]
               }
               onSave(next)
             }}

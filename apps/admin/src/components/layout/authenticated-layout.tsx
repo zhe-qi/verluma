@@ -10,7 +10,8 @@ import { LayoutProvider, useLayout } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { SettingsModalHost } from '@/features/settings/settings-modal-host'
 import { appHotkeys, readCustomHotkeys, saveCustomHotkeys } from '@/lib/app-hotkeys'
-import { orpc } from '@/lib/orpc'
+import { getRequestErrorStatus } from '@/lib/error-handler'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { getRouteComponent } from '@/lib/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { useAdminSseStream } from '@/lib/sse'
@@ -183,6 +184,31 @@ function LayoutSidebarBridge({
 function useAccessRefresh() {
   const queryClient = useQueryClient()
   const id = useAuthStore((state) => state.auth.user?.id)
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    // 恢复页面时会话可能临近闲置期限，首次真实交互也要报告。
+    let last = Number.NEGATIVE_INFINITY
+    function recordActivity(event: Event) {
+      const now = performance.now()
+      if (!event.isTrusted || document.hidden || now - last < 45_000) {
+        return
+      }
+      last = now
+      // 只随真实交互报告，长表单编辑也可续期。轮询、SSE 及页面挂起不产生保活请求。
+      void orpcClient.auth
+        .me(undefined, { signal, context: { activity: true } })
+        .catch((error: unknown) => {
+          if (!signal.aborted && getRequestErrorStatus(error) === 401) {
+            void queryClient.invalidateQueries({ queryKey: orpc.auth.me.key() })
+          }
+        })
+    }
+    for (const event of ['keydown', 'pointerdown', 'wheel', 'input']) {
+      window.addEventListener(event, recordActivity, { capture: true, passive: true, signal })
+    }
+    return () => controller.abort()
+  }, [id, queryClient])
   const profile = useQuery({
     ...orpc.auth.me.queryOptions(),
     enabled: Boolean(id) && queryClient.getQueryData(orpc.auth.me.queryKey()) !== undefined,

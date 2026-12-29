@@ -14,7 +14,7 @@ const params = (platform: DirectoryApplication['platform'], mode: LoginMode = 'w
   credentials: { appSecret: randomUUID() },
   mode,
   verifier,
-  redirectUri,
+  redirectUri: redirectUri + '/' + platform,
   code,
   signal: AbortSignal.timeout(5000),
 })
@@ -30,15 +30,17 @@ it('固定回调、企业应用标识和三家平台的网页及客户端入口'
     appid: 'tenant',
     agentid: '123',
     state: 'test',
-    redirect_uri: redirectUri,
+    redirect_uri: redirectUri + '/wecom',
   })
   const client = new URL(authorizationUrl(params('wecom', 'client'), 'test')!)
   expect(client.origin).toBe('https://open.weixin.qq.com')
   expect(client.searchParams.get('scope')).toBe('snsapi_base')
   const ding = new URL(authorizationUrl(params('dingtalk'), 'test')!)
+  expect(ding.searchParams.get('redirect_uri')).toBe(redirectUri + '/dingtalk')
   expect(ding.searchParams.get('scope')).toBe('openid corpid')
   expect(authorizationUrl(params('dingtalk', 'client'), 'test')).toBeNull()
   const feishu = new URL(authorizationUrl(params('feishu'), 'test')!)
+  expect(feishu.searchParams.get('redirect_uri')).toBe(redirectUri + '/feishu')
   expect(feishu.searchParams.get('code_challenge_method')).toBe('S256')
   expect(feishu.searchParams.get('code_challenge')).toHaveLength(43)
   expect(feishu.href).not.toContain(verifier)
@@ -62,7 +64,7 @@ it('飞书只用本企业的 open_id，不回退到 union_id 或其他企业标�
   expect(typeof body === 'string' ? JSON.parse(body) : null).toMatchObject({
     code,
     code_verifier: verifier,
-    redirect_uri: redirectUri,
+    redirect_uri: redirectUri + '/feishu',
     client_id: '123',
   })
   data.tenant_key = 'another'

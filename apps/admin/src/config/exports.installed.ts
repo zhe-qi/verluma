@@ -1,5 +1,6 @@
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
+import type { QueryClient } from '@tanstack/react-query'
 import { Upload } from 'lucide-react'
 
 import type { Permission } from '@verluma/contract/permissions'
@@ -31,6 +32,11 @@ export {
 } from '@/features/system/exports/user-transfer-dialogs'
 export { subscribeJobEvents } from '@/features/system/exports/sse'
 export const exportListKeys = () => [orpc.exports.list.key()]
+
+export function refreshJobEvents(client: QueryClient) {
+  void client.invalidateQueries({ queryKey: orpc.exports.key() })
+  void client.invalidateQueries({ queryKey: orpc.imports.key() })
+}
 
 export async function downloadExport(id: string) {
   const result = await orpcClient.exports.presignDownload({ id })

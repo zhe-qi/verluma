@@ -138,6 +138,7 @@ const SEVERITY_LABELS: Record<ActivitySeverity, () => string> = {
 function resolveActivityRoute(path: string | null): ActivityRoute | null {
   switch (path) {
     case '/system/audit-logs':
+    case '/system/audit-logs?tab=login':
     case '/system/login-logs':
       return '/system/audit-logs'
     case '/system/notices':
@@ -352,6 +353,11 @@ export function ActivityFeedCard({
                       <Can permission={permission} fallback={title}>
                         <Link
                           to={route}
+                          search={
+                            route === '/system/audit-logs' && item.kind === 'security_login'
+                              ? { tab: 'login' }
+                              : undefined
+                          }
                           className="hover:text-foreground block text-sm font-medium wrap-anywhere underline-offset-2 hover:underline sm:truncate sm:text-xs"
                         >
                           {item.title}

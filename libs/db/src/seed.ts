@@ -18,7 +18,9 @@ import { drizzle } from 'drizzle-orm/postgres-js'
 import postgres from 'postgres'
 
 import { ALL_PERMISSIONS, isPermission } from '@verluma/contract/permissions'
+import { PasswordSchema } from '@verluma/contract/primitives'
 
+import { listedPassword, loadPasswordBlocklist } from './password-policy.ts'
 import * as schema from './schema/index.ts'
 import { departmentSeeds, seedDemoShowcaseData } from './seed-demo.ts'
 import type { SeedDb } from './seed-types.ts'
@@ -73,6 +75,7 @@ export interface SeedDatabaseOptions {
    * `includeDemoAccounts: false` 时绝不使用硬编码默认密码。
    */
   readonly superAdminPassword?: string
+  readonly passwordBlocklist?: ReadonlySet<string>
   /**
    * 是否显式轮换既有超管密码（用于共享库/生产库显式凭据轮换）。
    * 需同时提供 `superAdminPassword`；开启后覆写超管 `credential` 账号密码哈希，
@@ -100,8 +103,12 @@ export async function seedDatabase<TRelations extends AnyRelations = EmptyRelati
     throw new Error('开启超管密码轮换（rotateSuperAdminPassword）时必须显式提供 superAdminPassword')
   }
   // 显式注入的超管密码必须是强密码，避免空串/弱密码被写进共享库
-  if (superAdminPassword !== undefined && superAdminPassword.length < 12) {
-    throw new Error('superAdminPassword 长度必须不少于 12 位')
+  if (
+    superAdminPassword !== undefined &&
+    (!PasswordSchema.safeParse(superAdminPassword).success ||
+      listedPassword(superAdminPassword, options?.passwordBlocklist))
+  ) {
+    throw new Error('superAdminPassword 须为 15 至 128 个字符，请避开常见、公开示例或已泄露的密码')
   }
 
   // 基础数据必然保留；演示账号仅在不要求「纯基础系统数据」时创建
@@ -209,6 +216,7 @@ async function seedAccounts<TRelations extends AnyRelations>(
       departmentId: SEED_IDS.deptHq,
       status: 'active',
       isSuperAdmin: true,
+      mustChangePassword: !includeDemoAccounts,
     })
   }
   if (includeDemoAccounts) {
@@ -574,12 +582,10 @@ async function runFromCli(): Promise<void> {
   const isDevOrTest = process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test'
   const rotateSuperAdminPassword = process.argv.includes('--rotate-super-admin-password')
   const externalAdminPassword = process.env.SEED_SUPER_ADMIN_PASSWORD
-  if (externalAdminPassword !== undefined && externalAdminPassword.length < 12) {
-    throw new Error('环境变量 SEED_SUPER_ADMIN_PASSWORD 长度必须不少于 12 位')
-  }
+  const blocklistFile = process.env.AUTH_PASSWORD_BLOCKLIST_FILE
   if (rotateSuperAdminPassword && externalAdminPassword === undefined) {
     throw new Error(
-      '--rotate-super-admin-password 必须同时提供环境变量 SEED_SUPER_ADMIN_PASSWORD（长度 >= 12），拒绝使用预置默认密码',
+      '--rotate-super-admin-password 必须同时提供环境变量 SEED_SUPER_ADMIN_PASSWORD（长度至少 15 位），拒绝使用预置默认密码',
     )
   }
   // 非开发/测试环境默认不创建任何预置演示账号，仅在显式 --include-demo-accounts 时开启
@@ -594,6 +600,9 @@ async function runFromCli(): Promise<void> {
     await seedDatabase(db, {
       // 展示数据依赖演示账号，账号关闭时一并跳过
       includeDemoData: !minimalOnly && includeDemoAccounts,
+      ...(blocklistFile !== undefined && {
+        passwordBlocklist: await loadPasswordBlocklist(blocklistFile),
+      }),
       includeDemoAccounts,
       rotateSuperAdminPassword,
       ...(externalAdminPassword !== undefined ? { superAdminPassword: externalAdminPassword } : {}),

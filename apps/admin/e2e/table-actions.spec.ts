@@ -368,6 +368,63 @@ test.describe('用户导入导出与任务中心', () => {
     )
   })
 
+  test('上传中止后可重选同名文件，预检已提交后关闭不会撤销任务', async ({ page }) => {
+    await mockPermissions(page, ['user:read', 'user:write', 'import:create', 'import:read'])
+    let attempts = 0
+    let preflights = 0
+    const pending = Promise.withResolvers<void>()
+    const accepted = Promise.withResolvers<void>()
+    await page.route('**/api/rpc/admin/imports/presignUpload', (route) =>
+      route.fulfill({
+        json: {
+          json: {
+            method: 'PUT',
+            headers: {},
+            uploadUrl: new URL('/mock-import-upload', route.request().url()).href,
+            objectKey: 'imports/test.csv',
+          },
+        },
+      }),
+    )
+    await page.route('**/mock-import-upload', async (route) => {
+      if (++attempts === 1) {
+        await pending.promise
+      }
+      return route.fulfill({ status: 200 })
+    })
+    await page.route('**/api/rpc/admin/imports/preflight', async (route) => {
+      preflights += 1
+      await accepted.promise
+      return route.fulfill({ status: 202, json: { json: { id: ADMIN_PROFILE.user.id } } })
+    })
+    await page.goto('/system/users')
+    await page.getByRole('button', { name: '批量导入' }).click()
+    const dialog = page.getByRole('dialog', { name: '批量导入' })
+    const choose = () =>
+      dialog.locator('input[type=file]').setInputFiles({
+        name: 'users.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from('fixture'),
+      })
+    try {
+      await choose()
+      await expect.poll(() => attempts).toBe(1)
+      await dialog.getByRole('button', { name: '取消上传' }).click({ timeout: 3000 })
+      await expect(dialog.locator('input[type=file]')).toBeEnabled()
+      pending.resolve()
+      expect(preflights).toBe(0)
+      await choose()
+      await expect.poll(() => preflights).toBe(1)
+      await expect(dialog.getByRole('button', { name: '取消上传' })).toHaveCount(0)
+      await dialog.getByRole('button', { name: '关闭', exact: true }).last().click()
+      await expect(dialog).toBeHidden()
+      expect(attempts).toBe(2)
+    } finally {
+      pending.resolve()
+      accepted.resolve()
+    }
+  })
+
   test('上传后异步预检并分页查错，确认只提交任务 ID、预检版本和通过数量', async ({ page }) => {
     await mockPermissions(page, ['user:read', 'user:write', 'import:create', 'import:read'])
     const sourceObjectKey = 'imports/sources/test.csv'
@@ -505,8 +562,45 @@ test.describe('用户导入导出与任务中心', () => {
     await expect(page).toHaveURL(/\/system\/users$/)
   })
 
+  for (const read of [false, true]) {
+    test(
+      read ? '需送审却没有发起权限时先提示' : '只有创建权限时不能提交无法领取的导出任务',
+      async ({ page }) => {
+        test.skip(read && !isPermission('approval:start'), '需要审批模块')
+        await mockPermissions(page, [
+          'user:read',
+          'export:create',
+          ...(read ? ['export:read'] : []),
+        ])
+        await page.route('**/api/rpc/admin/exports/list', (route) =>
+          route.fulfill({
+            json: {
+              json: {
+                fullUsersApprovalRequired: true,
+                items: [],
+                pagination: { total: 0, page: 1, pageSize: 1, totalPages: 0 },
+              },
+            },
+          }),
+        )
+        await page.goto('/system/users')
+        await page.getByRole('button', { name: '导出', exact: true }).click()
+        const dialog = page.getByRole('dialog', { name: '导出用户' })
+        await expect(dialog.getByRole('alert')).toContainText(
+          read ? '发起和查看审批' : '查看导出任务',
+        )
+        await expect(dialog.getByRole('button', { name: '确认导出' })).toBeDisabled()
+      },
+    )
+  }
+
   test('导出按最新筛选统计预计条数，复用显示列并允许本次调整', async ({ page }) => {
-    await mockPermissions(page, [...ADMIN_PROFILE.permissions, 'export:create', 'user:write'])
+    await mockPermissions(page, [
+      ...ADMIN_PROFILE.permissions,
+      'export:create',
+      'export:read',
+      'user:write',
+    ])
     await page.route('**/api/rpc/admin/exports/createUsers', (route) =>
       route.fulfill({ json: { json: {} } }),
     )
@@ -607,7 +701,13 @@ test.describe('用户导入导出与任务中心', () => {
   })
 
   test('跨页全量导出由服务器核定配额，展示条数和审批说明', async ({ page }) => {
-    await mockPermissions(page, [...ADMIN_PROFILE.permissions, 'export:create'])
+    await mockPermissions(page, [
+      ...ADMIN_PROFILE.permissions,
+      'export:create',
+      'export:read',
+      'approval:start',
+      'approval:read',
+    ])
     await page.route('**/api/rpc/admin/users/list', (route) => {
       if (route.request().postDataJSON().json.pageSize !== 1) {
         return route.fallback()
@@ -826,7 +926,13 @@ test.describe('用户导入导出与任务中心', () => {
 
   test('任务发起人在导出详情直接送审，提交成功后不可重复送审', async ({ page }) => {
     test.skip(!isPermission('approval:start'), '未安装审批模块')
-    await mockPermissions(page, ['user:read', 'export:read', 'export:create', 'approval:start'])
+    await mockPermissions(page, [
+      'user:read',
+      'export:read',
+      'export:create',
+      'approval:start',
+      'approval:read',
+    ])
     const id = '0195b4e2-0000-7000-8000-000000000313'
     let approvalId: string | null = null
     const task = () => ({
@@ -932,6 +1038,7 @@ test.describe('用户导入导出与任务中心', () => {
     const dialog = page.getByRole('dialog', { name: '发起异步导出' })
     const jobType = dialog.getByRole('combobox', { name: '导出类型' })
     await jobType.click()
+    await expect(page.getByRole('option', { name: /字典|参数/ })).toHaveCount(0)
     await page.getByRole('option', { name: '登录日志' }).click()
     await expect(jobType).toHaveText('登录日志')
     const request = page.waitForRequest('**/api/rpc/admin/exports/create')
@@ -1281,4 +1388,33 @@ test('多部门用户只提交兼职差量，按选定部门管理手动授权�
     { id: user.id, addDepartmentIds: [other.id], removeDepartmentIds: [department.id] },
     { id: user.id, departmentId: department.id, addRoleIds: [role.id], removeRoleIds: [] },
   ])
+})
+
+test('系统参数手工编辑携带原版本，冲突时保留修改内容', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用编辑冲突模拟')
+  await installMockApi(page)
+  let submitted: unknown
+  await page.route('**/api/rpc/admin/params/update', (route) => {
+    submitted = route.request().postDataJSON().json
+    return route.fulfill({
+      status: 409,
+      json: { json: { code: 'CONFLICT', status: 409, message: '请重新加载后再修改' } },
+    })
+  })
+  await page.goto('/system/params')
+  await page
+    .getByRole('row', { name: /sys\.site_name/ })
+    .getByRole('button', { name: '编辑' })
+    .click()
+  const dialog = page.getByRole('dialog', { name: '编辑系统参数' })
+  const description = dialog.getByRole('textbox', { name: /说明/ })
+  await description.fill('仅修改说明')
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect
+    .poll(() => submitted)
+    .toMatchObject({
+      expectedUpdatedAt: '2026-11-25T00:00:00Z',
+      description: '仅修改说明',
+    })
+  await expect(description).toHaveValue('仅修改说明')
 })

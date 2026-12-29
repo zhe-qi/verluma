@@ -385,17 +385,21 @@ describe('管理台跨模块接口集成', () => {
       expect(okParam.statusCode).toBe(200)
 
       // 只读参数：不变量由条件原子 SQL 保证，0 行返回 409 IMMUTABLE_RESOURCE 而非误报 404
-      const readonlyParam = await ctx.rpcCall<{ id: string }>('admin/params/create', {
-        key: 'sys.locked',
-        name: '只读配置',
-        value: '1',
-        valueType: 'number',
-        isReadonly: true,
-      })
+      const readonlyParam = await ctx.rpcCall<{ id: string; updatedAt: string }>(
+        'admin/params/create',
+        {
+          key: 'sys.locked',
+          name: '只读配置',
+          value: '1',
+          valueType: 'number',
+          isReadonly: true,
+        },
+      )
       expect(readonlyParam.statusCode).toBe(200)
 
       const updateReadonly = await ctx.rpcCall('admin/params/update', {
         id: readonlyParam.data!.id,
+        expectedUpdatedAt: readonlyParam.data!.updatedAt,
         value: '2',
       })
       expect(updateReadonly.statusCode).toBe(409)
@@ -410,6 +414,7 @@ describe('管理台跨模块接口集成', () => {
       // 不存在的参数仍是 404（三态区分的关键断言）
       const updateMissing = await ctx.rpcCall('admin/params/update', {
         id: '0195b4e2-0000-7000-8000-00000000dead',
+        expectedUpdatedAt: readonlyParam.data!.updatedAt,
         value: '3',
       })
       expect(updateMissing.statusCode).toBe(404)
@@ -556,7 +561,7 @@ describe('管理台跨模块接口集成', () => {
           name: '财务专员',
           email: 'finance@verluma.dev',
           username: 'finance_user',
-          password: 'Password123!',
+          password: 'RoleFixture!2026',
           departmentId: otherDept.data!.id,
         })
         expect(financeUser.statusCode).toBe(200)
@@ -565,7 +570,7 @@ describe('管理台跨模块接口集成', () => {
           name: '架构工程师',
           email: 'arch@verluma.dev',
           username: 'arch_user',
-          password: 'Password123!',
+          password: 'RoleFixture!2026',
           departmentId: subDept.data!.id,
           departmentRoleIds: [createdRole.data!.id],
         })

@@ -40,7 +40,10 @@ vi.mock('@/lib/auth-client', () => ({
   supportsPasskeys,
 }))
 
-function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables' | 'access') {
+function renderSettingsModal(
+  initialSection?: 'appearance' | 'layout' | 'tables' | 'access' | 'security',
+  factors?: { twoFactorAvailable?: boolean; twoFactorEnabled?: boolean },
+) {
   const previousAuth = useAuthStore.getState().auth
   useAuthStore.setState({
     auth: {
@@ -56,6 +59,7 @@ function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables'
         isSuperAdmin: true,
         mustChangePassword: false,
         twoFactorEnabled: false,
+        ...factors,
       },
     },
   })
@@ -104,8 +108,23 @@ function renderSettingsModal(initialSection?: 'appearance' | 'layout' | 'tables'
   return { host }
 }
 
+test.for([{}, { twoFactorAvailable: false, twoFactorEnabled: true }])(
+  '未开放两步验证时，账号安全和跨分类搜索均隐藏绑定及恢复码入口 %j',
+  async (factors) => {
+    renderSettingsModal('security', factors)
+    const dialog = page.getByRole('dialog', { name: '设置' })
+    await expect.element(dialog.getByRole('button', { name: '修改密码' })).toBeVisible()
+    expect(dialog.getByRole('button', { name: /两步验证|重新生成恢复码/ }).elements()).toHaveLength(
+      0,
+    )
+    expect(dialog.getByText(/2FA|备用恢复码/).elements()).toHaveLength(0)
+    await dialog.getByRole('textbox', { name: '搜索设置' }).fill('动态验证码')
+    await expect.element(dialog.getByText(/未找到相关设置/)).toBeVisible()
+  },
+)
+
 test('磨砂玻璃设置弹窗支持双栏分类导航、历史前后退、透视预览和跨分类搜索', async () => {
-  renderSettingsModal('appearance')
+  renderSettingsModal('appearance', { twoFactorAvailable: true })
 
   const dialog = page.getByRole('dialog', { name: '设置' })
   await expect.element(dialog).toBeVisible()
@@ -160,7 +179,10 @@ test('磨砂玻璃设置弹窗支持双栏分类导航、历史前后退、透�
   const search = dialog.getByRole('textbox', { name: '搜索设置' })
   await search.fill('动态验证码')
   await expect.element(dialog.getByRole('heading', { name: '搜索结果', level: 2 })).toBeVisible()
-  await expect.element(dialog.getByRole('button', { name: '开启两步验证' })).toBeVisible()
+  await dialog.getByRole('button', { name: '开启两步验证' }).click()
+  const enroll = page.getByRole('dialog', { name: '开启两步验证' })
+  await expect.element(enroll.getByLabelText('当前密码', { exact: true })).toBeVisible()
+  await enroll.getByRole('button', { name: '取消' }).click()
 
   await search.fill('')
   await expect.element(dialog.getByRole('heading', { name: '数据表格', level: 2 })).toBeVisible()

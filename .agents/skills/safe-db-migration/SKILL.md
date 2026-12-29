@@ -14,9 +14,11 @@ description: 在 Verluma 修改 PostgreSQL 18 / Drizzle Schema、生成或审查
 
 ## 工作流
 
+模板仓和新工程按已安装模块提供三份空库基线。`init` 由 Drizzle 生成结构。`custom` 先启用 `pg_trgm` 再创建 `user_live_search_idx`，并执行 `FORCE ROW LEVEL SECURITY`、安装触发器。`comment` 自动写入全部表、列和枚举注释。已有工程保留原迁移和账本，只追加增量。
+
 1. 在 `libs/db/src/schema/*.ts` 用 `baseColumns`（PG 18 `DEFAULT uuidv7()` + `pgInstant`）定义表/列。
    - 表名、列名、枚举与索引按现有 `org.ts` / `platform.ts` 风格使用 snake_case。
-   - 每个表和列补中文注释；同步维护 `*.comments.ts`。
+   - 表、列和枚举的中文注释只在相邻的 `*.comments.ts` 中维护。新增或移动文件后运行 `pnpm gen`。
 2. 需要反复试表结构时，在根目录 `.env` 设置 `DATABASE_PUSH_URL`，指向已用现有迁移初始化的个人可重建库，运行 `pnpm --filter @verluma/db db:push`。功能定稿后生成迁移：
 
 ```bash
@@ -27,9 +29,10 @@ pnpm --filter @verluma/db db:generate
    - 确认没有意外 `DROP` / `TRUNCATE` / `ALTER COLUMN ... TYPE`。
    - 破坏性 DDL / 类型变更 / 对已有表非并发建索引由 Squawk 2.74 原生规则拦截；确需执行时，在 SQL 语句前写两行注释。第一行用中文说明原因，第二行仅写 `-- squawk-ignore <rule>`。
    - Drizzle 官方迁移器在事务内运行，不支持在迁移文件内执行 `CREATE INDEX CONCURRENTLY`。大表需并发建索引时，由运维在窗口期独立于事务外执行后再对齐 schema。
-4. 跑门禁与类型检查：
+4. 审查结构迁移后生成注释迁移。仅改注释时可直接从这一步开始。`db:comments:generate` 在内存 PGlite 中重放本地迁移，按声明差异追加 `*_comment`，无差异时不写文件。核对生成的 SQL，再运行门禁和类型检查。
 
 ```bash
+pnpm --filter @verluma/db db:comments:generate
 pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```
@@ -41,11 +44,9 @@ pnpm --filter @verluma/db db:migrate
 pnpm --filter @verluma/db db:seed
 ```
 
-6. 对照 PG 注释差异，确认目标库和改动后再应用，最后校验。
+6. 迁移后直接校验注释，预期零差异。失败时用 `db:comments:diff` 排查缺失的迁移或声明。`db:comments:apply` 仅用于个人试验库。
 
 ```bash
-pnpm --filter @verluma/db db:comments:diff
-pnpm --filter @verluma/db db:comments:apply
 pnpm --filter @verluma/db db:comments:check
 ```
 

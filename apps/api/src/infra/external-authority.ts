@@ -110,6 +110,7 @@ export const recheckDelegation = Effect.fn('external.recheck')(function* (
     return yield* appError('UNAUTHORIZED')
   }
   const db = yield* DbService
+  const sessionStore = yield* SessionStoreService
   const [row] = yield* db.use((d) => {
     const query = d
       .select({
@@ -137,7 +138,7 @@ export const recheckDelegation = Effect.fn('external.recheck')(function* (
           eq(oauthResources.identifier, config.resource),
           eq(oauthResources.disabled, false),
           eq(sessions.id, source.session),
-          gt(sessions.expiresAt, sql`clock_timestamp()`),
+          gt(sessionStore.limits.deadline, sql`clock_timestamp()`),
         ),
       )
     return lock ? query.for('share') : query
@@ -145,7 +146,7 @@ export const recheckDelegation = Effect.fn('external.recheck')(function* (
   if (
     !row?.resources?.includes(config.resource) ||
     (lock &&
-      !(yield* (yield* SessionStoreService).hasActiveSession(source.session, source.subject, {
+      !(yield* sessionStore.hasActiveSession(source.session, source.subject, {
         lock: true,
       }))) ||
     ('clientUuid' in source && row.clientUuid !== source.clientUuid)

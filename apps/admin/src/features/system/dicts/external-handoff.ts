@@ -1,5 +1,6 @@
 import { evaluateUserPermission } from '@/components/can'
 import type { DictRunPage } from '@/features/system/dicts/dict-run-page'
+import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
@@ -15,7 +16,8 @@ export function useExternalHandoff(page: DictRunPage) {
   const navigate = useNavigate()
   const busy = useRef(false)
   const apply = useEffectEvent((value: unknown) => {
-    if (isSigningOut() || window.location.pathname !== '/system/dicts') {
+    if (!evaluateUserPermission(user, 'dict:read')) {
+      toast.warning(m.dicts_handoff_invalid())
       return
     }
     if (page.blocked || busy.current) {
@@ -47,35 +49,53 @@ export function useExternalHandoff(page: DictRunPage) {
     if (!actorId || url.pathname !== '/system/dicts' || !url.hash.startsWith('#handoff=')) {
       return
     }
-    const parsed = OpenHandoffSchema.safeParse({ ref: url.hash.slice(9) })
     const controller = new AbortController()
     const { signal } = controller
     busy.current = blocked()
+    const current = () =>
+      !signal.aborted &&
+      !isSigningOut() &&
+      window.location.pathname === url.pathname &&
+      window.location.hash === url.hash &&
+      useAuthStore.getState().auth.user?.id === actorId
+    let retryToast: string | number | undefined
     async function open() {
-      if (!parsed.success) {
-        throw new Error(m.dicts_handoff_invalid())
+      try {
+        const input = OpenHandoffSchema.parse({ ref: url.hash.slice(9) })
+        const result = await orpcClient.externalDicts.open(input, { signal })
+        if (current()) {
+          apply(result)
+        }
+      } catch (error) {
+        if (!current()) {
+          return
+        }
+        const status = getRequestErrorStatus(error)
+        if (
+          isTransientRequestError(error) ||
+          status === 408 ||
+          status === 429 ||
+          (status && status >= 500)
+        ) {
+          retryToast = toast.error(m.handoff_open_failed(), {
+            duration: Infinity,
+            action: { label: m.common_retry(), onClick: () => current() && void open() },
+          })
+          return
+        }
+        toast.warning(m.dicts_handoff_invalid())
       }
-      const result = await orpcClient.externalDicts.open(parsed.data, { signal })
-      if (
-        !signal.aborted &&
-        window.location.hash === url.hash &&
-        useAuthStore.getState().auth.user?.id === actorId
-      ) {
-        apply(result)
+      if (current()) {
+        void navigate({ to: '/system/dicts', search: true, hash: '', replace: true })
       }
     }
     void open()
-      .catch(() => {
-        if (!signal.aborted) {
-          toast.warning(m.dicts_handoff_invalid())
-        }
-      })
-      .finally(() => {
-        if (!signal.aborted && window.location.hash === url.hash) {
-          void navigate({ to: '/system/dicts', search: true, hash: '', replace: true })
-        }
-      })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (retryToast !== undefined) {
+        toast.dismiss(retryToast)
+      }
+    }
   }, [actorId, href, navigate])
   useLayoutEffect(() => {
     if (page.blocked) {

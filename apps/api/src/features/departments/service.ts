@@ -1,4 +1,4 @@
-import { Effect } from 'effect'
+import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 
 import { AuditService, withAuditActor } from '#infra/audit.layer'
@@ -9,7 +9,8 @@ import {
   toAuthzPrincipalSlice,
   type AuthenticatedUser,
 } from '#shared/data-scope'
-import { appError } from '#shared/errors'
+import { appError, type AppError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
 import {
@@ -116,18 +117,27 @@ export const listDepartmentLevel = Effect.fn('departments.listLevel')(function* 
 
 const withDepartmentWriter = Effect.fnUntraced(function* <A, E, R>(
   leaderUserIds: readonly string[] | undefined,
-  write: (actor: AuthenticatedUser) => Effect.Effect<A, E, R>,
+  write: (
+    actor: AuthenticatedUser,
+    assertUnused?: (id: string) => Effect.Effect<void, AppError, DbService>,
+  ) => Effect.Effect<A, E, R>,
+  checkReferences = false,
 ) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
-  return yield* db.withTransaction(
-    Effect.gen(function* () {
-      yield* lockDepartmentUsersRepo(requestActor.id, leaderUserIds ?? [])
-      const actor = yield* reauthorizeLockedActor(requestActor.id, 'department:write')
-      // 审计从请求上下文读取姓名和部门，保留请求元数据并刷新主体。
-      return yield* write(actor).pipe(withAuditActor(actor))
-    }),
-  )
+  const guard =
+    checkReferences &&
+    Option.getOrUndefined(yield* Effect.serviceOption(ModuleRegistry))?.departmentReference
+  const reference = guard ? yield* guard : undefined
+  const transaction = Effect.gen(function* () {
+    yield* lockDepartmentUsersRepo(requestActor.id, leaderUserIds ?? [])
+    const actor = yield* reauthorizeLockedActor(requestActor.id, 'department:write')
+    // 审计从请求上下文读取姓名和部门，保留请求元数据并刷新主体。
+    return yield* write(actor, reference?.assertUnused).pipe(withAuditActor(actor))
+  })
+  return yield* reference
+    ? db.withTenant(reference.tenantId, transaction)
+    : db.withTransaction(transaction)
 })
 
 export const createDepartment = Effect.fn('departments.create')(function* (
@@ -195,28 +205,34 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* withDepartmentWriter(input.leaderUserIds, (user) =>
-    Effect.gen(function* () {
-      // 先校验目标部门，避免向无权操作的主体暴露候选人是否存在。
-      const before = yield* lockAccessibleDepartment(user, input.id)
-      const candidates = yield* accessibleLeaders(user, input.leaderUserIds)
-      const updated = yield* updateDepartmentRepo(input, user.id, before.leaders, candidates)
-      if (!updated) {
-        return yield* appError('NOT_FOUND', { resource: '组织部门' })
-      }
-      const nextDto = toDepartment(updated)
-      yield* audit.record('department', {
-        action: 'department:update',
-        resourceId: nextDto.id,
-        beforeSnapshot: toDepartment(before),
-        afterSnapshot: nextDto,
-      })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache())
-      return projectDepartment(
-        nextDto,
-        canAccessRow(user, 'department:read', { departmentId: nextDto.id }),
-      )
-    }),
+  return yield* withDepartmentWriter(
+    input.leaderUserIds,
+    (user, assertUnused) =>
+      Effect.gen(function* () {
+        // 先校验目标部门，避免向无权操作的主体暴露候选人是否存在。
+        const before = yield* lockAccessibleDepartment(user, input.id)
+        if (assertUnused && before.department.status === 'active') {
+          yield* assertUnused(input.id)
+        }
+        const candidates = yield* accessibleLeaders(user, input.leaderUserIds)
+        const updated = yield* updateDepartmentRepo(input, user.id, before.leaders, candidates)
+        if (!updated) {
+          return yield* appError('NOT_FOUND', { resource: '组织部门' })
+        }
+        const nextDto = toDepartment(updated)
+        yield* audit.record('department', {
+          action: 'department:update',
+          resourceId: nextDto.id,
+          beforeSnapshot: toDepartment(before),
+          afterSnapshot: nextDto,
+        })
+        yield* db.onAfterCommit(authz.invalidatePolicyCache())
+        return projectDepartment(
+          nextDto,
+          canAccessRow(user, 'department:read', { departmentId: nextDto.id }),
+        )
+      }),
+    input.status === 'disabled',
   )
 })
 
@@ -225,34 +241,40 @@ export const removeDepartment = Effect.fn('departments.remove')(function* (id: s
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* withDepartmentWriter(undefined, (user) =>
-    Effect.gen(function* () {
-      const before = yield* lockAccessibleDepartment(user, id)
-      const result = yield* softDeleteDepartmentRepo(id, user.id)
-      yield* match(result)
-        .with({ status: 'deleted' }, () => Effect.void)
-        .with({ status: 'has_children' }, () =>
-          appError('DEPENDENCY_IN_USE', { resource: '组织部门', dependent: '子部门' }),
-        )
-        .with({ status: 'has_members' }, () =>
-          appError('DEPENDENCY_IN_USE', { resource: '组织部门', dependent: '部门成员' }),
-        )
-        .with({ status: 'in_use_by_roles' }, () =>
-          appError('DEPENDENCY_IN_USE', {
-            resource: '组织部门',
-            dependent: '角色自定义数据范围',
-          }),
-        )
-        .exhaustive()
+  return yield* withDepartmentWriter(
+    undefined,
+    (user, assertUnused) =>
+      Effect.gen(function* () {
+        const before = yield* lockAccessibleDepartment(user, id)
+        if (assertUnused) {
+          yield* assertUnused(id)
+        }
+        const result = yield* softDeleteDepartmentRepo(id, user.id)
+        yield* match(result)
+          .with({ status: 'deleted' }, () => Effect.void)
+          .with({ status: 'has_children' }, () =>
+            appError('DEPENDENCY_IN_USE', { resource: '组织部门', dependent: '子部门' }),
+          )
+          .with({ status: 'has_members' }, () =>
+            appError('DEPENDENCY_IN_USE', { resource: '组织部门', dependent: '部门成员' }),
+          )
+          .with({ status: 'in_use_by_roles' }, () =>
+            appError('DEPENDENCY_IN_USE', {
+              resource: '组织部门',
+              dependent: '角色自定义数据范围',
+            }),
+          )
+          .exhaustive()
 
-      yield* audit.record('department', {
-        action: 'department:delete',
-        resourceId: id,
-        beforeSnapshot: toDepartment(before),
-      })
-      yield* db.onAfterCommit(authz.invalidatePolicyCache())
-      return { id, deleted: true as const }
-    }),
+        yield* audit.record('department', {
+          action: 'department:delete',
+          resourceId: id,
+          beforeSnapshot: toDepartment(before),
+        })
+        yield* db.onAfterCommit(authz.invalidatePolicyCache())
+        return { id, deleted: true as const }
+      }),
+    true,
   )
 })
 

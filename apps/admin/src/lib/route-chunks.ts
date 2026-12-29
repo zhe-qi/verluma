@@ -2,11 +2,13 @@ import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
 import { getHomePath } from '@/lib/home-path'
 import { normalizeTabKey } from '@/lib/route-tabs'
 import type { FileRoutesByFullPath, FileRoutesById } from '@/routeTree.gen'
-import { type ComponentType, lazy, type LazyExoticComponent } from 'react'
+import { type ComponentType, lazy } from 'react'
 
 export type AuthenticatedRouteId = Extract<keyof FileRoutesById, `/_authenticated/${string}`>
 export type OptionalRouteLoaders = Partial<Record<AuthenticatedRouteId, RouteModuleLoader>>
-type RouteModuleLoader = () => Promise<{ default: ComponentType }>
+type RouteModuleLoader =
+  | (() => Promise<{ default: ComponentType }>)
+  | { component: ComponentType; preload: () => Promise<unknown> }
 
 /**
  * 已认证路由的懒加载注册表（单一真理源）：
@@ -47,16 +49,16 @@ export function getTabRouteId(key: string): AuthenticatedRouteId | undefined {
   return PATHNAME_TO_ROUTE_ID.get(key)
 }
 
-const ROUTE_COMPONENTS: Record<
-  AuthenticatedRouteId,
-  LazyExoticComponent<ComponentType>
-> = Object.fromEntries(
+const ROUTE_COMPONENTS: Partial<Record<AuthenticatedRouteId, ComponentType>> = Object.fromEntries(
   (Object.entries(ROUTE_LOADERS) as [AuthenticatedRouteId, RouteModuleLoader][]).map(
-    ([routeId, loader]) => [routeId, lazy(loader)],
+    ([routeId, loader]) => [
+      routeId,
+      typeof loader === 'function' ? lazy(loader) : loader.component,
+    ],
   ),
-) as Record<AuthenticatedRouteId, LazyExoticComponent<ComponentType>>
+)
 
-export function getRouteComponent(routeId: string): LazyExoticComponent<ComponentType> | undefined {
+export function getRouteComponent(routeId: string): ComponentType | undefined {
   if (Object.hasOwn(ROUTE_COMPONENTS, routeId)) {
     return ROUTE_COMPONENTS[routeId as AuthenticatedRouteId]
   }
@@ -80,11 +82,12 @@ export function preloadRouteChunk(href: string | undefined) {
     return
   }
   const routeId = getTabRouteId(key === '/' ? getHomePath() : key)
-  if (!routeId || preloadedRouteIds.has(routeId)) {
+  const loader = routeId && ROUTE_LOADERS[routeId]
+  if (!routeId || !loader || preloadedRouteIds.has(routeId)) {
     return
   }
   preloadedRouteIds.add(routeId)
-  void ROUTE_LOADERS[routeId]?.().catch(() => {
+  void (typeof loader === 'function' ? loader() : loader.preload()).catch(() => {
     preloadedRouteIds.delete(routeId)
   })
 }

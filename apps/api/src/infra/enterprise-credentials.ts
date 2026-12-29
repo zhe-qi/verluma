@@ -19,7 +19,7 @@ export interface CredentialKeyring {
 const credentialsSchema = z.strictObject({
   appSecret: z.string().min(1),
   token: z.string().min(1).optional(),
-  dingtalkHrm: z.boolean().optional(),
+  dingtalkHrm: z.boolean().or(z.literal('v1')).optional(),
   aesKey: z.string().min(1).optional(),
 })
 export type EnterpriseCredentials = z.infer<typeof credentialsSchema>

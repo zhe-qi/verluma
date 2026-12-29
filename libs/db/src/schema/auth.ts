@@ -57,6 +57,7 @@ export const users = pgTable(
     index('user_live_super_admin_idx')
       .on(table.id)
       .where(sql`${table.isSuperAdmin} AND ${table.deletedAt} IS NULL`),
+    // migration:custom
     index('user_live_search_idx')
       .using(
         'gin',
@@ -65,6 +66,7 @@ export const users = pgTable(
         table.email.op('gin_trgm_ops'),
       )
       .where(sql`${table.deletedAt} IS NULL`),
+    // endmigration
     index('user_status_idx').on(table.status),
   ],
 )
@@ -94,6 +96,7 @@ export const sessions = pgTable(
     deviceBound: boolean('device_bound').notNull().default(false),
     publicKey: text('public_key'),
     refreshSlot: bigint('refresh_slot', { mode: 'number' }).notNull().default(0),
+    lastActiveAt: pgDateTimestamp('last_active_at'),
     createdAt: pgDateTimestampNow('created_at'),
     updatedAt: pgDateTimestampNow('updated_at'),
   },

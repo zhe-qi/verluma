@@ -22,9 +22,24 @@ describe('imports 纯函数核心', () => {
     expect(IMPORT_JOB_WRITE_PERMISSION.users).toBe('user:write')
   })
 
+  it.each([
+    '123456789012345',
+    'passwordpassword',
+    '１２３４５６７８９０１２３４５',
+    '🔵'.repeat(10),
+    'OldPass!2026',
+  ])('导入预检拒绝常见或过短的新密码 %s', (password) => {
+    const result = validateUserImportRow(
+      ['member', '成员', '', password, 'RD', 'member', 'active'],
+      2,
+    )
+    expect(result).toMatchObject({ ok: false, field: 'password' })
+    expect(JSON.stringify(result)).not.toContain(password)
+  })
+
   it('示例行通过校验并拆出单个角色编码', () => {
     const result = validateUserImportRow(
-      ['zhangsan', '张三', '', 'InitPass!2026', 'RD', 'member', 'active'],
+      ['zhangsan', '张三', '', 'InitFixture!2026', 'RD', 'member', 'active'],
       2,
     )
     expect(result.ok).toBe(true)
@@ -42,7 +57,7 @@ describe('imports 纯函数核心', () => {
       'lisi',
       '李四',
       'lisi@example.com',
-      'InitPass!2026',
+      'InitFixture!2026',
       'RD',
       ' member , admin ,member ',
       'active',
@@ -56,7 +71,7 @@ describe('imports 纯函数核心', () => {
   })
 
   it('非法邮箱仅返回行号与错误字段，失败结果不带原始行和密码', () => {
-    const row = ['wangwu', '王五', 'not-an-email', 'InitPass!2026', 'RD', 'member', 'active']
+    const row = ['wangwu', '王五', 'not-an-email', 'InitFixture!2026', 'RD', 'member', 'active']
     const result = validateUserImportRow(row, 5)
     expect(result.ok).toBe(false)
     if (result.ok) {
@@ -74,7 +89,7 @@ describe('imports 纯函数核心', () => {
       'zhaoliu',
       '赵六',
       'zhaoliu@example.com',
-      'InitPass!2026',
+      'InitFixture!2026',
       'RD',
       'member',
       'frozen',

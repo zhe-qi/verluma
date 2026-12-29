@@ -2,11 +2,12 @@ import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { EnterpriseLogin } from '@/config/enterprise-identity.gen'
+import { EnterpriseLogin, EnterpriseRecovery } from '@/config/enterprise-identity.gen'
 import { isOAuthLogin } from '@/config/oauth.gen'
 import {
   DEV_QUICK_ACCOUNTS,
   authClient,
+  getLoginCaptchaProvider,
   solveLoginCaptcha,
   supportsPasskeys,
   type DevQuickAccount,
@@ -17,12 +18,21 @@ import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
-import { useQueryClient } from '@tanstack/react-query'
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, ArrowRight, Fingerprint, Loader2, ShieldCheck } from 'lucide-react'
 import { Suspense, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
+
+// 当前登录页共用一次探测。探测失败后可在提交时重试，不缓存验证码或令牌。
+const captchaProviderQuery = queryOptions({
+  queryKey: ['login-captcha-provider'],
+  queryFn: getLoginCaptchaProvider,
+  staleTime: Infinity,
+  gcTime: 0,
+  retry: false,
+})
 
 const credentialsSchema = z.object({
   username: z.string().min(1, { error: () => m.login_username_required() }),
@@ -55,9 +65,11 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   const [phase, setPhase] = useState<'idle' | 'captcha' | 'sign-in' | 'verify' | 'passkey'>('idle')
   const isLoading = phase !== 'idle'
   const [step, setStep] = useState<'credentials' | 'two-factor'>('credentials')
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false)
   const [twoFactorMode, setTwoFactorMode] = useState<TwoFactorMode>('totp')
   const navigate = useNavigate()
   const queryClient = useQueryClient()
+  const provider = useQuery(captchaProviderQuery)
   const { auth } = useAuthStore()
 
   const credentialsForm = useForm({
@@ -101,7 +113,8 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     await navigate({ to: resolveTargetPath(), replace: true })
   }
 
-  async function afterFirstFactor(requiresTwoFactor: boolean) {
+  async function afterFirstFactor(requiresTwoFactor: boolean, recovery = false) {
+    setRecoveryAvailable(recovery)
     if (requiresTwoFactor) {
       setTwoFactorMode('totp')
       twoFactorForm.reset({ code: '' })
@@ -115,7 +128,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
   async function onCredentialsSubmit(data: CredentialsValues) {
     setPhase('captcha')
     try {
-      const captcha = await solveLoginCaptcha()
+      const captcha = await solveLoginCaptcha(await queryClient.fetchQuery(captchaProviderQuery))
       setPhase('sign-in')
       const signInResult = await authClient.signIn.username({
         username: data.username,
@@ -275,6 +288,11 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             {m.login_back_to_credentials()}
           </Button>
         </div>
+        {recoveryAvailable && (
+          <Suspense fallback={null}>
+            <EnterpriseRecovery onDone={backToCredentials} />
+          </Suspense>
+        )}
       </form>
     )
   }
@@ -379,10 +397,12 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             {phase === 'passkey' ? m.login_verifying_passkey() : m.login_use_passkey()}
           </Button>
         ) : null}
-        <p className="text-muted-foreground flex items-center justify-center gap-1.5 text-xs">
-          <ShieldCheck className="size-3.5" />
-          {m.login_captcha_notice()}
-        </p>
+        {provider.data === 'cap' && (
+          <p className="text-muted-foreground flex items-center justify-center gap-1.5 text-xs">
+            <ShieldCheck className="size-3.5" />
+            {m.login_captcha_notice()}
+          </p>
+        )}
       </div>
 
       {!import.meta.env.PROD && (

@@ -86,6 +86,30 @@ function setup() {
 }
 
 describe('飞书长连接合成传输', () => {
+  it('正常连接四次断开后仍能重新建立连接，取消租约只关闭当前连接', async () => {
+    const f = setup()
+    const sockets: Socket[] = []
+    f.connect.mockImplementation(() => {
+      const socket = new Socket()
+      sockets.push(socket)
+      setImmediate(() => {
+        socket.dispatchEvent(new Event('open'))
+        if (sockets.length === 5) {
+          f.controller.abort()
+        } else {
+          socket.dispatchEvent(new Event('close'))
+        }
+      })
+      return socket
+    })
+    await f.run(async () => true)
+    expect(sockets).toHaveLength(5)
+    for (const socket of sockets) {
+      expect(socket.close).toHaveBeenCalledOnce()
+      expect(getEventListeners(socket, 'message')).toHaveLength(0)
+    }
+  })
+
   it('固定握手、心跳和乱序分片，提交前不确认，重连后不重复核对', async () => {
     const f = setup()
     const pending = Promise.withResolvers<boolean>()

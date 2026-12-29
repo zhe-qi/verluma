@@ -26,7 +26,7 @@ function pick(source: string): string {
  * 使用 Web Crypto 生成强随机密码，保证同时包含大写、小写、数字与安全符号，
  * 并剔除易混淆字符 `0O1lI`。
  */
-export function generateStrongPassword(length = 14): string {
+export function generateStrongPassword(length = 20): string {
   if (!Number.isInteger(length) || length < 4) {
     throw new RangeError('密码长度至少为 4 位')
   }

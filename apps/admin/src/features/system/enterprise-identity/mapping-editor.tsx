@@ -75,6 +75,8 @@ const guide: Record<keyof EnterpriseMapping, string> = {
   allowCreate: m.enterprise_identity_allow_create(),
   rules: m.enterprise_identity_rules(),
   reactivate: m.enterprise_identity_reactivate_hint(),
+  releaseHold: m.enterprise_identity_release_hint(),
+  excluded: m.enterprise_identity_excluded_hint(),
 }
 
 type Command =
@@ -187,6 +189,8 @@ export function MappingEditor({
         // 复职只用于本次显式确认，不能进入下次预览或自动核对。
         const next = { ...command.mapping }
         delete next.reactivate
+        delete next.releaseHold
+        inspection.reset()
         form.reset({ mapping: next })
         setBeforeJson(next)
         onDirtyChange(false)
@@ -485,6 +489,13 @@ export function MappingEditor({
                         onReview={setReview}
                       />
                     )
+                  )}
+                  {!!mapping?.releaseHold?.length && (
+                    <p className="text-sm font-medium wrap-anywhere" role="status">
+                      {m.enterprise_identity_release_list({
+                        members: mapping.releaseHold.join(' · '),
+                      })}
+                    </p>
                   )}
                   {!!mapping?.reactivate?.length && (
                     <p className="text-sm font-medium wrap-anywhere" role="status">

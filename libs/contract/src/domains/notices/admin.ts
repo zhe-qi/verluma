@@ -10,6 +10,7 @@ import {
   NoticeDetailSchema,
   NoticeIdInputSchema,
   NoticeSchema,
+  PublishNoticeInputSchema,
   UpdateNoticeInputSchema,
 } from './schema.ts'
 
@@ -19,7 +20,11 @@ const noticeUpdateErrors = pickOrpcErrors([
   'UNPROCESSABLE_ENTITY',
   'OPTIMISTIC_LOCK_CONFLICT',
 ])
-const noticePublishErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT', 'UNPROCESSABLE_ENTITY'])
+const noticePublishErrors = pickOrpcErrors([
+  'STATE_TRANSITION_CONFLICT',
+  'UNPROCESSABLE_ENTITY',
+  'OPTIMISTIC_LOCK_CONFLICT',
+])
 const noticeTransitionErrors = pickOrpcErrors(['STATE_TRANSITION_CONFLICT'])
 
 export const contract = {
@@ -89,7 +94,7 @@ export const contract = {
           tags: ['通知公告'],
         }),
       )
-      .input(NoticeIdInputSchema)
+      .input(PublishNoticeInputSchema)
       .output(NoticeSchema),
   ),
 

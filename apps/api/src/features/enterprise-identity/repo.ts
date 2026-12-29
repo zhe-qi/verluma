@@ -16,6 +16,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { appError } from '#shared/errors'
 import { userDepartmentId, userMemberships } from '#shared/scope-strategy'
 import { requireReturningRow } from '#shared/sql-filters'
 import {
@@ -24,6 +25,7 @@ import {
   enterpriseSyncRuns as runs,
   outboxEvents,
   roles,
+  twoFactors,
   users,
   userRoles,
 } from '@verluma/db/schema'
@@ -75,7 +77,7 @@ export const appliedEvent = Effect.fnUntraced(function* (
       where ${runs.tenantId} = ${tenantId} and ${runs.connectorId} = ${id}
       and (${runs.state} = 'applied' or (
         ${runs.state} = 'blocked' and ${runs.report}->>'hold' = 'true'
-        and ${runs.report}->>'processed' = ${runs.report}->>'total'
+        and ${runs.report}->>'processed' = ${runs.report}->>'total' and ${runs.report}->>'reason' is null
       ))
       and ${runs.report}->'eventHashes' ? e.hash
     )
@@ -139,6 +141,35 @@ export const findBindings = Effect.fnUntraced(function* (
 })
 // 定时、手动核对和事件重投都不能替换人工确认人或消耗预览。
 const confirmed = and(eq(runs.state, 'applied'), sql`${runs.report}->>'trigger' = 'apply'`)
+// 已生效配置和之后尚未完成的人工确认均保护部门。预览、旧映射以及自动轮询不能占用部门。
+export const assertUnmappedDepartment = Effect.fnUntraced(function* (
+  tenantId: string,
+  departmentId: string,
+) {
+  const db = yield* DbService
+  const referenced = yield* db.executeRows(sql`
+    with applied as (
+      select distinct on (${runs.connectorId}) ${runs.connectorId} as connector, ${runs.version} as revision
+      from ${runs} where ${runs.tenantId} = ${tenantId} and ${confirmed}
+      order by ${runs.connectorId}, ${runs.version} desc
+    )
+    select 1 from ${runs} left join applied on ${runs.connectorId} = applied.connector
+    where ${runs.tenantId} = ${tenantId} and ${runs.report}->>'trigger' = 'apply'
+      and (${runs.version} = applied.revision or (
+        ${runs.version} > coalesce(applied.revision, 0) and (
+          ${runs.state} = 'running' or (${runs.state} = 'blocked' and (${runs.report}->>'processed')::int > 0)
+        )
+      ))
+      and ${runs.report}->'mapping'->'departments' @> ${JSON.stringify([{ departmentId }])}::jsonb
+    limit 1
+  `)
+  if (referenced.length) {
+    return yield* appError('DEPENDENCY_IN_USE', {
+      resource: '组织部门',
+      dependent: '企业通讯录映射，请先调整并确认映射',
+    })
+  }
+})
 // 登录、事件和续跑检查只需配置与摘要，避免为每次核对加载整份人员结果。
 const runSource = {
   version: runs.version,
@@ -295,10 +326,13 @@ export const advanceRun = Effect.fnUntraced(function* (
   state: 'running' | 'applied' | 'blocked',
   reason?: string,
   summary: readonly object[] = [],
+  full = false,
 ) {
   const db = yield* DbService
   const base =
-    state === 'running' ? sql`${runs.report}` : sql`${runs.report} #- '{mapping,reactivate}'`
+    state === 'running'
+      ? sql`${runs.report}`
+      : sql`${runs.report} #- '{mapping,reactivate}' #- '{mapping,releaseHold}'`
   const [row] = yield* db.use((d) =>
     d
       .update(runs)
@@ -317,7 +351,7 @@ export const advanceRun = Effect.fnUntraced(function* (
       )
       .returning({ id: runs.id }),
   )
-  if (row && state === 'applied') {
+  if (row && state === 'applied' && full) {
     const now = yield* currentInstant
     yield* db.use((d) =>
       d.update(connectors).set({ lastSuccessAt: now }).where(matchConnector(connector)),
@@ -356,6 +390,7 @@ export const lockAccounts = Effect.fnUntraced(function* (ids: string[]) {
       .select({
         id: users.id,
         status: users.status,
+        sessionEpoch: users.sessionEpoch,
         isSuperAdmin: users.isSuperAdmin,
         enterpriseManaged: users.enterpriseManaged,
       })
@@ -377,6 +412,7 @@ export const lockAccounts = Effect.fnUntraced(function* (ids: string[]) {
         ...getColumns(userRoles),
         roleCode: roles.code,
         roleName: roles.name,
+        roleStatus: roles.status,
         roleDeletedAt: roles.deletedAt,
       })
       .from(userRoles)
@@ -431,6 +467,47 @@ export const disableManagedAccount = Effect.fnUntraced(function* (userId: string
         and(eq(users.id, userId), eq(users.enterpriseManaged, true), eq(users.isSuperAdmin, false)),
       ),
   )
+})
+export const bindingAccounts = Effect.fnUntraced(function* ({ id, tenantId }: Connection) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select({
+        subjectId: identities.subjectId,
+        userId: identities.userId,
+        canUnlink: sql<boolean>`not ${users.enterpriseManaged} and not ${users.isSuperAdmin}`,
+      })
+      .from(identities)
+      .innerJoin(users, eq(users.id, identities.userId))
+      .where(
+        and(
+          eq(identities.tenantId, tenantId),
+          eq(identities.connectorId, id),
+          isNull(users.deletedAt),
+        ),
+      ),
+  )
+})
+export const deleteBinding = Effect.fnUntraced(function* (
+  { id, tenantId }: Connection,
+  subjectId: string,
+  userId: string,
+) {
+  const db = yield* DbService
+  const rows = yield* db.use((d) =>
+    d
+      .delete(identities)
+      .where(
+        and(
+          eq(identities.tenantId, tenantId),
+          eq(identities.connectorId, id),
+          eq(identities.userId, userId),
+          eq(identities.subjectId, subjectId),
+        ),
+      )
+      .returning({ id: identities.id }),
+  )
+  yield* requireReturningRow(rows, '企业身份关联')
 })
 export const saveBinding = Effect.fnUntraced(function* (
   connector: Connector,
@@ -546,4 +623,42 @@ export const listConnectors = Effect.fnUntraced(function* (tenantId: string) {
       .where(eq(connectors.tenantId, tenantId))
       .orderBy(asc(connectors.platform), asc(connectors.enterpriseId), asc(connectors.appId))
   })
+})
+
+/** 用户行锁与代次校验令一批旧申请最多成功一次。旧验证码与备用码同时作废。 */
+export const replaceManagedFactor = Effect.fnUntraced(function* (
+  userId: string,
+  epoch: number,
+  secret: string,
+  backupCodes: string,
+) {
+  const db = yield* DbService
+  const [account] = yield* db.use((d) =>
+    d
+      .select({ id: users.id })
+      .from(users)
+      .where(
+        and(
+          eq(users.id, userId),
+          eq(users.sessionEpoch, epoch),
+          eq(users.status, 'active'),
+          isNull(users.deletedAt),
+          eq(users.isSuperAdmin, false),
+          eq(users.enterpriseManaged, true),
+          eq(users.twoFactorEnabled, true),
+        ),
+      )
+      .for('update'),
+  )
+  if (!account) {
+    return false
+  }
+  const [updated] = yield* db.use((d) =>
+    d
+      .update(twoFactors)
+      .set({ secret, backupCodes, failedVerificationCount: 0, lockedUntil: null })
+      .where(and(eq(twoFactors.userId, userId), eq(twoFactors.verified, true)))
+      .returning({ id: twoFactors.id }),
+  )
+  return !!updated
 })

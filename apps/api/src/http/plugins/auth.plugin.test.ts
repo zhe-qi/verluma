@@ -101,8 +101,8 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
   async function build(
     captcha = false,
     useDbsc = false,
-    policy = 'optional',
-    roles = '',
+    policy?: string,
+    roles?: string,
     stateUrl?: string,
   ) {
     const authOrigin = useDbsc ? 'https://admin.example.test' : origin
@@ -336,6 +336,31 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
+  it('未开启本地两步验证时可用密码登录，直接调用管理和确认接口均被拒绝', async () => {
+    const { rpc, signIn, post, db, close } = await build()
+    try {
+      const headers = await signIn()
+      const me = (await rpc('auth/me', headers)).json().json
+      expect(me.twoFactorRequired).not.toBe(true)
+      expect((await rpc('auth/listSessions', headers)).statusCode).toBe(200)
+      const paths = ['enable', 'get-totp-uri', 'verify-totp', 'generate-backup-codes', 'disable']
+      const responses = await Promise.all(
+        paths.map((path) =>
+          post('two-factor/' + path, { password: admin.password, code: '123456' }, headers),
+        ),
+      )
+      expect(responses.map((res) => res.statusCode)).toEqual(paths.map(() => 403))
+      for (const response of responses) {
+        expect(response.json().code).toBe('TWO_FACTOR_DISABLED')
+      }
+      expect(me.twoFactorAvailable).not.toBe(true)
+      expect(await db.select().from(twoFactors).where(eq(twoFactors.userId, adminId))).toEqual([])
+      expect((await rpc('auth/listSessions', headers)).statusCode).toBe(200)
+    } finally {
+      await close()
+    }
+  })
+
   it.each([
     ['all', ''],
     ['super-admin', ''],
@@ -347,6 +372,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
       const me = await rpc('auth/me', headers)
       expect(me.json().json).toMatchObject({
         twoFactorRequired: true,
+        twoFactorAvailable: true,
         user: { twoFactorEnabled: false },
       })
       expect((await runtime.runPromise(loadAccountAccessState(adminId)))?.enrollmentRequired).toBe(
@@ -746,7 +772,13 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
               method: 'POST',
               url: '/api/rpc/admin/params/update',
               headers,
-              payload: { json: { id: original!.id, ...json } },
+              payload: {
+                json: {
+                  id: original!.id,
+                  expectedUpdatedAt: original!.updatedAt.toString(),
+                  ...json,
+                },
+              },
             })
           const responses = await Promise.all([
             update({ value: '5x' }),
@@ -983,7 +1015,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
   })
 
   it('两步验证初始化唯一冲突不依赖诊断文案，保留原有会话且不写入凭据', async () => {
-    const { post, signIn, db, listSessions, close } = await build()
+    const { post, signIn, db, listSessions, close } = await build(false, false, 'optional')
     try {
       const headers = await signIn()
       const previous = await listSessions(adminId)
@@ -1025,7 +1057,7 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     ['23505', 'other_unique'],
     ['23503', 'two_factor_user_id_uq'],
   ])('两步验证创建遇到非目标约束 %s 时保留 500 并隔离数据库原值', async (code, constraint) => {
-    const { post, signIn, db, listSessions, close } = await build()
+    const { post, signIn, db, listSessions, close } = await build(false, false, 'optional')
     try {
       const headers = await signIn()
       const previous = await listSessions(adminId)
@@ -1056,7 +1088,11 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
   })
 
   it('TOTP 确认冲突时保留旧会话、用户标志和待验证凭据', async () => {
-    const { post, signIn, db, listSessions, invalidate, close } = await build()
+    const { post, signIn, db, listSessions, invalidate, close } = await build(
+      false,
+      false,
+      'optional',
+    )
     try {
       const headers = await signIn()
       const enabled = await post('two-factor/enable', { password: admin.password }, headers)
@@ -1102,7 +1138,11 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
   })
 
   it('关闭 TOTP 时删除旧会话失败，凭据和会话一同回滚，响应与日志不带新令牌', async () => {
-    const { post, db, signIn, listSessions, invalidate, close } = await build()
+    const { post, db, signIn, listSessions, invalidate, close } = await build(
+      false,
+      false,
+      'optional',
+    )
     try {
       const original = await signIn()
       const enabled = await post('two-factor/enable', { password: admin.password }, original)
@@ -1386,18 +1426,17 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     { backend: testRedisUrl ? 'Redis' : '单测', stateUrl: undefined },
     ...(authStateUrl ? [{ backend: 'PostgreSQL', stateUrl: authStateUrl }] : []),
   ])('TOTP 启用、备用码登录与关闭保留最终会话语义（$backend）', async ({ stateUrl }) => {
-    const { signIn, post, db, sessionStore, invalidate, failureCount, close, redis } = await build(
-      false,
-      false,
-      'optional',
-      '',
-      stateUrl,
-    )
+    const { signIn, post, rpc, db, sessionStore, invalidate, failureCount, close, redis } =
+      await build(false, false, 'optional', undefined, stateUrl)
     const successes = () =>
       db.select().from(loginLogs).where(eq(loginLogs.eventType, 'login_success'))
     try {
       expect(Boolean(redis.postgres)).toBe(Boolean(stateUrl))
       const current = await signIn()
+      const me = (await rpc('auth/me', current)).json().json
+      expect(me.twoFactorAvailable).toBe(true)
+      expect(me.twoFactorRequired).not.toBe(true)
+      expect((await rpc('auth/listSessions', current)).statusCode).toBe(200)
       invalidate.mockReturnValueOnce(Effect.fail(appError('INTERNAL_SERVER_ERROR')))
       const enabled = await post('two-factor/enable', { password: admin.password }, current)
       expect(enabled.statusCode).toBe(200)
@@ -1555,6 +1594,100 @@ describe('真实 Better Auth 登录、二次验证和会话撤销', () => {
     }
   })
 
+  it('旧短密码仍可登录并完成强制改密，前后空格参与凭据校验', async () => {
+    const { db, post, rpc, close } = await build(false, false, 'super-admin')
+    const user = eq(users.id, adminId)
+    const credential = eq(accounts.userId, adminId)
+    const [before] = await db
+      .select({ password: accounts.password })
+      .from(accounts)
+      .where(credential)
+    const legacy = 'Old#2026'
+    const replacement = '  Older account recovered  '
+    try {
+      await db
+        .update(accounts)
+        .set({ password: await hashPassword(legacy) })
+        .where(credential)
+      await db.update(users).set({ mustChangePassword: true }).where(user)
+      const signed = await post('sign-in/username', { username: admin.username, password: legacy })
+      expect(signed.statusCode).toBe(200)
+      const headers = { authorization: 'Bearer ' + signed.headers['set-auth-token'] }
+      const changed = await rpc('auth/changePassword', headers, {
+        currentPassword: legacy,
+        newPassword: replacement,
+      })
+      expect(changed.statusCode).toBe(200)
+      expect((await rpc('auth/me', headers)).json().json).toMatchObject({
+        twoFactorRequired: true,
+        user: { mustChangePassword: false },
+      })
+      expect(
+        (await post('sign-in/username', { username: admin.username, password: replacement.trim() }))
+          .statusCode,
+      ).toBe(401)
+      expect(
+        (await post('sign-in/username', { username: admin.username, password: replacement }))
+          .statusCode,
+      ).toBe(200)
+    } finally {
+      await db.update(accounts).set({ password: before!.password }).where(credential)
+      await db.update(users).set({ mustChangePassword: false }).where(user)
+      await close()
+    }
+  })
+
+  it('后台轮询和被动 SSE 复核不刷新闲置时钟，Cookie、Bearer 及锁内复核同时到期', async () => {
+    const { post, resolve, resolveBearer, rpc, sessionStore, advanceClock, close } = await build()
+    try {
+      const login = await post('sign-in/username', admin)
+      const headers = {
+        cookie: login.cookies.map(({ name, value }) => name + '=' + value).join('; '),
+      }
+      const bearer = { authorization: 'Bearer ' + login.headers['set-auth-token'] }
+      const initial = await resolve(headers)
+      expect(initial).toBeTruthy()
+      advanceClock(14 * 60_000)
+      expect((await rpc('auth/me', headers)).statusCode).toBe(200)
+      expect((await resolve(headers))?.expiresAt).toBe(initial?.expiresAt)
+      advanceClock(60_000)
+      expect(await resolve(headers)).toBeNull()
+      expect(await resolveBearer(bearer)).toBeNull()
+      expect(
+        await Effect.runPromise(
+          sessionStore.hasActiveSession(initial!.sessionId, adminId, { lock: true }),
+        ),
+      ).toBe(false)
+      expect(await Effect.runPromise(sessionStore.findSessionById(initial!.sessionId))).toBeNull()
+    } finally {
+      await close()
+    }
+  })
+
+  it('主动操作延长闲置窗口，但不能突破登录起八小时的绝对期限', async () => {
+    const { post, resolve, rpc, db, advanceClock, close } = await build()
+    try {
+      const login = await post('sign-in/username', admin)
+      const headers = {
+        cookie: login.cookies.map(({ name, value }) => name + '=' + value).join('; '),
+      }
+      const initial = await resolve(headers)
+      expect(initial).toBeTruthy()
+      advanceClock(14 * 60_000)
+      expect((await rpc('auth/me', { ...headers, 'x-verluma-activity': '1' })).statusCode).toBe(200)
+      advanceClock(60_000)
+      expect(await resolve(headers)).toBeTruthy()
+      const start = (await Effect.runPromise(currentInstant)).subtract({ hours: 7, minutes: 46 })
+      await db
+        .update(sessions)
+        .set({ createdAt: instantToDate(start) })
+        .where(eq(sessions.id, initial!.sessionId))
+      expect(await resolve(headers)).toBeNull()
+    } finally {
+      await close()
+    }
+  })
+
   it('登录校验后、会话写入前全端撤销，旧请求不能补签', async () => {
     const { post, sessionStore, close } = await build()
     try {
@@ -1657,6 +1790,7 @@ describe.skipIf(!authStateUrl)('Better Auth 与 PostgreSQL 双实例', () => {
           AuthService.layerLive({
             NODE_ENV: 'test',
             ADMIN_ORIGIN: origin,
+            AUTH_2FA_POLICY: 'optional',
             APP_PUBLIC_URL: origin,
             BETTER_AUTH_URL: origin,
             BETTER_AUTH_SECRET: testSecret,

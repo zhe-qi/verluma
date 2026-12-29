@@ -4,10 +4,12 @@ import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
-import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useRouter } from '@tanstack/react-router'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 
+import { AgentPage } from './agent-page'
+import { useConversationList } from './conversation-history'
 import { DrawerSurface } from './drawer-surface'
 import { observeAiPageTabs } from './page-context'
 
@@ -29,6 +31,14 @@ function useDesktop() {
     () => window.matchMedia(desktopMedia).matches,
     () => false,
   )
+}
+
+// 在 Suspense 外并行预取，避免欢迎页交接时最后一个订阅卸载，取消并重发在途请求。
+function AgentHomeQueries() {
+  const initial = useAiAssistantStore((state) => state.historyId === undefined)
+  useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: initial })
+  useConversationList(initial)
+  return null
 }
 
 // Activity 隐藏对话页时只交还展示位置，流、草稿和审批均留在登录布局中。
@@ -67,6 +77,7 @@ export function AiAssistantHome() {
   }, [router, userId])
   return userId ? (
     <Main fixed fluid className="min-h-0">
+      <AgentHomeQueries />
       <div
         ref={ref}
         className="border-border bg-card flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-xl border p-3 sm:p-4"
@@ -115,9 +126,13 @@ export function AiAssistantDrawer() {
     <Suspense
       fallback={
         <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
-          <p role="status" className="text-muted-foreground px-4 py-3 text-sm">
-            {m.common_loading()}
-          </p>
+          {homeTarget && !tableTarget && !historyId ? (
+            <AgentPage />
+          ) : (
+            <p role="status" className="text-muted-foreground px-4 py-3 text-sm">
+              {m.common_loading()}
+            </p>
+          )}
         </DrawerSurface>
       }
     >

@@ -24,6 +24,64 @@ const legacyNotice: Notice = {
   updatedAt: createdAt,
 }
 
+test('直接发布提交预览版本，冲突后重新读取正文和受众', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL), '使用本地公告接口模拟')
+  await installMockApi(page)
+  await page.route('**/api/rpc/admin/auth/me', (route) =>
+    route.fulfill({
+      json: { json: { ...ADMIN_PROFILE, permissions: ['notice:read', 'notice:write'] } },
+    }),
+  )
+  const revision = 'a'.repeat(64)
+  let latest = false
+  let payload: unknown
+  await page.route('**/api/rpc/admin/notices/list', (route) =>
+    route.fulfill({
+      json: {
+        json: {
+          approvalRequired: false,
+          items: [legacyNotice],
+          pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 },
+        },
+      },
+    }),
+  )
+  await page.route('**/api/rpc/admin/notices/getById', (route) =>
+    route.fulfill({
+      json: {
+        json: latest
+          ? {
+              ...legacyNotice,
+              version: 'b'.repeat(64),
+              content: '修订后正文',
+              targetScope: 'roles',
+              targetRoleIds: [ADMIN_PROFILE.user.id],
+            }
+          : { ...legacyNotice, version: revision },
+      },
+    }),
+  )
+  await page.route('**/api/rpc/admin/notices/publish', (route) => {
+    payload = route.request().postDataJSON().json
+    return route.fulfill({
+      status: 409,
+      json: { json: { code: 'OPTIMISTIC_LOCK_CONFLICT', status: 409, message: '草稿有变更' } },
+    })
+  })
+  await page.goto('/system/notices')
+  await page
+    .getByRole('row', { name: /旧公告/ })
+    .getByRole('button', { name: '查看' })
+    .click()
+  const detail = page.getByRole('dialog', { name: '公告详情' })
+  await detail.getByRole('button', { name: '发布公告' }).click()
+  latest = true
+  await page.getByRole('alertdialog').getByRole('button', { name: '确认发布' }).click()
+  await expect.poll(() => payload).toEqual({ id: legacyNotice.id, expectedVersion: revision })
+  await expect(detail.getByText('修订后正文')).toBeVisible()
+  await expect(detail.getByText(ADMIN_PROFILE.user.id)).toBeVisible()
+})
+
 test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保留格式', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '仅在本地接口模拟下验证公告富文本')
   await installMockApi(page)

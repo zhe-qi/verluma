@@ -14,12 +14,15 @@ import {
   type EnterpriseCredentials,
 } from '#infra/enterprise-credentials'
 import type { DirectoryApplication as Application } from '#infra/enterprise-directory'
+import { enterpriseLoginRevision } from '#infra/enterprise-login'
+import { readReplacement } from '#infra/enterprise-recovery'
 import { EnvService } from '#infra/env'
+import { InboxService } from '#infra/inbox.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
-import { appError } from '#shared/errors'
+import { AppError, appError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { lockReferencedDepartments, setUserDepartments } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
@@ -41,6 +44,7 @@ import {
   readEnterpriseDirectory,
   type DirectorySnapshot,
 } from './provisioning.ts'
+import { enterpriseLoginEligibility } from './queries.ts'
 import {
   advanceRun,
   interruptedRun,
@@ -49,6 +53,8 @@ import {
   findConnector,
   createManagedAccount,
   disableManagedAccount,
+  deleteBinding,
+  bindingAccounts,
   findBindings,
   insertConnector,
   listConnectors,
@@ -62,6 +68,7 @@ import {
   reconcileGrants,
   recordRun,
   replaceCredentials,
+  replaceManagedFactor,
   reserveSync,
   saveBinding,
   type Connector,
@@ -148,6 +155,7 @@ const planSync = Effect.fnUntraced(function* (
   mapping: Mapping,
   snapshot: DirectorySnapshot,
   ttl: number,
+  reconcile: boolean,
 ) {
   const members = snapshot.members
   const subjects = new Set(members.map((m) => m.subjectId))
@@ -162,7 +170,8 @@ const planSync = Effect.fnUntraced(function* (
     mapping.departments.map((d) => d.departmentId),
     true,
   )
-  if (departments.length !== mapping.departments.length) {
+  const invalidTargets = departments.length !== mapping.departments.length
+  if (invalidTargets && !reconcile) {
     return yield* invalid('请检查部门模块和映射目标是否启用')
   }
   const approved = new Map(roles.filter(isDepartmentRoleAllowed).map((r) => [r.id, r.name]))
@@ -170,23 +179,55 @@ const planSync = Effect.fnUntraced(function* (
   const bySubject = new Map(bindings.map((b) => [b.subjectId, b]))
   const byUser = new Map(bindings.map((b) => [b.userId, b.subjectId]))
   const byAccount = new Map(accounts.map((a) => [a.id, a]))
+  const excluded = new Set(mapping.excluded)
+  if (
+    !reconcile &&
+    bindings.some((binding) => {
+      const account = byAccount.get(binding.userId)
+      return (
+        excluded.has(binding.subjectId) &&
+        (!account || account.enterpriseManaged || account.isSuperAdmin)
+      )
+    })
+  ) {
+    return yield* invalid('仅可解绑已关联的普通本地账号')
+  }
   const changes = members.map((member) => {
     const { subjectId } = member
     const binding = bySubject.get(subjectId)
     const link = links.get(subjectId)
     const userId = binding?.userId ?? link?.userId
     const account = userId ? byAccount.get(userId) : undefined
-    const mapped = mapMember(connector.id, member, mapping)
+    const boundUserId = binding?.userId
+    const canUnlink = !!binding && !!account && !account.enterpriseManaged && !account.isSuperAdmin
+    // 旧映射异常时，绝不以该映射发放、续期或推断人员变更。只处理来源明确证实的已绑定离职。
+    if (invalidTargets && (!binding || member.status !== 'left')) {
+      return { subjectId, boundUserId, canUnlink, conflict: '部门映射失效，暂停核对' }
+    }
+    // 解绑只在管理员确认的这一次执行。保留排除标记，避免自动建号，旧记录也不能绕过离职撤权。
+    const unlinking = !reconcile && excluded.has(subjectId) && canUnlink
+    if (excluded.has(subjectId) && !unlinking && (!binding || member.status !== 'left')) {
+      return { subjectId, boundUserId, canUnlink, conflict: '已排除自动关联和建号' }
+    }
+    const mapped = mapMember(
+      connector.id,
+      unlinking ? { ...member, status: 'out_of_scope' } : member,
+      mapping,
+    )
     const withdrawing = !!binding && (mapped.status === 'left' || mapped.status === 'out_of_scope')
-    // 复职只接受来源明确离职后重新在职的同一托管身份。手动停用和主部门不明时继续拒绝。
-    const canReactivate =
-      binding?.status === 'left' &&
+    // 人工停用和离职使用不同的一次性指令，必须在重新证实本人在职与主部门后明确确认。
+    const eligible =
+      !!binding &&
       mapped.status === 'active' &&
       account?.status === 'disabled' &&
       account.enterpriseManaged &&
       !account.isSuperAdmin &&
       (!link || link.userId === binding.userId)
-    const reactivating = canReactivate && mapping.reactivate?.includes(subjectId) === true
+    const canReactivate = eligible && binding.status === 'left'
+    const canReleaseHold = eligible && binding.status !== 'left'
+    const releasing = canReleaseHold && mapping.releaseHold?.includes(subjectId) === true
+    const reactivating =
+      releasing || (canReactivate && mapping.reactivate?.includes(subjectId) === true)
     const conflict = account?.isSuperAdmin
       ? '保护超级管理员'
       : userId && (!account || (account.status !== 'active' && !reactivating && !withdrawing))
@@ -203,7 +244,7 @@ const planSync = Effect.fnUntraced(function* (
               ? '等待人工关联'
               : null
     if (conflict) {
-      return { subjectId, conflict, ...(canReactivate && { canReactivate: true }) }
+      return { subjectId, conflict, boundUserId, canUnlink, canReactivate, canReleaseHold }
     }
     const owned = binding?.departmentIds ?? []
     const current = account?.membership?.userMemberships.map((m) => m.id) ?? []
@@ -243,7 +284,32 @@ const planSync = Effect.fnUntraced(function* (
     ]
     const nextKeys = new Set(grants.map(grantKey))
     const currentKeys = new Set(mine.map(grantKey))
-    const remove = mine.filter((g) => !nextKeys.has(grantKey(g)))
+    // 摘要和审计保留授权身份、归属和角色状态，轮询续期时间不属于管理员确认的差异。
+    const remove = mine
+      .filter((g) => !nextKeys.has(grantKey(g)))
+      .map(
+        ({
+          id,
+          source,
+          sourceId,
+          departmentId,
+          roleId,
+          roleCode,
+          roleName,
+          roleStatus,
+          roleDeletedAt,
+        }) => ({
+          id,
+          source,
+          sourceId,
+          departmentId,
+          roleId,
+          roleCode,
+          roleName,
+          roleStatus,
+          roleDeletedAt,
+        }),
+      )
     const add = grants.filter((g) => !currentKeys.has(grantKey(g)))
     const limit = new Set([...grants, ...other].map((g) => g.roleId)).size > MAX_ROLES_PER_USER
     const dormant = other.some(
@@ -271,6 +337,12 @@ const planSync = Effect.fnUntraced(function* (
     return {
       subjectId,
       conflict: null,
+      bindingId: binding?.id,
+      epoch: account?.sessionEpoch,
+      boundUserId,
+      canUnlink,
+      unlinking,
+      releasing,
       userId,
       managed,
       owned,
@@ -287,12 +359,18 @@ const planSync = Effect.fnUntraced(function* (
       remove,
       add,
       unresolved,
-      blocked: limit || dormant || (!primaryId && departmentIds.length > 0),
+      blocked: !unlinking && (limit || dormant || (!primaryId && departmentIds.length > 0)),
       expands:
         reactivating || !binding || add.length > 0 || desired.some((id) => !current.includes(id)),
     }
   })
-  return { changes, approved, names, proof: digest([connector.id, ttl, mapping, roles, changes]) }
+  return {
+    changes,
+    approved,
+    names,
+    invalidTargets,
+    proof: digest([connector.id, ttl, mapping, roles, invalidTargets, changes]),
+  }
 })
 
 type Plan = Effect.Success<ReturnType<typeof planSync>>
@@ -336,7 +414,9 @@ const writeChanges = Effect.fnUntraced(function* (
       grants,
       now.add({ seconds: ttl }),
     )
-    if (!paused) {
+    if (change.unlinking) {
+      yield* deleteBinding(connector, change.subjectId, userId)
+    } else if (!paused) {
       if (change.reactivating) {
         yield* reactivateManagedAccount(userId)
       }
@@ -351,7 +431,11 @@ const writeChanges = Effect.fnUntraced(function* (
     if (change.status === 'left' && change.managed) {
       yield* disableManagedAccount(userId)
     }
-    if (change.status !== 'active' && change.previous === 'active') {
+    if (
+      change.unlinking ||
+      change.reactivating ||
+      (change.status !== 'active' && change.previous === 'active')
+    ) {
       yield* sessions.revokeUserSessions(userId)
       if (sse) {
         yield* db.onAfterCommit(sse.disconnectUser(userId))
@@ -359,6 +443,8 @@ const writeChanges = Effect.fnUntraced(function* (
     }
     yield* db.onAfterCommit(authz.invalidateUserCache(userId))
     if (
+      change.unlinking ||
+      change.reactivating ||
       change.remove.length ||
       change.add.length ||
       change.previous !== change.status ||
@@ -379,6 +465,8 @@ const writeChanges = Effect.fnUntraced(function* (
             platform,
             version: String(connector.version),
             status: change.status,
+            ...(change.unlinking && { unlinked: true, subjectId: change.subjectId }),
+            ...(change.reactivating && { reactivated: true, releasedManualHold: change.releasing }),
             paused,
             grants,
             departmentIds: paused ? change.current : change.departmentIds,
@@ -398,6 +486,8 @@ function summarize({ changes, approved, names }: Plan, hold?: boolean) {
         conflict: c.conflict,
         ...(hold !== undefined && { outcome: 'skipped' as const }),
         ...('canReactivate' in c && c.canReactivate && { canReactivate: true }),
+        ...(c.canReleaseHold && { canReleaseHold: true }),
+        ...(c.boundUserId && { boundUserId: c.boundUserId, canUnlink: c.canUnlink }),
         ...(c.manualReview?.length && { userId: c.userId, manualReview: c.manualReview }),
       }
     }
@@ -408,6 +498,12 @@ function summarize({ changes, approved, names }: Plan, hold?: boolean) {
     return {
       subjectId: c.subjectId,
       userId: c.userId,
+      ...(c.boundUserId &&
+        (!c.unlinking || hold === undefined) && {
+          boundUserId: c.boundUserId,
+          canUnlink: c.canUnlink,
+        }),
+      ...(c.unlinking && { unlinking: true }),
       ...(hold !== undefined && { outcome: held ? ('held' as const) : ('applied' as const) }),
       status: c.status,
       ...(c.reactivating && { reactivating: true }),
@@ -451,6 +547,7 @@ const progressSchema = z
     ttl: z.int().positive(),
     threshold: z.int().positive(),
     hold: z.boolean(),
+    reason: z.string().optional(),
     expansions: z.int().nonnegative(),
     summary: summarySchema,
     previousSubjects: z.array(z.string()).optional(),
@@ -534,6 +631,7 @@ const startSync = Effect.fnUntraced(function* (id: string, command: Command) {
   }
   if (command.mode === 'reconcile') {
     delete mapping.reactivate
+    delete mapping.releaseHold
   }
   const trackedSubjectIds = (yield* findBindings(connector)).map((b) => b.subjectId)
   const externalDepartmentId =
@@ -607,7 +705,7 @@ const syncLocked = Effect.fnUntraced(function* (
     return { state, reason }
   })
   yield* assertOutsideTransaction('企业通讯录核对')
-  const snapshot = yield* Effect.tryPromise({
+  const snapshot: DirectorySnapshot = yield* Effect.tryPromise({
     try: (signal) =>
       read(
         { platform, enterpriseId, appId },
@@ -623,12 +721,24 @@ const syncLocked = Effect.fnUntraced(function* (
     catch: () => invalid('通讯录读取失败'),
   }).pipe(Effect.orElseSucceed(() => ({ complete: false, members: [] })))
   const subjects = new Set(snapshot.members.map((m) => m.subjectId))
+  const unavailable = new Set(snapshot.unavailableSubjectIds)
+  const partial =
+    !snapshot.complete &&
+    platform === 'feishu' &&
+    command.mode === 'reconcile' &&
+    unavailable.size > 0
+  const tracked = new Set(trackedSubjectIds)
   if (
-    !snapshot.complete ||
+    (!snapshot.complete && !partial) ||
+    (!partial && unavailable.size > 0) ||
+    [...unavailable].some((item) => subjects.has(item) || !tracked.has(item)) ||
     subjects.size !== snapshot.members.length ||
-    trackedSubjectIds.some((item) => !subjects.has(item))
+    trackedSubjectIds.some((item) => !subjects.has(item) && !unavailable.has(item))
   ) {
     return yield* stop('failed', '通讯录读取不完整')
+  }
+  if (subjectId && unavailable.has(subjectId)) {
+    return yield* stop('blocked', '指定成员缺少行级读取权限')
   }
   if (subjectId && !subjects.has(subjectId)) {
     return yield* stop('blocked', '未找到指定的成员')
@@ -651,6 +761,14 @@ const syncLocked = Effect.fnUntraced(function* (
       }
     }
   }
+  const skipped = [...unavailable]
+    .filter((item) => !selection || selection.has(item))
+    .sort()
+    .map((item) => ({
+      subjectId: item,
+      outcome: 'skipped' as const,
+      conflict: '缺少行级读取权限，保留原授权有效期',
+    }))
   const batches = batchesOf(
     selection ? members.filter((member) => selection.has(member.subjectId)) : members,
     size,
@@ -680,6 +798,7 @@ const syncLocked = Effect.fnUntraced(function* (
             mapping,
             { complete: true, members: affected },
             ttl,
+            true,
           )
           const withdrawals = plan.changes.filter(
             (c) =>
@@ -717,8 +836,14 @@ const syncLocked = Effect.fnUntraced(function* (
       if (!(yield* lockVersion(connector))) {
         return null
       }
-      const plan = yield* planSync(connector, mapping, batch, ttl)
-      return { proof: plan.proof, ...summarize(plan) }
+      const plan = yield* planSync(
+        connector,
+        mapping,
+        batch,
+        ttl,
+        trigger !== 'apply' && trigger !== 'preview',
+      )
+      return { proof: plan.proof, invalidTargets: plan.invalidTargets, ...summarize(plan) }
     })
     const inspectAll = Effect.fnUntraced(function* () {
       const plans = yield* Effect.forEach(batches, (batch) =>
@@ -744,6 +869,7 @@ const syncLocked = Effect.fnUntraced(function* (
       }
       return {
         proofs: selected.map((p) => p.proof),
+        invalidTargets: selected.some((p) => p.invalidTargets),
         summary: selected.flatMap((p) => p.summary),
         expansions,
       }
@@ -788,7 +914,12 @@ const syncLocked = Effect.fnUntraced(function* (
     if (trigger === 'preview') {
       return yield* invalid('不允许恢复预览')
     }
-    const hold = command.mode === 'reconcile' && expansions >= threshold
+    const reason = plans.success.invalidTargets
+      ? '部门映射失效，仅处理已确认的离职'
+      : partial
+        ? '部分成员缺少行级读取权限，已跳过这些成员并暂停扩权'
+        : undefined
+    const hold = command.mode === 'reconcile' && (expansions >= threshold || !!reason)
     progress = {
       mapping,
       trigger,
@@ -796,8 +927,9 @@ const syncLocked = Effect.fnUntraced(function* (
       previousSubjects: externalDepartmentId ? summary.map((row) => row.subjectId) : undefined,
       expansions,
       hold,
+      reason,
       processed: 0,
-      total: summary.length,
+      total: summary.length + skipped.length,
       proofs,
       snapshotHash,
       ttl,
@@ -836,27 +968,36 @@ const syncLocked = Effect.fnUntraced(function* (
         if (!(yield* lockVersion(connector))) {
           return stale
         }
-        const plan = yield* planSync(connector, mapping, batch, ttl)
+        const plan = yield* planSync(
+          connector,
+          mapping,
+          batch,
+          ttl,
+          trigger !== 'apply' && trigger !== 'preview',
+        )
         if (plan.proof !== progress.proofs[index]) {
           yield* advanceRun(connector, offset, offset, 'blocked', changed)
           return changed
         }
         const state = index === batches.length - 1 ? finalState : 'running'
         const { summary } = summarize(plan, progress.hold)
+        // 无权限成员只在最后一批追加结果，避免影响已提交批次的恢复偏移。
+        const outcomes = state === 'running' ? summary : [...summary, ...skipped]
         if (
           !(yield* advanceRun(
             connector,
             offset,
-            offset + batch.members.length,
+            offset + outcomes.length,
             state,
-            undefined,
-            summary,
+            progress.reason,
+            outcomes,
+            !progress.subjectId && !progress.externalDepartmentId,
           ))
         ) {
           return stale
         }
         yield* writeChanges(connector, actor, plan.changes, trigger, ttl, progress.hold)
-        return summary
+        return outcomes
       }),
     ).pipe(Effect.result)
     if (commit._tag === 'Failure') {
@@ -870,7 +1011,12 @@ const syncLocked = Effect.fnUntraced(function* (
     }
     committed.push(...commit.success)
   }
-  return { state: finalState, summary: committed, expansions: progress.expansions }
+  return {
+    state: finalState,
+    ...(progress.reason && { reason: progress.reason }),
+    summary: committed,
+    expansions: progress.expansions,
+  }
 })
 
 export const syncEnterprise = Effect.fn('enterprise.sync')(function* (
@@ -989,6 +1135,121 @@ const adminConfig = Effect.fnUntraced(function* () {
   return { ...config, tenantId: config.tenantId }
 })
 
+export const approveRecovery = Effect.fn('enterprise.approveRecovery')(function* (input: {
+  id: string
+  subjectId: string
+  requestId: string
+}) {
+  const config = yield* adminConfig()
+  const env = yield* EnvService
+  const ttl = env.ENTERPRISE_GRANT_TTL_SECONDS
+  const conflict = () =>
+    appError(
+      'CONFLICT',
+      { resource: '验证器换绑申请' },
+      { why: '申请已过期、身份不匹配或无法确认在职状态，请重新申请' },
+    )
+  if (
+    !ttl ||
+    !config ||
+    !config.login.some((item) => item.connectorId === input.id && (item.web || item.client))
+  ) {
+    return yield* conflict()
+  }
+  const inbox = Option.getOrUndefined(yield* Effect.serviceOption(InboxService))
+  if (!inbox) {
+    return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: '无法发送换绑通知' })
+  }
+  const pending = yield* readReplacement(env.BETTER_AUTH_SECRET, input.requestId)
+  if (
+    !pending ||
+    pending.tenantId !== config.tenantId ||
+    pending.id !== input.id ||
+    pending.subjectId !== input.subjectId
+  ) {
+    return yield* conflict()
+  }
+  const { tenantId, userId, epoch } = pending
+  const verificationError = (error: unknown) =>
+    error instanceof AppError && error.code !== 'UNAUTHORIZED' ? error : conflict()
+  const source = yield* enterpriseLoginEligibility
+    .source(tenantId, input.id, ttl)
+    .pipe(Effect.mapError(verificationError))
+  if (!source || enterpriseLoginRevision(source) !== pending.revision) {
+    return yield* conflict()
+  }
+  const account = yield* enterpriseLoginEligibility
+    .binding(source.connector, input.subjectId, ttl)
+    .pipe(Effect.mapError(verificationError))
+  if (
+    !account?.enterpriseManaged ||
+    !account.twoFactorEnabled ||
+    account.bindingId !== pending.bindingId ||
+    account.userId !== userId ||
+    account.epoch !== epoch
+  ) {
+    return yield* conflict()
+  }
+  const credentials = yield* Effect.try({
+    try: () => openCredentials(source.connector, config.keyring, source.connector.credentials),
+    catch: conflict,
+  })
+  // 复用扫码登录的实时在职反查与离职撤权路径，外部请求在写事务之前完成。
+  const verified = yield* enterpriseLoginEligibility
+    .verify(source, credentials, input.subjectId, account, ttl)
+    .pipe(Effect.mapError(verificationError))
+  if (!verified) {
+    return yield* conflict()
+  }
+  const db = yield* DbService
+  return yield* db.withTenant(
+    tenantId,
+    Effect.gen(function* () {
+      if (!(yield* lockVersion(source.connector))) {
+        return yield* conflict()
+      }
+      const actor = yield* authorize
+      const live = yield* enterpriseLoginEligibility
+        .binding(source.connector, input.subjectId, ttl)
+        .pipe(Effect.mapError(verificationError))
+      if (
+        !live ||
+        live.bindingId !== pending.bindingId ||
+        live.userId !== userId ||
+        actor.id === userId ||
+        !(yield* replaceManagedFactor(userId, epoch, pending.secret, pending.backupCodes)) ||
+        pending.expiresAt <= (yield* currentInstant).epochMilliseconds
+      ) {
+        return yield* conflict()
+      }
+      const sessions = yield* SessionStoreService
+      yield* sessions.revokeUserSessions(userId)
+      const audit = yield* AuditService
+      yield* audit
+        .record('user', {
+          action: 'enterprise:recover-factor',
+          resourceId: userId,
+          afterSnapshot: { connectorId: input.id, bindingId: pending.bindingId },
+        })
+        .pipe(withAuditActor(actor))
+      yield* inbox.deliver({
+        recipientId: userId,
+        category: 'security',
+        title: '企业账号验证器已换绑',
+        content:
+          '管理员已复核本次申请。旧验证器、旧备用码和全部会话均已失效。若非本人申请，请立即联系管理员。',
+      })
+      const authz = yield* AuthzService
+      yield* db.onAfterCommit(authz.invalidateUserCache(userId))
+      const hub = Option.getOrUndefined(yield* Effect.serviceOption(SseHubService))
+      if (hub) {
+        yield* db.onAfterCommit(hub.disconnectUser(userId))
+      }
+      return { ok: true as const }
+    }),
+  )
+})
+
 export const enterpriseStatus = Effect.fn('enterprise.status')(function* () {
   const config = yield* adminConfig()
   if (!config) {
@@ -1008,7 +1269,7 @@ export const enterpriseStatus = Effect.fn('enterprise.status')(function* () {
     connectors: rows.map(({ mapping, hold, lastSuccessAt, reason, ...row }) => ({
       ...row,
       lastSuccessAt: lastSuccessAt?.toString() ?? null,
-      reason: hold === 'true' ? '批量扩权待重新预览确认' : reason,
+      reason: reason ?? (hold === 'true' ? '批量扩权待重新预览确认' : null),
       mapping: EnterpriseMappingSchema.safeParse(mapping).data ?? null,
     })),
   }
@@ -1132,7 +1393,9 @@ export const enterpriseHistory = Effect.fn('enterprise.history')(function* (
           total,
           resumable,
           summary: report?.summary ?? [],
-          mapping: report?.mapping ? { ...report.mapping, reactivate: undefined } : null,
+          mapping: report?.mapping
+            ? { ...report.mapping, reactivate: undefined, releaseHold: undefined }
+            : null,
         }
       })
       return { items, next: rows.length > 10 ? items.at(-1)!.version : null }
@@ -1183,7 +1446,8 @@ export const inspectEnterprise = Effect.fn('enterprise.inspect')(function* (
     const requested = yield* probe(roleIds)
     // 缺少角色权限时仍展示能读取的组织。探测数据只供预览，禁止作为同步输入。
     const snapshot = !requested.complete && roleIds.length ? yield* probe([]) : requested
-    yield* withCurrentTenant(authorize)
+    const linked = yield* withCurrentTenant(Effect.andThen(authorize, bindingAccounts(connector)))
+    const bound = new Map(linked.map((item) => [item.subjectId, item]))
     const visible = snapshot.members.filter((m) => m.status === 'active')
     const missingPrimary = visible.filter((m) => !m.primaryId).length
     const missingScope = visible.some((m) => m.roles.some((r) => !r.departmentIds))
@@ -1256,6 +1520,8 @@ export const inspectEnterprise = Effect.fn('enterprise.inspect')(function* (
           leaderDepartmentIds: [...leaderDepartmentIds],
           status,
           roleIds: [...new Set(roles.map((r) => r.id))],
+          boundUserId: bound.get(subjectId)?.userId,
+          canUnlink: bound.get(subjectId)?.canUnlink,
         }),
       ),
       capabilities,

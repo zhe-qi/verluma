@@ -48,7 +48,7 @@ async function copyText(text: string, label: string) {
   }
 }
 
-function RecoveryCodes({
+export function RecoveryCodes({
   codes,
   hint,
 }: {

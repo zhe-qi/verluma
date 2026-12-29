@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
+import type { AuthMeOutput } from '@verluma/contract'
+
 import { useAuthStore } from './auth-store'
 
 describe('useAuthStore', () => {
   it('sets and resets AuthMe profile cleanly', () => {
-    useAuthStore.getState().auth.setProfile({
+    const profile: AuthMeOutput = {
       user: {
         id: '0195b4e2-0000-7000-8000-000000000201',
         email: 'admin@verluma.dev',
@@ -24,10 +26,15 @@ describe('useAuthStore', () => {
       roles: ['super_admin'],
       permissions: ['dict:read'],
       isSuperAdmin: true,
-    })
+    }
+
+    useAuthStore.getState().auth.setProfile(profile)
 
     expect(useAuthStore.getState().auth.user?.name).toBe('系统超管')
     expect(useAuthStore.getState().auth.user?.isSuperAdmin).toBe(true)
+    expect(useAuthStore.getState().auth.user?.twoFactorAvailable).toBe(false)
+    useAuthStore.getState().auth.setProfile({ ...profile, twoFactorAvailable: true })
+    expect(useAuthStore.getState().auth.user?.twoFactorAvailable).toBe(true)
 
     useAuthStore.getState().auth.reset()
     expect(useAuthStore.getState().auth.user).toBeNull()

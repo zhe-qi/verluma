@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { generateStrongPassword } from './password-generator'
 
 describe('generateStrongPassword', () => {
-  it('默认生成长度为 14 的密码', () => {
-    expect(generateStrongPassword()).toHaveLength(14)
+  it('默认生成长度为 20 的密码', () => {
+    expect(generateStrongPassword()).toHaveLength(20)
   })
 
   it('遵循指定长度', () => {

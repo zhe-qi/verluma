@@ -14,7 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
-import { applyServerError } from '@/lib/error-handler'
+import { applyServerError, isTransientRequestError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
@@ -22,7 +22,7 @@ import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, Trash2, Upload } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { type ListResourcesOutput } from '@verluma/contract'
@@ -33,7 +33,10 @@ export function ResourcesPage() {
   const queryClient = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const { listPagination, keyword, changeKeyword } = useRouteKeywordPagination()
-  const [uploading, setUploading] = useState(false)
+  const [upload, setUpload] = useState<AbortController | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const uploading = Boolean(upload || confirming)
+  useEffect(() => () => upload?.abort(), [upload])
   const [deletingResource, setDeletingResource] = useState<Resource | null>(null)
 
   const listQuery = useQuery({
@@ -69,29 +72,54 @@ export function ResourcesPage() {
   async function handleFileSelected(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0]
     event.target.value = ''
-    if (!file) {
+    if (!file || uploading) {
       return
     }
     if (file.size === 0) {
       toast.error(m.common_file_empty())
       return
     }
-    setUploading(true)
+    const controller = new AbortController()
+    setUpload(controller)
+    const { signal } = controller
+    let confirmation: AbortSignal | undefined
     try {
-      const presigned = await orpcClient.resources.presignUpload({
-        originalName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        sizeBytes: file.size,
-        visibility: 'private',
-      })
-      await uploadPresignedFile(file, presigned, (status) => m.resources_upload_failed({ status }))
-      await orpcClient.resources.confirmUpload({ id: presigned.resourceId })
+      const presigned = await orpcClient.resources.presignUpload(
+        {
+          originalName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          sizeBytes: file.size,
+          visibility: 'private',
+        },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) },
+      )
+      await uploadPresignedFile(
+        file,
+        presigned,
+        (status) => m.resources_upload_failed({ status }),
+        signal,
+      )
+      signal.throwIfAborted()
+      setUpload(null)
+      setConfirming(true)
+      confirmation = AbortSignal.timeout(60_000)
+      await orpcClient.resources.confirmUpload(
+        { id: presigned.resourceId },
+        { signal: confirmation },
+      )
       toast.success(m.resources_toast_uploaded({ name: file.name }))
-      void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
     } catch (error) {
-      applyServerError(error)
+      if (confirmation && (confirmation.aborted || isTransientRequestError(error))) {
+        toast.error(m.upload_check_result())
+      } else if (error instanceof DOMException && error.name === 'TimeoutError') {
+        toast.error(m.upload_timed_out())
+      } else if (confirmation || !signal.aborted) {
+        applyServerError(error)
+      }
     } finally {
-      setUploading(false)
+      setUpload(null)
+      setConfirming(false)
+      void queryClient.invalidateQueries({ queryKey: orpc.resources.list.key() })
     }
   }
 
@@ -174,6 +202,7 @@ export function ResourcesPage() {
             <input
               ref={fileInputRef}
               type="file"
+              disabled={uploading}
               className="hidden"
               onChange={(e) => void handleFileSelected(e)}
             />
@@ -181,6 +210,11 @@ export function ResourcesPage() {
               <Upload className="size-4" />
               {uploading ? m.resources_upload_pending() : m.resources_upload()}
             </Button>
+            {upload && (
+              <Button size="lg" variant="outline" onClick={() => upload.abort()}>
+                {m.upload_cancel()}
+              </Button>
+            )}
           </Can>
         }
         filters={

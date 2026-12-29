@@ -1,10 +1,10 @@
 import { evaluateUserPermission } from '@/components/can'
 import { resolveTaskCenterTab, type CenterTabKey } from '@/config/exports.gen'
-import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
+import { Tabs } from '@base-ui/react/tabs'
 import { getRouteApi } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 
 import { ExportsTab } from './exports-tab'
 import { ImportsTab } from './imports-tab'
@@ -22,45 +22,6 @@ const TAB_LABELS: Record<CenterTabKey, () => string> = {
   imports: m.exports_tab_imports,
 }
 
-function CenterTabBar({
-  activeTab,
-  onChange,
-  tabs,
-}: {
-  activeTab: CenterTabKey
-  onChange: (tab: CenterTabKey) => void
-  tabs: CenterTabKey[]
-}) {
-  return (
-    <div
-      role="tablist"
-      aria-label={m.exports_tablist_label()}
-      className="border-border bg-muted/40 inline-flex h-9 gap-1 rounded-lg border p-0.5"
-    >
-      {tabs.map((tab) => {
-        const isActive = activeTab === tab
-        return (
-          <button
-            key={tab}
-            type="button"
-            role="tab"
-            aria-selected={isActive}
-            onClick={() => onChange(tab)}
-            className={cn(
-              'focus-visible:border-ring focus-visible:ring-ring/50 inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-3',
-              isActive
-                ? 'bg-background text-foreground shadow-sm'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
-          >
-            {TAB_LABELS[tab]()}
-          </button>
-        )
-      })}
-    </div>
-  )
-}
-
 /**
  * 导入导出中心：以「异步导出 / 异步导入」双标签承载导出任务与批量导入流程。
  */
@@ -70,11 +31,23 @@ export function ExportsPage() {
   const canReadExports = evaluateUserPermission(user, 'export:read')
   const { tab, id } = route.useSearch()
   const navigate = route.useNavigate()
-  if (!canReadImports && !canReadExports) {
+  const activeTab =
+    canReadImports || canReadExports
+      ? resolveTaskCenterTab(tab, canReadImports, canReadExports)
+      : null
+  const activeButton = useRef<HTMLElement>(null)
+  const focusTab = useRef<CenterTabKey | null>(null)
+  // 工具栏随任务列表重新挂载，仅恢复本次切换的焦点。
+  useLayoutEffect(() => {
+    if (focusTab.current === activeTab) {
+      activeButton.current?.focus({ preventScroll: true })
+    }
+    focusTab.current = null
+  }, [activeTab])
+
+  if (!activeTab) {
     return null
   }
-
-  const activeTab = resolveTaskCenterTab(tab, canReadImports, canReadExports)
   const tabs: CenterTabKey[] = []
   if (canReadExports) {
     tabs.push('exports')
@@ -84,24 +57,46 @@ export function ExportsPage() {
   }
 
   const tabBar = (
-    <CenterTabBar
-      activeTab={activeTab}
-      tabs={tabs}
-      onChange={(tab) => void navigate({ search: { tab }, replace: true })}
-    />
+    <Tabs.List
+      activateOnFocus
+      aria-label={m.exports_tablist_label()}
+      className="border-border bg-muted/40 inline-flex h-9 gap-1 rounded-lg border p-0.5"
+    >
+      {tabs.map((value) => (
+        <Tabs.Tab
+          key={value}
+          value={value}
+          ref={value === activeTab ? activeButton : undefined}
+          className="focus-visible:border-ring focus-visible:ring-ring/50 text-muted-foreground hover:text-foreground data-active:bg-background data-active:text-foreground inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none select-none focus-visible:ring-3 data-active:shadow-sm"
+        >
+          {TAB_LABELS[value]()}
+        </Tabs.Tab>
+      ))}
+    </Tabs.List>
   )
   const Tab = activeTab === 'imports' ? ImportsTab : ExportsTab
   return (
-    <Tab
-      tabBar={tabBar}
-      detailId={tab === activeTab ? (id ?? null) : null}
-      setDetailId={(id) =>
-        void navigate({
-          search: { tab: activeTab, id: id ?? undefined },
-          replace: true,
-          resetScroll: false,
-        })
-      }
-    />
+    <Tabs.Root
+      value={activeTab}
+      onValueChange={(tab: CenterTabKey) => {
+        focusTab.current = tab
+        void navigate({ search: { tab }, replace: true })
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <Tabs.Panel value={activeTab} className="flex min-h-0 flex-1 flex-col" tabIndex={-1}>
+        <Tab
+          tabBar={tabBar}
+          detailId={tab === activeTab ? (id ?? null) : null}
+          setDetailId={(id) =>
+            void navigate({
+              search: { tab: activeTab, id: id ?? undefined },
+              replace: true,
+              resetScroll: false,
+            })
+          }
+        />
+      </Tabs.Panel>
+    </Tabs.Root>
   )
 }

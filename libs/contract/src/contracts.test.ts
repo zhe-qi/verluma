@@ -234,6 +234,12 @@ describe('contract routers & purity invariants', () => {
     expect(MoveDictItemInputSchema.parse(input)).toEqual(input)
     expect(MoveDictItemInputSchema.safeParse({ ...input, placement: 'above' }).success).toBe(false)
     expect(MoveDictItemInputSchema.safeParse({ ...input, targetId: input.id }).success).toBe(false)
+    const move = { dictTypeId: input.dictTypeId, id: input.id, position: 51 }
+    expect(MoveDictItemInputSchema.parse(move)).toEqual(move)
+    expect(MoveDictItemInputSchema.safeParse({ ...input, position: 1 }).success).toBe(false)
+    for (const position of [0, -1, 1.5]) {
+      expect(MoveDictItemInputSchema.safeParse({ ...move, position }).success).toBe(false)
+    }
   })
 
   it('拒绝 contractRoute 中硬编码 /api 或 /v1 前缀', () => {
@@ -341,9 +347,12 @@ describe('contract routers & purity invariants', () => {
       extra: null,
     })
 
-    expect(UpdateParamInputSchema.safeParse({ id }).success).toBe(false)
-    expect(UpdateParamInputSchema.parse({ id, description: null })).toEqual({
+    const expectedUpdatedAt = '2026-12-20T00:00:00Z'
+    expect(UpdateParamInputSchema.safeParse({ id, expectedUpdatedAt }).success).toBe(false)
+    expect(UpdateParamInputSchema.safeParse({ id, description: null }).success).toBe(false)
+    expect(UpdateParamInputSchema.parse({ id, expectedUpdatedAt, description: null })).toEqual({
       id,
+      expectedUpdatedAt,
       description: null,
     })
   })
@@ -432,6 +441,11 @@ describe('管理端契约审计', () => {
       { route: 'dicts.removeItem', resourceType: 'dict_item', action: 'dict:item-delete' },
       { route: 'dicts.update', resourceType: 'dict_type', action: 'dict:update' },
       { route: 'dicts.updateItem', resourceType: 'dict_item', action: 'dict:item-update' },
+      {
+        route: 'enterpriseIdentity.approveRecovery',
+        resourceType: 'user',
+        action: 'enterprise:recover-factor',
+      },
       {
         route: 'enterpriseIdentity.connect',
         resourceType: 'enterprise_connector',

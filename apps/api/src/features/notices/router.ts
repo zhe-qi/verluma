@@ -41,7 +41,7 @@ export const adminRouter = {
   ),
   publish: admNotices.publish.handler(
     handlerGen(function* ({ input }) {
-      return yield* publishNotice(input.id)
+      return yield* publishNotice(input.id, input.expectedVersion)
     }),
   ),
   revoke: admNotices.revoke.handler(

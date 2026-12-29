@@ -33,7 +33,7 @@ export const LocalizedPasswordSchema = localizeStringSchema(PasswordSchema, (iss
   if (issue.code === 'too_big') {
     return m.login_password_max({ length: issue.maximum })
   }
-  return issue.message
+  return m.login_password_blocked()
 })
 
 export const LocalizedUsernameSchema = localizeStringSchema(UsernameSchema, (issue) =>
@@ -52,6 +52,13 @@ export const ChangePasswordFormSchema = z
     newPassword: LocalizedPasswordSchema,
     confirmPassword: z.string().min(1, { error: () => m.login_confirm_password_prompt() }),
   })
+  .refine(
+    (value) => value.newPassword.normalize('NFKC') !== value.currentPassword.normalize('NFKC'),
+    {
+      path: ['newPassword'],
+      error: () => m.login_password_unchanged(),
+    },
+  )
   .refine((value) => value.newPassword === value.confirmPassword, {
     path: ['confirmPassword'],
     error: () => m.login_passwords_differ(),

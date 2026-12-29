@@ -269,24 +269,15 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(dataScopeSortOrders).toEqual([1, 2, 3, 4, 5])
     })
 
-    it('同步已安装表与枚举的中文注释后复查没有差异', async ({ pg }) => {
-      const applyComments = await runCommentsCommand({
-        command: 'apply',
-        descriptors: commentDescriptors,
-        executor: pg,
-        write: () => undefined,
-      })
-      expect(applyComments.exitCode).toBe(0)
-      expect(applyComments.changeCount).toBeGreaterThan(50)
-
+    it('空库迁移后表、列和枚举的中文注释已齐全', async ({ pg }) => {
       const checkComments = await runCommentsCommand({
         command: 'check',
         descriptors: commentDescriptors,
         executor: pg,
         write: () => undefined,
       })
-      expect(checkComments.exitCode).toBe(0)
       expect(checkComments.changeCount).toBe(0)
+      expect(checkComments.exitCode).toBe(0)
     })
 
     it('updated_at 触发器兜底自动刷新，且 CHECK 约束拒绝越界数值', async ({ pg }) => {
@@ -469,6 +460,10 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         seedDatabase(db, { includeDemoAccounts: false, rotateSuperAdminPassword: true }),
       ).rejects.toThrow(/superAdminPassword/)
 
+      await expect(
+        seedDatabase(db, { includeDemoAccounts: false, superAdminPassword: 'passwordpassword' }),
+      ).rejects.toThrow(/superAdminPassword/)
+
       // 2. 显式提供密码：只创建超管账号与凭据，仍不创建 member
       await seedDatabase(db, {
         includeDemoAccounts: false,
@@ -476,7 +471,11 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       })
       const usersAfterAdmin = await db.select().from(schema.users)
       expect(usersAfterAdmin.map((user) => user.username)).toEqual(['admin'])
-      expect(usersAfterAdmin[0]?.mustChangePassword).toBe(false)
+      expect(usersAfterAdmin[0]?.mustChangePassword).toBe(true)
+      await db
+        .update(schema.users)
+        .set({ mustChangePassword: false })
+        .where(eq(schema.users.id, SEED_IDS.userSuperAdmin))
       const accountsAfterAdmin = await db.select().from(schema.accounts)
       expect(accountsAfterAdmin).toHaveLength(1)
       expect(accountsAfterAdmin[0]?.userId).toBe(SEED_IDS.userSuperAdmin)

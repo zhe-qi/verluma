@@ -11,6 +11,7 @@
     "./comments": "./src/comments.ts",
     "./migrate": "./src/migrate.ts",
     "./migration-history": "./src/migration-history.ts",
+    "./password-policy": "./src/password-policy.ts",
     "./seed": "./src/seed.ts"
   },
   "scripts": {
@@ -19,6 +20,7 @@
     "db:check-migrations": "node ./src/check-migrations.ts",
     "db:migrate": "node --env-file-if-exists=../../.env ./src/migrate.ts",
     "db:seed": "node --env-file-if-exists=../../.env ./src/seed.ts",
+    "db:comments:generate": "node ./src/generate-comments.ts",
     "db:comments:diff": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts diff --module ./src/comments.ts",
     "db:comments:check": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts check --module ./src/comments.ts",
     "db:comments:apply": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts apply --module ./src/comments.ts",

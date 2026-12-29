@@ -36,10 +36,10 @@ export function mapMember(connectorId: string, member: DirectoryMember, mapping:
       }
       if (rule.kind === 'role') {
         const evidence = member.roles.filter((r) => r.id === rule.externalRoleId)
-        if (evidence.some((r) => !r.departmentIds)) {
-          unresolved.push(rule.id)
-        }
         if (!evidence.some((r) => r.departmentIds?.includes(rule.externalId))) {
+          if (evidence.some((r) => !r.departmentIds)) {
+            unresolved.push(rule.id)
+          }
           continue
         }
       }

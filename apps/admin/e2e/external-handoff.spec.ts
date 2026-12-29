@@ -27,6 +27,48 @@ async function setup(page: Page, wait?: Promise<void>) {
 
 test.describe('外部字典交接', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '固定交接响应，禁止访问开发账号')
+  test('断网时保留引用，重试后才预填并清理链接', async ({ page }) => {
+    await installMockApi(page)
+    let online = false
+    await page.route('**/api/rpc/admin/externalDicts/open', (route) => {
+      expect(route.request().postDataJSON().json).toEqual({ ref })
+      return online
+        ? route.fulfill({
+            json: { json: { kind: 'draft', draft: { code: 'order_status', name: '订单状态' } } },
+          })
+        : route.abort('internetdisconnected')
+    })
+    await page.goto(url)
+    const retry = page.getByRole('button', { name: '重试', exact: true })
+    await expect(retry).toBeVisible()
+    await expect(page).toHaveURL(url)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/交接链接已失效/)).toHaveCount(0)
+    online = true
+    await retry.click()
+    await expect(page.getByRole('dialog').getByLabel('字典名称')).toHaveValue('订单状态')
+    await expect(page).toHaveURL('/system/dicts')
+    await expect(retry).toBeHidden()
+  })
+
+  for (const [status, code] of [
+    [403, 'FORBIDDEN'],
+    [404, 'NOT_FOUND'],
+  ] as const) {
+    test(`交接被拒绝或已到期（${status}）时清除引用且不显示对象`, async ({ page }) => {
+      await installMockApi(page)
+      await page.route('**/api/rpc/admin/externalDicts/open', (route) =>
+        route.fulfill({ status, json: { json: { defined: true, code, message: '敏感字典名' } } }),
+      )
+      await page.goto(url)
+      await expect(page.getByText(/交接链接已失效/)).toBeVisible()
+      await expect(page).toHaveURL('/system/dicts')
+      await expect(page.getByText('敏感字典名')).toHaveCount(0)
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: '重试', exact: true })).toHaveCount(0)
+    })
+  }
+
   test('预填后仅点击保存才走正常创建流程', async ({ page }) => {
     const calls = await setup(page)
     const dialog = page.getByRole('dialog', { name: '新建数据字典' })

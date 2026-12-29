@@ -26,7 +26,7 @@ import {
   removeDictType,
   updateDictItem,
 } from './dicts/service.ts'
-import { createNotice, publishNotice, revokeNotice } from './notices/service.ts'
+import { createNotice, getNoticeById, publishNotice, revokeNotice } from './notices/service.ts'
 import {
   getUnreadSummary,
   markAllMyNotificationsRead,
@@ -188,9 +188,15 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       )
       assert.strictEqual((yield* getParamByKey(secretParam.key)).value, 'v1')
       // lock = true 必须绕过缓存直查数据库
-      assert.strictEqual((yield* getParam({ key: secretParam.key }, true)).value, 'db-direct')
+      const direct = yield* getParam({ key: secretParam.key }, true)
+      assert.strictEqual(direct.value, 'db-direct')
 
-      yield* updateParam({ id: secretParam.id, value: 'v2', isPublic: true })
+      const changed = yield* updateParam({
+        id: secretParam.id,
+        expectedUpdatedAt: direct.updatedAt,
+        value: 'v2',
+        isPublic: true,
+      })
       assert.isNull(yield* redis.get(`cache:param:key:${secretParam.key}`))
       assert.isNull(yield* redis.get(`cache:param:public:${secretParam.key}`))
       assert.isNull(yield* redis.get('cache:param:public-list'))
@@ -202,7 +208,11 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       const page = { limit: 1, cursor: 'app.a' }
       yield* listPublicParams()
       assert.equal((yield* listPublicParams(page)).items[0]?.key, secretParam.key)
-      yield* updateParam({ id: secretParam.id, isPublic: false }).pipe(
+      yield* updateParam({
+        id: secretParam.id,
+        expectedUpdatedAt: changed.updatedAt,
+        isPublic: false,
+      }).pipe(
         Effect.provideService(RedisService, {
           ...redis,
           unlinkByPrefix: (prefix) => redis.unlinkByPrefix(prefix, 1),
@@ -215,7 +225,11 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
 
       // 4. 更新站点名称时同时失效 startup 缓存
       const siteParam = yield* getParamByKey(SITE_NAME_PARAM_KEY)
-      yield* updateParam({ id: siteParam.id, value: '缓存新站名' })
+      yield* updateParam({
+        id: siteParam.id,
+        expectedUpdatedAt: siteParam.updatedAt,
+        value: '缓存新站名',
+      })
       assert.isNull(yield* redis.get('cache:param:startup'))
       assert.strictEqual((yield* getPublicStartupParams()).siteName, '缓存新站名')
 
@@ -273,7 +287,7 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
         isPinned: false,
         publishNow: false,
       })
-      yield* publishNotice(notice.id)
+      yield* publishNotice(notice.id, (yield* getNoticeById(notice.id)).version)
       assert.isNull(yield* redis.get(cacheKey))
 
       const afterPublish = yield* getUnreadSummary()

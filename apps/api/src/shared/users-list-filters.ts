@@ -8,16 +8,21 @@ import { toScopeSql, type DataScopePlan } from './scope-sql.ts'
 import { userDepartmentFilter, userDepartmentId, usersInDepartments } from './scope-strategy.ts'
 import { keywordFilter } from './sql-filters.ts'
 
+/** 账号级授权归主部门，兼职仅使对应任职上的授权可见。 */
+export function roleGrantScopeSql(scope: DataScopePlan) {
+  return toScopeSql(scope, {
+    departmentIdCol: sql<string | null>`coalesce(${userRoles.departmentId}, ${userDepartmentId})`,
+    ownerIdCol: users.id,
+  })
+}
+
 /**
  * 按角色筛选用户的 `EXISTS` 半连接谓词：一人绑定多角色时主行仍只出现一次，
  * 分页 `COUNT(*)` 与当页数据都不会被 `user_roles` 关联放大。
  * 角色口径与列表装配角色时完全一致：关联表命中且角色未软删除、处于启用状态。
  */
 const hasActiveRoleFilter = (roleId: string, scope: DataScopePlan) => {
-  const visible = toScopeSql(scope, {
-    departmentIdCol: sql<string | null>`coalesce(${userRoles.departmentId}, ${userDepartmentId})`,
-    ownerIdCol: users.id,
-  })
+  const visible = roleGrantScopeSql(scope)
   return exists(
     sql`(select 1
          from ${userRoles}

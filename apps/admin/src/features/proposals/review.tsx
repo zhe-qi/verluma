@@ -9,13 +9,20 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ProposalHint } from '@/config/ai.gen'
-import { downloadExport } from '@/config/exports.gen'
+import { downloadExport, exportListKeys } from '@/config/exports.gen'
+import { invalidateDictItems } from '@/lib/dict-query'
 import { formatDateTime } from '@/lib/format-date'
 import { invalidateNoticeQueries } from '@/lib/notice-query'
-import { orpcClient } from '@/lib/orpc'
+import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
-import { useIsMutating, useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  useIsMutating,
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from '@tanstack/react-query'
 import { useLocation } from '@tanstack/react-router'
 import { ArrowLeft, ClipboardCheck, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -46,6 +53,32 @@ const jobs = {
 }
 function shortId(id: string) {
   return '…' + id.slice(-8)
+}
+
+function refreshExecutedChange(client: QueryClient, { state, diff, result }: ProposalCard) {
+  if (!result || (state !== 'confirmed' && state !== 'approved')) {
+    return
+  }
+  switch (result.kind) {
+    case 'notice':
+      invalidateNoticeQueries(client)
+      return
+    case 'item':
+      if (diff.kind === 'item') {
+        invalidateDictItems(client, diff.parent.id, diff.parent.code)
+      }
+      return
+    case 'disable':
+      void client.invalidateQueries({ queryKey: orpc.users.list.key() })
+      void client.invalidateQueries({ queryKey: orpc.users.getById.key() })
+      void client.invalidateQueries({ queryKey: orpc.users.listSessions.key() })
+      void client.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
+      return
+    case 'export':
+      for (const queryKey of exportListKeys()) {
+        void client.invalidateQueries({ queryKey })
+      }
+  }
 }
 
 function Identifiers({ card }: { card: ProposalCard }) {
@@ -215,8 +248,9 @@ function Detail({ id, userId, onBack }: { id: string; userId: string; onBack: ()
     onSettled: async (receipt) => {
       // 确认响应可能丢失。只查原提案回执，不自动重放决定。
       const current = await query.refetch()
-      if (receipt?.result?.kind === 'notice' || current.data?.result?.kind === 'notice') {
-        invalidateNoticeQueries(queryClient)
+      const card = receipt?.result ? receipt : current.data
+      if (card?.id === id && useAuthStore.getState().auth.user?.id === userId) {
+        refreshExecutedChange(queryClient, card)
       }
     },
   })

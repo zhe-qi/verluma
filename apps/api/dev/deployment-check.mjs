@@ -7,6 +7,8 @@ import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv } from 'node:util'
 
+import { base32 } from '@better-auth/utils/base32'
+import { createOTP } from '@better-auth/utils/otp'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 
 const { chromium } = createRequire(new URL('../../admin/package.json', import.meta.url))(
@@ -31,6 +33,36 @@ const browser = await chromium.launch({
   args: ['--host-resolver-rules=MAP s3.vl.test 127.0.0.1', '--no-proxy-server'],
 })
 const external = new Set()
+// 一次性隔离部署仅在本进程内保留新凭据，后续上下文继续走真实两步验证。
+const replacement = randomUUID()
+let authenticator
+async function verifyTotp(page, root) {
+  await root.locator('[autocomplete=one-time-code]').fill(await authenticator.totp())
+  const [verified] = await Promise.all([
+    page.waitForResponse('**/api/auth/two-factor/verify-totp'),
+    root.locator('form button[type=submit]').first().click(),
+  ])
+  assert.equal(verified.status(), 200)
+}
+async function enroll(page) {
+  const change = page.getByRole('dialog', { name: '请先修改密码' })
+  await change.getByLabel('当前密码', { exact: true }).fill(env.SEED_SUPER_ADMIN_PASSWORD)
+  await change.getByLabel('新密码', { exact: true }).fill(replacement)
+  await change.getByLabel('确认新密码', { exact: true }).fill(replacement)
+  await change.getByRole('button', { name: '确认修改' }).click()
+  const setup = page.getByRole('dialog', { name: '请先开启两步验证' })
+  await setup.locator('[autocomplete=current-password]').fill(replacement)
+  const [enabled] = await Promise.all([
+    page.waitForResponse('**/api/auth/two-factor/enable'),
+    setup.locator('form button[type=submit]').click(),
+  ])
+  assert.equal(enabled.status(), 200)
+  const secret = new URL((await enabled.json()).totpURI).searchParams.get('secret')
+  assert.ok(secret)
+  authenticator = createOTP(base32.decode(secret))
+  await verifyTotp(page, setup)
+  await setup.waitFor({ state: 'hidden' })
+}
 async function login() {
   const context = await browser.newContext({
     baseURL: origin.origin,
@@ -77,7 +109,9 @@ async function login() {
       await openSignIn()
     }
     await username.fill('admin')
-    await page.locator('[autocomplete=current-password]').fill(env.SEED_SUPER_ADMIN_PASSWORD)
+    await page
+      .locator('[autocomplete=current-password]')
+      .fill(authenticator ? replacement : env.SEED_SUPER_ADMIN_PASSWORD)
     const [sign] = await Promise.all([
       page.waitForResponse((response) => response.url().endsWith('/api/auth/sign-in/username'), {
         timeout: 60000,
@@ -85,7 +119,14 @@ async function login() {
       page.locator('form button[type=submit]').first().click(),
     ])
     assert.equal(sign.status(), 200)
+    if (authenticator) {
+      assert.equal((await sign.json()).twoFactorRedirect, true)
+      await verifyTotp(page, page)
+    }
     await page.waitForURL(origin.origin + '/', { timeout: 60000 })
+    if (!authenticator) {
+      await enroll(page)
+    }
   } catch (error) {
     process.stderr.write(
       '登录失败 ' + JSON.stringify({ failures, external: Array.from(external) }) + '\n',

@@ -725,7 +725,11 @@ export function useAssistantRuntime({
           )
           .slice(0, 3)
       : []
-  const isEmpty = historyMessages.length === 0 && liveMessages.length === 0 && !loadingHistory
+  // 首次查找最近会话时，整页先展示欢迎内容。历史核验和发送仍由 loadingHistory 控制。
+  const isEmpty =
+    historyMessages.length === 0 &&
+    liveMessages.length === 0 &&
+    (!loadingHistory || (home && historyId === undefined && !activeId))
 
   function send(text: string) {
     const value = text.trim()

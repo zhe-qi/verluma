@@ -70,6 +70,7 @@ export function SyncSummary({ result, confirm }: { result: Report; confirm?: boo
   const grants = { added: 0, removed: 0 }
   const impact = { create: 0, reactivate: 0, inactive: 0 }
   const examples: string[] = []
+  let unlinks = 0
   let attention = 0
   let unknown = 0
   for (const row of rows) {
@@ -92,6 +93,9 @@ export function SyncSummary({ result, confirm }: { result: Report; confirm?: boo
       grants.added += row.add?.length ?? 0
       if (!row.userId) {
         impact.create++
+      }
+      if (row.unlinking) {
+        unlinks++
       }
       if (row.reactivating) {
         impact.reactivate++
@@ -146,6 +150,11 @@ export function SyncSummary({ result, confirm }: { result: Report; confirm?: boo
       {preview && impact.create + impact.reactivate + impact.inactive > 0 && (
         <p>{m.enterprise_identity_impact(impact)}</p>
       )}
+      {preview && unlinks > 0 && (
+        <p className="text-destructive">
+          {m.enterprise_identity_unlink_impact({ count: unlinks })}
+        </p>
+      )}
       {confirm && (
         <div className="text-foreground space-y-1">
           {examples.map((label, i) => (
@@ -192,6 +201,9 @@ function MemberChange({
           <StatusBadge tone="danger">{m.enterprise_identity_conflict()}</StatusBadge>
         )}
         {row.status && <StatusBadge>{memberStates.get(row.status) ?? row.status}</StatusBadge>}
+        {row.unlinking && (
+          <StatusBadge tone="warning">{m.enterprise_identity_unlink()}</StatusBadge>
+        )}
         {row.reactivating && !held && (
           <StatusBadge tone="warning">{m.enterprise_identity_reactivating()}</StatusBadge>
         )}

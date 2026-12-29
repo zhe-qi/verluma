@@ -1,4 +1,4 @@
-import { Can, canUseOptionalAction } from '@/components/can'
+import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
 import { RowAction, RowActions } from '@/components/row-actions'
@@ -39,6 +39,7 @@ import { toast } from 'sonner'
 import {
   EXPORT_FILE_FORMATS,
   CreateUsersExportInputSchema,
+  EXPORT_JOB_READ_PERMISSION,
   EXPORT_JOB_STATUSES,
   EXPORT_JOB_TYPES,
   type ExportFileFormat,
@@ -65,12 +66,16 @@ import { USER_EXPORT_COLUMN_LABELS, UsersExportFilters } from './user-transfer-d
  */
 export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   const queryClient = useQueryClient()
-  const userId = useAuthStore((state) => state.auth.user?.id)
+  const user = useAuthStore((state) => state.auth.user)
   const listPagination = useListPagination()
   const [filterJobType, setFilterJobType] = useState<ExportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ExportJobStatus | undefined>(undefined)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [createJobType, setCreateJobType] = useState<ExportJobType>('dicts')
+  const [requestedType, setCreateJobType] = useState<ExportJobType>()
+  const allowedTypes = EXPORT_JOB_TYPES.filter(
+    (value) => value !== 'users' && evaluateUserPermission(user, EXPORT_JOB_READ_PERMISSION[value]),
+  )
+  const createJobType = allowedTypes.find((value) => value === requestedType) ?? allowedTypes.at(0)
   const [createFormat, setCreateFormat] = useState<ExportFileFormat>('xlsx')
 
   const listQuery = useQuery({
@@ -93,7 +98,8 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
     refetchInterval: ({ state: { data } }) => taskPollInterval(data && [data]),
   })
 
-  const canStart = useAuthStore((state) => canUseOptionalAction(state.auth.user, 'approval:start'))
+  const canStart =
+    canUseOptionalAction(user, 'approval:start') && canUseOptionalAction(user, 'approval:read')
   const submit = useMutation({
     mutationFn: (id: string) => submitBusinessApproval(queryClient, 'export.users.full', id),
     onSuccess: () => toast.success(m.approvals_start_success()),
@@ -212,10 +218,12 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
         actions={
           <div className="flex items-center gap-2">
             <Can permission="export:create">
-              <Button size="lg" onClick={() => setDialogOpen(true)}>
-                <FileSpreadsheet className="size-4" />
-                {m.exports_create()}
-              </Button>
+              {createJobType && (
+                <Button size="lg" onClick={() => setDialogOpen(true)}>
+                  <FileSpreadsheet className="size-4" />
+                  {m.exports_create()}
+                </Button>
+              )}
             </Can>
             <Button variant="outline" size="icon-lg" onClick={() => void listQuery.refetch()}>
               <RefreshCw className="size-4" />
@@ -286,7 +294,7 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
             </div>
           </DialogHeader>
           {detailQuery.data ? (
-            <ExportDetails job={detailQuery.data} />
+            <ExportDetails job={detailQuery.data} asOf={detailQuery.dataUpdatedAt} />
           ) : detailQuery.isError ? (
             <>
               <p role="alert">{m.detail_load_failed()}</p>
@@ -299,7 +307,7 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
           )}
           {detailId &&
             detailQuery.data &&
-            detailQuery.data.ownerId === userId &&
+            detailQuery.data.ownerId === user?.id &&
             (detailQuery.data.status === 'pending' || detailQuery.data.status === 'running') && (
               <Can permission="export:create">
                 <DialogFooter>
@@ -341,62 +349,67 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen} disablePointerDismissal>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>{m.exports_dialog_title()}</DialogTitle>
-            <DialogDescription>{m.exports_dialog_desc()}</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <p className="text-sm font-medium">{m.exports_field_job_type()}</p>
-              <Combobox
-                value={createJobType}
-                onValueChange={(value) => setCreateJobType(value as ExportJobType)}
-                options={EXPORT_JOB_TYPES.filter((value) => value !== 'users').map((value) => ({
-                  value,
-                  label: JOB_TYPE_LABELS[value](),
-                }))}
-                aria-label={m.exports_field_job_type()}
-                className="w-full"
-              />
+      {createJobType && (
+        <Dialog open={dialogOpen} onOpenChange={setDialogOpen} disablePointerDismissal>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{m.exports_dialog_title()}</DialogTitle>
+              <DialogDescription>{m.exports_dialog_desc()}</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium">{m.exports_field_job_type()}</p>
+                <Combobox
+                  value={createJobType}
+                  onValueChange={(value) => setCreateJobType(value as ExportJobType)}
+                  options={allowedTypes.map((value) => ({
+                    value,
+                    label: JOB_TYPE_LABELS[value](),
+                  }))}
+                  aria-label={m.exports_field_job_type()}
+                  className="w-full"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-sm font-medium">{m.exports_field_format()}</p>
+                <Combobox
+                  value={createFormat}
+                  onValueChange={(value) => setCreateFormat(value as ExportFileFormat)}
+                  options={EXPORT_FILE_FORMATS.map((value) => ({
+                    value,
+                    label: EXPORT_FORMAT_LABELS[value](),
+                  }))}
+                  aria-label={m.exports_field_format()}
+                  className="w-full"
+                />
+                <p className="text-muted-foreground text-xs">{m.exports_format_hint()}</p>
+              </div>
             </div>
-            <div className="space-y-1.5">
-              <p className="text-sm font-medium">{m.exports_field_format()}</p>
-              <Combobox
-                value={createFormat}
-                onValueChange={(value) => setCreateFormat(value as ExportFileFormat)}
-                options={EXPORT_FILE_FORMATS.map((value) => ({
-                  value,
-                  label: EXPORT_FORMAT_LABELS[value](),
-                }))}
-                aria-label={m.exports_field_format()}
-                className="w-full"
-              />
-              <p className="text-muted-foreground text-xs">{m.exports_format_hint()}</p>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
-              {m.common_cancel()}
-            </Button>
-            <Button
-              type="button"
-              disabled={createMutation.isPending}
-              onClick={() =>
-                createMutation.mutate({ jobType: createJobType, format: createFormat })
-              }
-            >
-              {m.exports_confirm_create()}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
+                {m.common_cancel()}
+              </Button>
+              <Button
+                type="button"
+                disabled={createMutation.isPending}
+                onClick={() =>
+                  createMutation.mutate({ jobType: createJobType, format: createFormat })
+                }
+              >
+                {m.exports_confirm_create()}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   )
 }
 
-function ExportDetails({ job }: { job: ExportJob }) {
+function ExportDetails({ job, asOf }: { job: ExportJob; asOf: number }) {
+  const expired =
+    job.errorCode === 'APPROVAL_EXPIRED' ||
+    (job.stage === 'approval' && job.deadlineAt && Date.parse(job.deadlineAt) <= asOf)
   const selection = CreateUsersExportInputSchema.safeParse({
     filters: job.filters ?? {},
     columns: job.columns,
@@ -430,15 +443,22 @@ function ExportDetails({ job }: { job: ExportJob }) {
         <dt className="text-muted-foreground">{m.transfer_file_status()}</dt>
         <dd>{fileState}</dd>
       </dl>
-      {job.stage === 'approval' && (
-        <div className="bg-muted space-y-1 rounded-md p-3 text-sm">
-          <p>{job.approvalId ? m.transfer_approval_submitted() : m.transfer_approval_hint()}</p>
-          {job.deadlineAt && (
-            <p className="tabular-nums">
-              {m.transfer_approval_by({ time: formatDateTime(job.deadlineAt) })}
-            </p>
-          )}
-        </div>
+      {expired ? (
+        <p role="alert" className="text-destructive text-sm">
+          {m.transfer_export_expired()}
+        </p>
+      ) : (
+        job.stage === 'approval' && (
+          <div className="bg-muted space-y-1 rounded-md p-3 text-sm">
+            <p>{job.approvalId ? m.transfer_approval_submitted() : m.transfer_approval_hint()}</p>
+            {job.approvalId && <p>{m.transfer_export_withdraw_first()}</p>}
+            {job.deadlineAt && (
+              <p className="tabular-nums">
+                {m.transfer_approval_by({ time: formatDateTime(job.deadlineAt) })}
+              </p>
+            )}
+          </div>
+        )
       )}
       {job.errorMessage && <p className="text-destructive text-sm">{job.errorMessage}</p>}
       <div className="space-y-2 border-t pt-3">

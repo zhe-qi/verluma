@@ -1,6 +1,11 @@
 import type { OptionalRouteLoaders } from '@/lib/route-chunks'
 
+import { AiAssistantHome } from './assistant-drawer'
+
 export const routeLoaders = {
-  '/_authenticated/ai-agent': () =>
-    import('./assistant-drawer').then((mod) => ({ default: mod.AiAssistantHome })),
+  // 登录布局已引入首页容器，直接挂载，预热只下载真正按需加载的对话模块。
+  '/_authenticated/ai-agent': {
+    component: AiAssistantHome,
+    preload: () => import('./assistant-thread'),
+  },
 } as const satisfies OptionalRouteLoaders

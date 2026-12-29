@@ -399,6 +399,36 @@ export const pendingCount = Effect.fn('approvals.pendingCount')(function* () {
   return row!.total
 })
 
+// 未约定截止时间的业务沿用节点超时。快照失效后，旧申请也不能继续处理。
+export const snapshotDeadline = Effect.fnUntraced(function* (
+  instance: typeof approvalInstances.$inferSelect,
+) {
+  const adapters = yield* ApprovalBusinessAdapters
+  const adapter = Object.hasOwn(adapters, instance.businessType)
+    ? adapters[instance.businessType]
+    : undefined
+  if (!adapter) {
+    return null
+  }
+  if (adapter.snapshotDeadline) {
+    return yield* adapter.snapshotDeadline({
+      instanceId: instance.id,
+      businessId: instance.businessId,
+      businessVersion: instance.businessVersion,
+    })
+  }
+  return undefined
+})
+
+export function snapshotExpired(
+  deadline: Temporal.Instant | null | undefined,
+  now: Temporal.Instant,
+) {
+  return (
+    deadline === null || (deadline !== undefined && Temporal.Instant.compare(now, deadline) >= 0)
+  )
+}
+
 export const detail = Effect.fn('approvals.detail')(
   function* ({
     id,
@@ -472,7 +502,13 @@ export const detail = Effect.fn('approvals.detail')(
     const votesByNode = Map.groupBy(votes, (vote) => vote.nodeId)
     const isApplicant = row.applicantId === access.userId
     const currentNode = nodes.find((node) => node.id === row.currentNodeId)
+    const deadline =
+      row.status === 'pending' || (isApplicant && row.status === 'withdrawn')
+        ? yield* snapshotDeadline(row)
+        : undefined
+    const available = !snapshotExpired(deadline, now)
     const applicantCanAct =
+      available &&
       isApplicant &&
       row.status === 'pending' &&
       currentNode?.status === 'active' &&
@@ -498,9 +534,13 @@ export const detail = Effect.fn('approvals.detail')(
         })),
       })),
       events: events.map(mapEvent),
-      canVote: record.canVote,
+      canVote: available && record.canVote,
       canWithdraw: applicantCanAct,
-      canResubmit: isApplicant && row.status === 'withdrawn' && Boolean(record.activeDefinitionId),
+      canResubmit:
+        available &&
+        isApplicant &&
+        row.status === 'withdrawn' &&
+        Boolean(record.activeDefinitionId),
       canRemind:
         applicantCanAct &&
         (!currentNode.lastRemindedAt ||

@@ -294,6 +294,7 @@ CREATE TABLE "session" (
 	"device_bound" boolean DEFAULT false NOT NULL,
 	"public_key" text,
 	"refresh_slot" bigint DEFAULT 0 NOT NULL,
+	"last_active_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "session_dbsc_binding_consistent" CHECK ("device_bound" = ("public_key" IS NOT NULL))

@@ -5,6 +5,7 @@ import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
+  ApproveRecoveryInputSchema,
   ConfirmEnterpriseInputSchema,
   EnterpriseHistorySchema,
   EnterpriseInspectionSchema,
@@ -33,6 +34,21 @@ export const contract = {
     )
     .input(z.strictObject({}))
     .output(EnterpriseStatusSchema),
+  approveRecovery: audited(
+    adminProcedure('user:write', { stepUp: 'mfa' })
+      .errors(conflict)
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/enterprise-identity/{id}/recover-factor',
+          summary: '复核在职身份并批准限时验证器换绑申请',
+          tags,
+        }),
+      )
+      .input(ApproveRecoveryInputSchema)
+      .output(z.strictObject({ ok: z.literal(true) })),
+    { resource: 'user', action: 'enterprise:recover-factor' },
+  ),
   connect: audited(
     adminProcedure('user:write', { stepUp: 'always' })
       .errors(pickOrpcErrors(['UNIQUE_VIOLATION']))

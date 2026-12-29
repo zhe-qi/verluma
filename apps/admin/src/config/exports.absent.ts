@@ -31,6 +31,8 @@ export function subscribeJobEvents(
 }
 export const exportListKeys = (): readonly (readonly unknown[])[] => []
 
+export function refreshJobEvents(_client: QueryClient) {}
+
 export function downloadExport(_id: string): Promise<void> {
   return Promise.reject(new Error('未安装导出模块'))
 }

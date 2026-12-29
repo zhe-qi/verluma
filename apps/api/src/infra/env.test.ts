@@ -1,12 +1,18 @@
-import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { parseEnv as parseDotEnvFile } from 'node:util'
 
+import { Effect } from 'effect'
 import Fastify from 'fastify'
 import { describe, expect, it } from 'vitest'
 
+import { hashNewPassword } from '#shared/password'
+import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
-import { EnvSchema, parseEnv } from './env.ts'
+import { EnvSchema, EnvService, parseEnv } from './env.ts'
 
 const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
 
@@ -56,15 +62,75 @@ describe('infra/env（启动环境变量校验）', () => {
     }
   })
 
-  it('两步验证策略默认自选，强制范围和角色配置非法时拒绝启动', async () => {
+  it('本地两步验证默认关闭，关闭时不能同时要求角色强制绑定', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
-    expect(parseEnv(base)).toMatchObject({ AUTH_2FA_POLICY: 'optional', AUTH_2FA_ROLES: [] })
-    expect(parseEnv({ ...base, AUTH_2FA_ROLES: 'admin, dept_manager' }).AUTH_2FA_ROLES).toEqual([
-      'admin',
-      'dept_manager',
-    ])
+    expect(parseEnv(base)).toMatchObject({ AUTH_2FA_POLICY: 'disabled', AUTH_2FA_ROLES: [] })
+    expect(() => parseEnv({ ...base, AUTH_2FA_ROLES: 'admin' })).toThrow(/AUTH_2FA_ROLES/)
+    expect(
+      parseEnv({ ...base, AUTH_2FA_POLICY: 'optional', AUTH_2FA_ROLES: 'admin, dept_manager' })
+        .AUTH_2FA_ROLES,
+    ).toEqual(['admin', 'dept_manager'])
     expect(() => parseEnv({ ...base, AUTH_2FA_POLICY: 'admins' })).toThrow(/AUTH_2FA_POLICY/)
     expect(() => parseEnv({ ...base, AUTH_2FA_ROLES: 'admin,,' })).toThrow(/AUTH_2FA_ROLES/)
+  })
+
+  it('生产环境本地超管默认关闭两步验证，显式强制策略仍生效', async () => {
+    const base = {
+      ...parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8')),
+      ...productionOverrides,
+    }
+    const admin = { isSuperAdmin: true, roles: [] }
+    const defaults = parseEnv(base)
+    expect(requiresTwoFactor(admin, defaults)).toBe(false)
+    expect(defaults).toMatchObject({ AUTH_2FA_POLICY: 'disabled', AUTH_2FA_ROLES: [] })
+    for (const policy of ['super-admin', 'all']) {
+      expect(requiresTwoFactor(admin, parseEnv({ ...base, AUTH_2FA_POLICY: policy }))).toBe(true)
+    }
+  })
+
+  it('阻断清单损坏时拒绝启动，开户和改密共用 NFKC 整串摘要且保留空格', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const dir = await mkdtemp(join(tmpdir(), 'verluma-blocklist-'))
+    const file = join(dir, 'passwords.sha256')
+    try {
+      const options = { ...base, AUTH_PASSWORD_BLOCKLIST_FILE: file }
+      const load = () => Effect.runPromise(Effect.provide(EnvService, EnvService.layer(options)))
+      await expect(load()).rejects.toThrow(/AUTH_PASSWORD_BLOCKLIST_FILE/)
+      await writeFile(file, 'invalid')
+      await expect(load()).rejects.toThrow(/AUTH_PASSWORD_BLOCKLIST_FILE/)
+      const password = 'Compromised-Example!'
+      await writeFile(file, createHash('sha256').update(password).digest('hex') + '\n')
+      const env = await load()
+      const hash = (value: string, field: 'password' | 'newPassword') =>
+        hashNewPassword(value, field).pipe(Effect.provideService(EnvService, env))
+      const denied = await Promise.all(
+        (['password', 'newPassword'] as const).map((field) =>
+          Effect.runPromise(Effect.flip(hash('Ｃompromised-Example!', field))),
+        ),
+      )
+      expect(denied.map(({ code }) => code)).toEqual(['VALIDATION_ERROR', 'VALIDATION_ERROR'])
+      expect(JSON.stringify(denied)).not.toContain(password)
+      expect(await Effect.runPromise(hash(' ' + password, 'newPassword'))).toBeTruthy()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('会话期限拒绝非正值、过长的期限和闲置时间超过绝对期限', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    expect(parseEnv(base)).toMatchObject({
+      AUTH_SESSION_IDLE_SECONDS: 900,
+      AUTH_SESSION_MAX_SECONDS: 28800,
+    })
+    expect(() => parseEnv({ ...base, AUTH_SESSION_IDLE_SECONDS: '0' })).toThrow(
+      /AUTH_SESSION_IDLE_SECONDS/,
+    )
+    expect(() => parseEnv({ ...base, AUTH_SESSION_MAX_SECONDS: '86401' })).toThrow(
+      /AUTH_SESSION_MAX_SECONDS/,
+    )
+    expect(() => parseEnv({ ...base, AUTH_SESSION_MAX_SECONDS: '300' })).toThrow(
+      /AUTH_SESSION_IDLE_SECONDS/,
+    )
   })
 
   it('基础配置忽略未安装模块的所有 AI 配置', async () => {

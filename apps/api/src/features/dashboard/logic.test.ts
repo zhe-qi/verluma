@@ -444,5 +444,11 @@ describe('dashboard 聚合拼装、健康雷达与最近动态', () => {
     expect(output.clientDistribution.total).toBe(2)
     expect(output.moduleActivity.total).toBe(2)
     expect(output.recentActivities).toHaveLength(3)
+    expect(output.recentActivities.find((item) => item.kind === 'security_login')?.actionPath).toBe(
+      '/system/audit-logs?tab=login',
+    )
+    expect(output.recentActivities.find((item) => item.kind === 'audit')?.actionPath).toBe(
+      '/system/audit-logs',
+    )
   })
 })

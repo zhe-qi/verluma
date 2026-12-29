@@ -1,5 +1,8 @@
 import { Can, evaluateUserPermission } from '@/components/can'
 import { RowAction, RowActions } from '@/components/row-actions'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Separator } from '@/components/ui/separator'
 import {
   Table,
@@ -25,11 +28,13 @@ import { reorder } from '@atlaskit/pragmatic-drag-and-drop/reorder'
 import { useMutation, useMutationState, useQueryClient } from '@tanstack/react-query'
 import { GripVertical, Pencil, Trash2 } from 'lucide-react'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { toast } from 'sonner'
 
 import { isPresetDict, type DictItem } from '@verluma/contract'
+import type { OffsetPaginationMeta } from '@verluma/contract/pagination'
 
 type MoveInput = Parameters<typeof orpcClient.dicts.moveItem>[0]
-type ItemMove = Omit<MoveInput, 'dictTypeId'>
+type ItemMove = Omit<Extract<MoveInput, { targetId: string }>, 'dictTypeId'>
 type Placement = ItemMove['placement']
 
 interface QueuedMove {
@@ -41,6 +46,8 @@ interface DictItemsTableProps {
   readonly dictTypeId: string
   readonly dictCode: string
   readonly items: DictItem[]
+  readonly pagination: OffsetPaginationMeta
+  readonly onPageChange: (page: number) => void
   readonly editDisabled: boolean
   readonly onEdit: (item: DictItem) => void
   readonly onDelete: (item: DictItem) => void
@@ -75,14 +82,28 @@ interface DictItemRowProps extends Pick<
 > {
   readonly item: DictItem
   readonly sortable: boolean
+  readonly position: number
+  readonly total: number
+  readonly onMoveTo: (item: DictItem, position: number) => void
   readonly onMove: (move: ItemMove) => void
 }
 
-function DictItemRow({ item, sortable, editDisabled, onEdit, onDelete, onMove }: DictItemRowProps) {
+function DictItemRow({
+  item,
+  sortable,
+  position,
+  total,
+  editDisabled,
+  onEdit,
+  onDelete,
+  onMove,
+  onMoveTo,
+}: DictItemRowProps) {
   const { id, dictTypeId } = item
   const label = displayDictLabel(item.dictCode, item.value, item.label)
   const rowRef = useRef<HTMLTableRowElement>(null)
-  const handleRef = useRef<HTMLSpanElement>(null)
+  const handleRef = useRef<HTMLButtonElement>(null)
+  const [moving, setMoving] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [dropPlacement, setDropPlacement] = useState<Placement | null>(null)
   const moveOnDrop = useEffectEvent(onMove)
@@ -142,14 +163,46 @@ function DictItemRow({ item, sortable, editDisabled, onEdit, onDelete, onMove }:
     >
       {sortable && (
         <TableCell className="w-10 py-0 ps-2 pe-0">
-          <span
-            ref={handleRef}
-            className="text-muted-foreground inline-flex size-8 cursor-grab items-center justify-center select-none active:cursor-grabbing"
-            role="img"
-            aria-label={m.dicts_reorder_item({ label })}
-          >
-            <GripVertical className="size-4" aria-hidden />
-          </span>
+          <Popover open={moving} onOpenChange={setMoving}>
+            <PopoverTrigger
+              render={<Button ref={handleRef} variant="ghost" size="icon" />}
+              className="text-muted-foreground cursor-grab active:cursor-grabbing"
+              aria-label={m.dicts_reorder_item({ label })}
+              title={m.dicts_reorder_item({ label })}
+            >
+              <GripVertical aria-hidden />
+            </PopoverTrigger>
+            <PopoverContent
+              align="start"
+              className="w-56"
+              aria-label={m.dicts_reorder_item({ label })}
+            >
+              <form
+                className="flex items-end gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const target = Number(new FormData(event.currentTarget).get('position'))
+                  if (target !== position) {
+                    onMoveTo(item, target)
+                  }
+                  setMoving(false)
+                }}
+              >
+                <label className="flex-1 space-y-1 text-xs tabular-nums">
+                  {m.dicts_target_position({ total })}
+                  <Input
+                    type="number"
+                    name="position"
+                    min={1}
+                    max={total}
+                    required
+                    defaultValue={position}
+                  />
+                </label>
+                <Button type="submit">{m.common_confirm()}</Button>
+              </form>
+            </PopoverContent>
+          </Popover>
         </TableCell>
       )}
       <TableCell className="font-mono text-xs">{item.value}</TableCell>
@@ -183,6 +236,8 @@ function DictItemsTableContent({
   dictTypeId,
   dictCode,
   items,
+  pagination,
+  onPageChange,
   editDisabled,
   onEdit,
   onDelete,
@@ -216,8 +271,31 @@ function DictItemsTableContent({
     filters: { mutationKey, exact: true, status: 'pending' },
     select: (mutation) => mutation.state.variables as QueuedMove,
   })
-  const orderedItems = pendingMoves.reduce((ordered, { input }) => placeItem(ordered, input), items)
-  const canReorder = sortable && orderedItems.length > 1
+  const orderedItems = pendingMoves.reduce(
+    (ordered, { input }) => ('targetId' in input ? placeItem(ordered, input) : ordered),
+    items,
+  )
+  const canReorder = sortable && pagination.total > 1
+
+  function moveTo(item: DictItem, position: number) {
+    const user = useAuthStore.getState().auth.user
+    if (!canReorder || !user || !evaluateUserPermission(user, 'dict:write')) {
+      return
+    }
+    moveMutation.mutate(
+      { actorId: user.id, input: { dictTypeId, id: item.id, position } },
+      {
+        onSuccess: () => {
+          if (useAuthStore.getState().auth.user?.id !== user.id) {
+            return
+          }
+          const label = displayDictLabel(item.dictCode, item.value, item.label)
+          toast.success(m.dicts_move_saved({ label, position }))
+          onPageChange(Math.ceil(position / pagination.pageSize))
+        },
+      },
+    )
+  }
 
   function moveItem(move: ItemMove) {
     if (!canReorder || placeItem(orderedItems, move) === orderedItems) {
@@ -232,6 +310,9 @@ function DictItemsTableContent({
   function moveStatus() {
     if (moveMutation.isError) {
       return m.dicts_item_order_unconfirmed()
+    }
+    if (moveMutation.variables && 'position' in moveMutation.variables.input) {
+      return ''
     }
     const lastMovedIndex = orderedItems.findIndex(
       (item) => item.id === moveMutation.variables?.input.id,
@@ -269,11 +350,14 @@ function DictItemsTableContent({
               </TableCell>
             </TableRow>
           ) : (
-            orderedItems.map((item) => (
+            orderedItems.map((item, index) => (
               <DictItemRow
                 key={item.id}
                 item={item}
                 sortable={canReorder}
+                position={(pagination.page - 1) * pagination.pageSize + index + 1}
+                total={pagination.total}
+                onMoveTo={moveTo}
                 editDisabled={editDisabled}
                 onEdit={onEdit}
                 onDelete={onDelete}

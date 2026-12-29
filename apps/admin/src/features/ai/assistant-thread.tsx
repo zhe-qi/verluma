@@ -10,9 +10,9 @@ import { SheetHeader } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { SquarePen, Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
+import { Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
 
-import { AgentStarters } from './agent-starters'
+import { AgentPage } from './agent-page'
 import { HistoryChatMessage, LiveChatMessage, ReadToolCard } from './chat-messages'
 import { ConversationHistory } from './conversation-history'
 import { DrawerSurface } from './drawer-surface'
@@ -24,9 +24,26 @@ export function AssistantThread(props: ThreadProps) {
   const runtime = useAssistantRuntime(props)
   const { home, pinned, busy, conversations, selectConversation, transcript, composer } = runtime
   if (home) {
+    const welcome =
+      transcript.isEmpty &&
+      !busy &&
+      !transcript.retry &&
+      !transcript.pendingApprovals.length &&
+      !transcript.recentDecisions.length &&
+      !transcript.receipt &&
+      !transcript.retryReceipt &&
+      !transcript.workbenchConflict &&
+      !transcript.previewing &&
+      !composer.archived &&
+      !composer.error
     return (
       <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
-        <AgentPage runtime={runtime} />
+        <AgentPage
+          runtime={runtime}
+          messages={welcome ? null : <AssistantMessages {...transcript} page />}
+        >
+          <AssistantComposer {...composer} page newConversation={() => selectConversation(null)} />
+        </AgentPage>
       </DrawerSurface>
     )
   }
@@ -82,56 +99,6 @@ export function AssistantThread(props: ThreadProps) {
 }
 
 type Runtime = ReturnType<typeof useAssistantRuntime>
-
-function AgentPage({ runtime }: { readonly runtime: Runtime }) {
-  const { conversations, selectConversation, transcript, composer, busy } = runtime
-  const welcome =
-    transcript.isEmpty &&
-    !busy &&
-    !transcript.retry &&
-    !transcript.pendingApprovals.length &&
-    !transcript.recentDecisions.length &&
-    !transcript.receipt &&
-    !transcript.retryReceipt &&
-    !transcript.workbenchConflict &&
-    !transcript.previewing &&
-    !composer.archived &&
-    !composer.error
-  return (
-    <>
-      <header className="flex min-w-0 shrink-0 items-center justify-between gap-3 pb-2">
-        <div className="min-w-0">
-          <ConversationHistory {...conversations} page />
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0 rounded-full px-3"
-          disabled={busy}
-          onClick={() => selectConversation(null)}
-        >
-          <SquarePen />
-          {m.ai_new()}
-        </Button>
-      </header>
-      <div className={cn('flex min-h-0 flex-1 flex-col', welcome && 'overflow-y-auto')}>
-        {welcome ? (
-          <h1 className="mt-auto shrink-0 pt-6 pb-4 text-center text-2xl font-semibold tracking-tight text-balance sm:pb-5 sm:text-3xl">
-            {m.ai_agent_welcome()}
-          </h1>
-        ) : (
-          <AssistantMessages {...transcript} page />
-        )}
-        <div
-          className={cn('mx-auto w-full shrink-0 sm:px-4', welcome ? 'max-w-[54rem]' : 'max-w-3xl')}
-        >
-          <AssistantComposer {...composer} page newConversation={() => selectConversation(null)} />
-        </div>
-        {welcome && <AgentStarters runtime={runtime} />}
-      </div>
-    </>
-  )
-}
 
 function AssistantMessages({
   page = false,

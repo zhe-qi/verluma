@@ -13,7 +13,17 @@ icon: Database
 | 核对现有数据库的索引和配置 | [只读数据库诊断](#只读数据库诊断)，使用应用账号 |
 | 新建业务表或处理并发更新 | [表结构约定](#表结构约定)和[状态跃迁示例](#用一条-sql-完成状态跃迁) |
 
-用户搜索支持按姓名、账号或邮箱的一部分查找，依赖 PostgreSQL 的 `pg_trgm` 扩展。迁移会运行 `CREATE EXTENSION IF NOT EXISTS pg_trgm`。托管数据库若限制安装扩展，请管理员先在目标库启用，并确认迁移账号能访问 `gin_trgm_ops`。本地 PGlite 已注册同一扩展。
+## 空库初始化
+
+模板仓和新工程都按已安装的模块提供三份基线迁移。运行一次 `pnpm --filter @verluma/db db:migrate` 就会依次执行以下步骤。
+
+1. `init` 由 Drizzle 根据表定义生成，创建枚举、表、约束和索引。
+2. `custom` 先启用 `pg_trgm`，再创建依赖它的用户搜索索引 `user_live_search_idx`，并执行 `FORCE ROW LEVEL SECURITY`、安装更新时间触发器。
+3. `comment` 自动写入全部表、列和枚举的中文注释，无需另跑 `db:comments:apply`。
+
+按姓名、账号或邮箱片段搜索用户依赖 `pg_trgm`。托管数据库若限制安装扩展，请管理员先在目标库启用它，并确认迁移账号能访问 `gin_trgm_ops`。本地 PGlite 已注册同一扩展。
+
+已有业务库请保留原迁移文件和账本，按需追加增量迁移。不要用新基线覆盖已执行的迁移。
 
 ## 从个人试验到发布迁移
 
@@ -45,6 +55,12 @@ pnpm --filter @verluma/db db:generate
 
 打开新生成的 `libs/db/migrations/<tag>/migration.sql`。如果只是改了字段名，却看到先删列再加列，停下来确认旧数据如何迁移。也要检查删表、清空数据、类型重写，以及大表会持锁多久。
 
+审查结构迁移后，按相邻的 `*.comments.ts` 生成[注释迁移](#同步-postgresql-中文注释)。如果只改了注释文字，直接运行这条命令即可。
+
+```bash
+pnpm --filter @verluma/db db:comments:generate
+```
+
 </Step>
 <Step>
 
@@ -70,7 +86,7 @@ ALTER TABLE "resources" ALTER COLUMN "purpose" SET DATA TYPE text USING "purpose
 
 Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONCURRENTLY` 在事务外执行。已有大表需要并发建索引时，安排独立的运维执行窗口，再对齐索引定义及迁移记录。
 
-新库的初始迁移已经包含查询索引。自定义迁移先启用 `pg_trgm`，再创建依赖它的 `user_live_search_idx`。已应用旧基线的数据库需要单独补齐缺失的扩展和索引，并通过 `pg_index.indisvalid` 和 `pg_get_indexdef` 核对索引有效性和定义。
+旧库若缺少 `pg_trgm` 或 `user_live_search_idx`，请单独追加迁移补齐，并通过 `pg_index.indisvalid` 和 `pg_get_indexdef` 核对索引有效性和定义。
 
 </Callout>
 
@@ -83,6 +99,7 @@ Drizzle 官方迁移器在事务内运行，PostgreSQL 要求 `CREATE INDEX CONC
 
 ```bash
 pnpm --filter @verluma/db db:migrate
+pnpm --filter @verluma/db db:comments:check
 ```
 
 用旧数据检查回填结果，再用应用账号实际读写一遍。检查新增约束能否拒绝无效输入、索引是否生效。只有在开发或测试库需要演示数据时才运行 `pnpm --filter @verluma/db db:seed`。
@@ -159,12 +176,8 @@ RETURNING id;
 
 ## 同步 PostgreSQL 中文注释
 
-表或列变更时同步维护相邻的 `*.comments.ts`。通过 `describeTable` 和 `describeEnum` 声明中文业务含义，注释入口聚合在 `libs/db/src/comments.ts`。
+表、列和枚举的中文注释只在相邻的 `*.comments.ts` 中维护。用 `describeTable` 和 `describeEnum` 写明业务含义、单位和状态约束。声明汇总到 `libs/db/src/comments.ts`。
 
-```bash
-pnpm --filter @verluma/db db:comments:diff
-pnpm --filter @verluma/db db:comments:apply
-pnpm --filter @verluma/db db:comments:check
-```
+`db:comments:generate` 在内存 PGlite 中从空库重放本地迁移，不连接开发库。它对比声明和 `pg_description`，只为有差异的对象生成 `COMMENT ON`，追加到一份新的 `*_comment` 迁移中。没有差异时不写文件。请审查并提交生成的 SQL 和快照。
 
-`@verluma/db-comments` 对比 `pg_description`，只对发生变化的对象应用 `COMMENT ON`。先看差异，再应用并检查。说明文字优先写字段含义、单位和状态约束，方便直接从数据库查看。
+执行迁移后，`db:comments:check` 应报告零差异。如果检查失败，先用 `pnpm --filter @verluma/db db:comments:diff` 查看差异，核对迁移和声明。`db:comments:apply` 会直接改写目标库的注释，仅用于个人试验库。

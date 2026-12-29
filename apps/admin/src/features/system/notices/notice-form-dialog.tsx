@@ -28,6 +28,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { X } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
@@ -494,6 +495,37 @@ export function NoticeFormDialog({
                         </span>
                         {roleQuery.isFetching ? <span>{m.notices_form_searching()}</span> : null}
                       </div>
+                      {selectedRoleIds.length > 0 && (
+                        <ul className="flex max-h-36 flex-wrap gap-1 overflow-y-auto p-1 text-xs">
+                          {selectedRoleIds.map((id) => {
+                            const item = roleItems.find((candidate) => candidate.id === id)
+                            const role = item ? displayRoleName(item) : id
+                            return (
+                              <li
+                                key={id}
+                                className="bg-muted flex min-w-0 items-center gap-1 rounded-md ps-2"
+                              >
+                                <span className="wrap-anywhere">{role}</span>
+                                <Button
+                                  type="button"
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label={m.notices_remove_selected_role({ role })}
+                                  onClick={() => toggleRole(id, false)}
+                                >
+                                  <X />
+                                </Button>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      )}
+                      {!roleQuery.isFetching &&
+                        selectedRoleIds.some((id) => !roleItems.some((role) => role.id === id)) && (
+                          <p className="text-muted-foreground text-xs">
+                            {m.notices_selected_role_outside_results()}
+                          </p>
+                        )}
                       <div className="border-border max-h-60 overflow-y-auto rounded-md border p-1.5">
                         {roleQuery.isLoading ? (
                           <p className="text-muted-foreground p-3 text-center text-xs">

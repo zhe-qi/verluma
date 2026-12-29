@@ -224,6 +224,7 @@ it('推送时读到旧值即使稍后恢复也失败，没有推送服务仍检�
         }
         return { id: publishNow ? 'direct' : 'draft' }
       },
+      getById: () => ({ version: 'a'.repeat(64) }),
       async publish({ id }) {
         if (unread === 2) {
           throw Object.assign(new Error(), { code: 'STATE_TRANSITION_CONFLICT', status: 409 })

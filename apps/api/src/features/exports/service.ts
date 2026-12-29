@@ -18,7 +18,11 @@ import {
   runTransferStage,
   transferTimedOut,
 } from '#infra/transfer-policy'
-import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
+import {
+  ApprovalWithdrawn,
+  lockApprovalBusinessActor,
+  requiresApproval,
+} from '#shared/approval-bindings'
 import type { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
@@ -30,10 +34,15 @@ import { CurrentActor } from '#shared/request-context'
 import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
+import { isPermission } from '@verluma/authz/actions'
 import {
   buildOffsetPage,
   buildCursorPage,
   normalizeSearchKeyword,
+  CreateExportJobInputSchema,
+  CreateUsersExportInputSchema,
+  EXPORT_FILTER_SCHEMAS,
+  EXPORT_JOB_READ_PERMISSION,
   type CreateExportJobInput,
   type CreateUsersExportInput,
   type ExportJob,
@@ -48,7 +57,6 @@ import { CurrentWideEvent } from '@verluma/runtime'
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { compensateUnregisteredObject } from '../resources/service.ts'
 import {
-  EXPORT_JOB_READ_PERMISSION,
   FULL_USER_EXPORT_VERSION_FIELD,
   PROPOSAL_VERSION_FIELD,
   authorizedExportScope,
@@ -124,12 +132,20 @@ export const listExportJobs = Effect.fn('exports.list')(function* (input: ListEx
     actorId: actor.id,
     isSuperAdmin: actor.isSuperAdmin,
   })
-  return buildOffsetPage({
+  const page = buildOffsetPage({
     items: rows.map(toExportJob),
     total,
     page: input.page,
     pageSize: input.pageSize,
   })
+  if (input.jobType !== 'users') {
+    return page
+  }
+  return {
+    ...page,
+    fullUsersApprovalRequired:
+      exportScope(actor, 'users').kind === 'ALL' && (yield* requiresApproval('export.users.full')),
+  }
 })
 
 export const getExportJobById = Effect.fn('exports.getById')(function* (id: string) {
@@ -142,11 +158,7 @@ export const getExportJobById = Effect.fn('exports.getById')(function* (id: stri
   return toExportJob(row)
 })
 
-function fullUserExportSelection(filters: {
-  status?: string | undefined
-  keyword?: string | undefined
-  departmentId?: string | undefined
-}) {
+function fullUserExportSelection(filters: CreateUsersExportInput['filters']) {
   return (
     filters.status === undefined &&
     normalizeSearchKeyword(filters.keyword) === undefined &&
@@ -314,6 +326,17 @@ export const cancelExportJob = Effect.fn('exports.cancel')(function* (id: string
       if (job.stage === 'cancelled') {
         return toExportJob(job)
       }
+      if (
+        job.stage === 'approval' &&
+        job.approvalId &&
+        !(yield* (yield* ApprovalWithdrawn)(job.approvalId))
+      ) {
+        return yield* appError(
+          'STATE_TRANSITION_CONFLICT',
+          { resource: '导出任务', from: '审批已提交', to: '已取消' },
+          { message: '已提交审批，请先到审批中心撤回申请，再取消导出任务' },
+        )
+      }
       const cancelled = yield* stopExportRepo(job, '任务已取消', 'CANCELLED')
       yield* (yield* AuditService).record('export_job', {
         action: 'export:cancel',
@@ -339,30 +362,45 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   a2aMessageId?: string,
   userListInput?: CreateUsersExportInput,
 ) {
+  const checked = CreateExportJobInputSchema.safeParse(input)
+  const list = userListInput && CreateUsersExportInputSchema.safeParse(userListInput)
+  if (!checked.success || (list && (!list.success || checked.data.jobType !== 'users'))) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '筛选字段或取值不适用于当前导出类型' })
+  }
   // 除路由级 export:create 外，按导出类型校验对应读权限。
-  const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION[input.jobType])
+  const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION[checked.data.jobType])
   const db = yield* DbService
-  if (userListInput?.filters.departmentId && !scopeStrategy) {
+  const selection =
+    list?.data.filters ??
+    (checked.data.jobType === 'users'
+      ? EXPORT_FILTER_SCHEMAS.users.parse(checked.data.filters ?? {})
+      : undefined)
+  if (selection?.departmentId && !scopeStrategy) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '当前未启用部门筛选' })
   }
-  const parsed = parseExportFilters(input.jobType, input.filters ?? null)
-
-  const filters = userListInput
-    ? recordUsersListExport(userListInput)
-    : input.filters === undefined
-      ? null
-      : parsed.filter
+  yield* authorizeAction('export:read')
+  const filters = list?.data ? recordUsersListExport(list.data) : (checked.data.filters ?? null)
   const create = (a2a: boolean) =>
     Effect.gen(function* () {
       const needsApproval =
-        parsed.kind === 'users' &&
-        fullUserExportSelection(userListInput?.filters ?? parsed.filter) &&
+        selection !== undefined &&
+        fullUserExportSelection(selection) &&
         exportScope(actor, 'users').kind === 'ALL' &&
         (yield* requiresApproval('export.users.full'))
+      if (needsApproval) {
+        for (const action of ['approval:start', 'approval:read']) {
+          if (!isPermission(action)) {
+            return yield* appError('UNPROCESSABLE_ENTITY', {
+              reason: '审批模块未启用，请联系管理员',
+            })
+          }
+          yield* authorizeAction(action)
+        }
+      }
       return yield* persistExportJob({
         actor,
-        jobType: input.jobType,
-        format: input.format,
+        jobType: checked.data.jobType,
+        format: checked.data.format,
         filters: needsApproval ? { ...filters, [FULL_USER_EXPORT_VERSION_FIELD]: true } : filters,
         a2a,
       })
@@ -372,7 +410,6 @@ export const createExportJob = Effect.fn('exports.create')(function* (
     return yield* db.withTransaction(create(false))
   }
 
-  yield* authorizeAction('export:read')
   const idempotency = yield* Effect.serviceOption(IdempotencyService)
   if (Option.isNone(idempotency)) {
     return yield* appError('INTERNAL_SERVER_ERROR', undefined, { why: 'A2A 提交缺少幂等服务' })
@@ -872,9 +909,13 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
         ) {
           yield* stopExportRepo(
             job,
-            '执行已超时或需要重新验证',
+            job.stage === 'approval'
+              ? '审批快照已过期或失效，请重新申请'
+              : '执行已超时或需要重新验证',
             !job.deadlineAt || Temporal.Instant.compare(now, job.deadlineAt) >= 0
-              ? 'DEADLINE_EXCEEDED'
+              ? job.stage === 'approval'
+                ? 'APPROVAL_EXPIRED'
+                : 'DEADLINE_EXCEEDED'
               : exhausted
                 ? 'ATTEMPTS_EXHAUSTED'
                 : 'POLICY_CHANGED',

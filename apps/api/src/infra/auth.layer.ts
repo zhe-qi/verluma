@@ -44,8 +44,6 @@ import { RedisService } from './redis.layer.ts'
 import { parseSessionExpiry } from './session-expiry.ts'
 import { makeSessionStore, SessionStoreService } from './session-store.ts'
 
-const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
-const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
 const DBSC_LOGIN_PATHS = new Set([
   '/enterprise/complete',
   '/sign-in/username',
@@ -155,7 +153,7 @@ export function stripCookieHeader(headers: Headers): Headers {
  * 严格规范化 Better Auth 会话响应：关键字段（`sessionId`、`userId`、`expiresAt`）任一缺失或非法
  * 一律判定为无效会话返回 `null`，严禁用空字符串占位导致后续按会话踢人或审计记录失真。
  */
-function normalizeSessionResult(raw: unknown, deviceBound: boolean | undefined) {
+function normalizeSessionResult(raw: unknown, state: AuthRequestState) {
   if (!raw || typeof raw !== 'object') {
     return null
   }
@@ -163,6 +161,7 @@ function normalizeSessionResult(raw: unknown, deviceBound: boolean | undefined) 
     readonly session?: {
       readonly id?: unknown
       readonly expiresAt?: unknown
+      readonly createdAt?: unknown
     }
     readonly user?: { readonly id?: unknown; readonly email?: unknown; readonly name?: unknown }
   }
@@ -182,17 +181,21 @@ function normalizeSessionResult(raw: unknown, deviceBound: boolean | undefined) 
   }
 
   const expiresAt = parseSessionExpiry(obj.session.expiresAt)
-  if (expiresAt === null) {
+  const createdAt = parseSessionExpiry(obj.session.createdAt)
+  const lastActiveAt = parseSessionExpiry(state.lastActiveAt)
+  if (!expiresAt || !createdAt || !lastActiveAt) {
     return null
   }
 
   return {
     sessionId: obj.session.id,
-    deviceBound: deviceBound !== false,
+    deviceBound: state.deviceBound !== false,
     userId: obj.user.id,
     email: obj.user.email ?? null,
     name: obj.user.name,
     expiresAt,
+    createdAt,
+    lastActiveAt,
   }
 }
 
@@ -256,7 +259,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
       AppEnv,
       'NODE_ENV' | 'APP_PUBLIC_URL' | 'ADMIN_ORIGIN' | 'BETTER_AUTH_SECRET' | 'BETTER_AUTH_URL'
     > &
-      Partial<Pick<AppEnv, 'AUTH_DBSC_ENABLED' | 'AUTH_2FA_POLICY' | 'AUTH_2FA_ROLES'>>,
+      Partial<
+        Pick<
+          AppEnv,
+          | 'AUTH_DBSC_ENABLED'
+          | 'AUTH_2FA_POLICY'
+          | 'AUTH_2FA_ROLES'
+          | 'AUTH_SESSION_IDLE_SECONDS'
+          | 'AUTH_SESSION_MAX_SECONDS'
+        >
+      >,
     extension?: AuthContribution,
   ) {
     return Layer.effect(
@@ -281,7 +293,9 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         }
         const sessionStore = Option.isSome(maybeSessionStore)
           ? maybeSessionStore.value
-          : makeSessionStore(dbService, clock)
+          : makeSessionStore(dbService, clock, env)
+        const { limits } = sessionStore
+        const updateAge = Math.floor(limits.max / 2)
         const logDrain = Option.getOrUndefined(yield* Effect.serviceOption(LogDrainService))
         const hooks = yield* makeAuthHooks(sessionStore, logDrain, env, extension)
         const adminUrl = new URL(env.ADMIN_ORIGIN)
@@ -433,7 +447,26 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               if (
                 !('expiresAt' in found) ||
                 !(found.expiresAt instanceof Date) ||
-                found.expiresAt.getTime() <= clock.currentTimeMillisUnsafe()
+                !('createdAt' in found) ||
+                !(found.createdAt instanceof Date) ||
+                ('lastActiveAt' in found &&
+                  found.lastActiveAt != null &&
+                  !(found.lastActiveAt instanceof Date))
+              ) {
+                return null
+              }
+              const lastActiveAt =
+                'lastActiveAt' in found && found.lastActiveAt instanceof Date
+                  ? found.lastActiveAt
+                  : found.createdAt
+              if (
+                !(
+                  limits.expiresAt(
+                    found.createdAt.getTime(),
+                    lastActiveAt.getTime(),
+                    found.expiresAt.getTime(),
+                  ) > clock.currentTimeMillisUnsafe()
+                )
               ) {
                 return null
               }
@@ -446,6 +479,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               ) {
                 return null
               }
+              state.lastActiveAt = lastActiveAt
               state.deviceBound = found.deviceBound !== false
             }
             if (
@@ -501,7 +535,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 connection
                   .select({
                     id: sessions.id,
-                    expiresAt: sessions.expiresAt,
+                    expiresAt: limits.deadline.as('deadline'),
                     deviceBound: sessions.deviceBound,
                   })
                   .from(sessions)
@@ -520,7 +554,10 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               const [updated] = await connection
                 .with(locked)
                 .update(sessions)
-                .set({ expiresAt, updatedAt })
+                // SDK 自行换发 Cookie 不代表用户在操作，不能刷新闲置计时。
+                .set({
+                  expiresAt: sql`least(${expiresAt.toISOString()}::timestamptz, ${sessions.createdAt} + ${limits.max} * interval '1 second')`,
+                })
                 .where(inArray(sessions.id, active))
                 .returning(issuedSessionFields)
               return (updated ?? null) as T | null
@@ -696,7 +733,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           const [live] =
             state?.sessionId && state.sessionUserId === userId
               ? await tx
-                  .select({ expiresAt: sessions.expiresAt })
+                  .select({ expiresAt: limits.deadline })
                   .from(sessions)
                   .where(
                     and(
@@ -811,9 +848,15 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           },
           session: {
             cookieCache: { enabled: false },
-            expiresIn: SESSION_LIFETIME_SECONDS,
-            updateAge: SESSION_UPDATE_AGE_SECONDS,
+            expiresIn: limits.max,
+            updateAge,
             additionalFields: {
+              lastActiveAt: {
+                type: 'date',
+                required: false,
+                input: false,
+                returned: false,
+              },
               deviceBound: {
                 type: 'boolean',
                 required: false,
@@ -982,7 +1025,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           if (cookies.length > 0 && !headers.has('authorization')) {
             onCookies?.(cookies)
           }
-          return normalizeSessionResult(result.response, state.deviceBound)
+          return normalizeSessionResult(result.response, state)
         }
 
         const loadSession = (
@@ -1002,6 +1045,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         const resolveSession = Effect.fnUntraced(function* (
           headers: Headers,
           onCookies?: (cookies: string[]) => void,
+          bearerOnly = false,
         ) {
           const session = yield* loadSession(headers)
           if (!session) {
@@ -1012,13 +1056,35 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             return null
           }
           // 先验设备凭证，再沿用 Better Auth 的滑动续期，避免单凭旧主 Cookie 延长会话。
-          const refreshAfter = (SESSION_LIFETIME_SECONDS - SESSION_UPDATE_AGE_SECONDS) * 1000
+          const refreshAfter = (limits.max - updateAge) * 1000
           const current =
             (onCookies || headers.has('authorization')) &&
+            session.expiresAt.epochMilliseconds <
+              session.createdAt.epochMilliseconds + limits.max * 1000 - 1000 &&
             session.expiresAt.epochMilliseconds - refreshAfter <= clock.currentTimeMillisUnsafe()
               ? yield* loadSession(headers, session, onCookies)
               : session
           if (!current || current.sessionId !== session.sessionId) {
+            return null
+          }
+          // SSE 及后台轮询不能替用户续期，客户端只报告交互发生，时间取服务端时钟。
+          const now = clock.currentTimeMillisUnsafe()
+          const active = (onCookies || bearerOnly) && headers.get('x-verluma-activity') === '1'
+          const expiresAt =
+            active && now - current.lastActiveAt.epochMilliseconds >= 30_000
+              ? yield* sessionStore.recordActivity(
+                  current.sessionId,
+                  current.userId,
+                  current.deviceBound,
+                )
+              : Temporal.Instant.fromEpochMilliseconds(
+                  limits.expiresAt(
+                    current.createdAt.epochMilliseconds,
+                    current.lastActiveAt.epochMilliseconds,
+                    current.expiresAt.epochMilliseconds,
+                  ),
+                )
+          if (!expiresAt || expiresAt.epochMilliseconds <= now) {
             return null
           }
           return {
@@ -1026,7 +1092,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
             userId: current.userId,
             name: current.name,
             email: current.email,
-            expiresAt: current.expiresAt.toString(),
+            expiresAt: expiresAt.toString(),
             ...(access.grantExpiresAt !== undefined && {
               deviceGrantExpiresAt: access.grantExpiresAt,
             }),
@@ -1113,7 +1179,8 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               })
           },
           getSession: resolveSession,
-          getSessionBearerOnly: (headers) => resolveSession(stripCookieHeader(headers)),
+          getSessionBearerOnly: (headers) =>
+            resolveSession(stripCookieHeader(headers), undefined, true),
           hasCredential: hasBetterAuthCredential,
         })
       }),

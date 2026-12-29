@@ -73,6 +73,7 @@ export const contract = {
 
   cancel: audited(
     adminProcedure('export:create')
+      .errors(pickOrpcErrors(['STATE_TRANSITION_CONFLICT']))
       .meta(
         contractRoute({
           method: 'POST',

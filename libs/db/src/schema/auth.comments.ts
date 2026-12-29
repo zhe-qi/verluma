@@ -51,6 +51,7 @@ export const authComments = [
       deviceBound: '是否已绑定设备',
       publicKey: '已绑定设备的验证公钥',
       refreshSlot: '最近一次设备证明刷新时间片',
+      lastActiveAt: '最近一次用户主动交互时间，为空时按会话签发时间计算闲置期限',
       createdAt: baseColumnComments.createdAt,
       updatedAt: baseColumnComments.updatedAt,
     },

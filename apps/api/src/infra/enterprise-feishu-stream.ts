@@ -80,7 +80,9 @@ function consume(
   signal: AbortSignal,
   consumer: Consumer,
 ) {
-  return new Promise<void>((resolve) => {
+  return new Promise<boolean>((resolve) => {
+    let opened = false
+    let healthy = false
     const frames = new FeishuFrames()
     const lifetime = new AbortController()
     const listeners = { signal: lifetime.signal }
@@ -97,7 +99,7 @@ function consume(
       frames.clear()
       lifetime.abort()
       socket.close()
-      resolve()
+      resolve(healthy)
     }
     function alive() {
       clearTimeout(watchdog)
@@ -121,6 +123,7 @@ function consume(
       if (!message) {
         return
       }
+      healthy = opened
       if (message === 'pong') {
         alive()
         return
@@ -151,6 +154,7 @@ function consume(
     socket.addEventListener(
       'open',
       () => {
+        opened = true
         alive()
         const ping = feishuPing(service)
         send(ping)
@@ -169,7 +173,14 @@ function consume(
       listeners,
     )
     socket.addEventListener('error', stop, listeners)
-    socket.addEventListener('close', stop, listeners)
+    socket.addEventListener(
+      'close',
+      (event) => {
+        healthy ||= opened && (!('wasClean' in event) || event.wasClean === true)
+        stop()
+      },
+      listeners,
+    )
     signal.addEventListener('abort', stop, listeners)
     if (signal.aborted) {
       stop()
@@ -209,7 +220,9 @@ export async function runFeishuStream(
   }
   const consumer: Consumer = { app, token: credentials.token, handle, done: new Set(), busy: false }
   const cancelled = () => signal.aborted
-  for (let attempt = 0; attempt <= limit && !cancelled(); attempt += 1) {
+  let attempt = 0
+  while (attempt <= limit && !cancelled()) {
+    let healthy = false
     try {
       if (attempt > 0) {
         // oxlint-disable-next-line no-await-in-loop -- 每次重连重新握手并串行退避。
@@ -219,13 +232,15 @@ export async function runFeishuStream(
       // oxlint-disable-next-line no-await-in-loop -- 连接释放后才能发起下一次握手。
       const current = await open(app, credentials, signal, transport)
       // oxlint-disable-next-line no-await-in-loop -- 每个应用只保持一个活动连接。
-      await consume(current, signal, consumer)
+      healthy = await consume(current, signal, consumer)
     } catch {
       // 握手异常可能含临时凭证，重试时不透传异常详情。
       if (cancelled()) {
         return
       }
     }
+    // 经正常关闭或收到有效心跳后，重连仅占用一次基础退避，不累积过去的故障。
+    attempt = healthy ? 1 : attempt + 1
   }
   if (!cancelled()) {
     throw new Error('飞书长连接重连次数已达上限')

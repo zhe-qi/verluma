@@ -93,7 +93,13 @@ it('公告发布区分契约声明和当前服务调用链中的校验、写入�
       },
     ],
     schemaHints: {
-      input: [{ exports: ['NoticeIdInputSchema'], fields: ['id'], required: ['id'] }],
+      input: [
+        {
+          exports: ['PublishNoticeInputSchema'],
+          fields: ['id', 'expectedVersion'],
+          required: ['id', 'expectedVersion'],
+        },
+      ],
       output: [
         { exports: ['NoticeSchema'], fields: expect.arrayContaining(['status', 'publishedAt']) },
       ],
@@ -109,7 +115,7 @@ it('公告发布区分契约声明和当前服务调用链中的校验、写入�
       { code: 'UNPROCESSABLE_ENTITY', status: 422 },
     ]),
   )
-  expect(op.declaredErrors.map(({ code }) => code)).not.toContain('OPTIMISTIC_LOCK_CONFLICT')
+  expect(op.declaredErrors.map(({ code }) => code)).toContain('OPTIMISTIC_LOCK_CONFLICT')
   for (const [kind, symbol, pattern] of [
     [
       'guard',

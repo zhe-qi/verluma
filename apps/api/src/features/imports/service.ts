@@ -286,7 +286,7 @@ export const buildImportTemplate = Effect.fnUntraced(function* (
       ['用户名', '必填，系统内唯一', 'example_user'],
       ['姓名', '必填', '示例用户'],
       ['邮箱', '选填，填写时须唯一', 'user@example.com'],
-      ['初始密码', '必填，8 至 128 个字符，首次登录需修改', 'ExamplePass!2026'],
+      ['初始密码', '必填，15 至 128 个字符，首次登录需修改', '请用密码管理器分别生成'],
       [
         '部门编码',
         scopeStrategy ? '必填，填写启用部门的编码' : '当前未启用部门，请留空',

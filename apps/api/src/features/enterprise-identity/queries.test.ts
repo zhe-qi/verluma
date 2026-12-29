@@ -15,6 +15,7 @@ import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { sealCredentials } from '#infra/enterprise-credentials'
 import { EnvService, parseEnv } from '#infra/env'
+import { InboxService } from '#infra/inbox.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { loadAccountAccessState, loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext, type RequestContext } from '#shared/request-context'
@@ -28,6 +29,8 @@ import {
   enterpriseSyncRuns,
   users,
   sessions,
+  userNotifications,
+  twoFactors,
   auditLogs,
 } from '@verluma/db/schema'
 import { seedDatabase, SEED_IDS as ids } from '@verluma/db/seed'
@@ -52,6 +55,7 @@ const envFor = (file?: string) =>
     S3_SECRET_ACCESS_KEY: 'test',
     OTEL_EXPORTER_OTLP_ENDPOINT: origin,
     AUTH_DBSC_ENABLED: 'true',
+    AUTH_2FA_POLICY: 'optional',
     ENTERPRISE_SYNC_CONFIG_FILE: file,
     ENTERPRISE_GRANT_TTL_SECONDS: '3600',
     ENTERPRISE_EXPANSION_THRESHOLD: '1',
@@ -148,6 +152,7 @@ it.runIf(hasDepartmentScope)(
       Layer.succeed(EnvService, env),
       redisLayerStub(),
       AuthzService.layer,
+      InboxService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
       SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
     )
@@ -196,9 +201,12 @@ it.runIf(hasDepartmentScope)(
       expect(res.status).toBe(200)
       const { url } = z.object({ url: z.url() }).parse(await res.json())
       const state = new URL(url).searchParams.get('state')
+      expect(new URL(url).searchParams.get('redirect_uri')).toBe(
+        origin + '/api/auth/enterprise/callback/dingtalk',
+      )
       return {
         nonce: cookie(res, '__Host-verluma-enterprise'),
-        path: 'enterprise/callback?authCode=demo&state=' + state,
+        path: 'enterprise/callback/dingtalk?authCode=demo&state=' + state,
       }
     }
     const login = async () => {
@@ -283,6 +291,24 @@ it.runIf(hasDepartmentScope)(
       (await request('enterprise/start', startBody, '', { authorization: 'Bearer invalid' }))
         .status,
     ).toBe(401)
+    await Promise.all(
+      ['feishu', 'wecom'].map(async (source) => {
+        const attempt = await start()
+        const mismatch = await request(
+          attempt.path.replace('/dingtalk?', '/' + source + '?'),
+          undefined,
+          attempt.nonce,
+        )
+        expect(mismatch.headers.get('location')).toBe(origin + '/sign-in#enterprise-login-failed')
+      }),
+    )
+    const spoofed = await start()
+    expect(
+      (
+        await request(spoofed.path + '&iss=https://other.example.test', undefined, spoofed.nonce)
+      ).headers.get('location'),
+    ).toBe(origin + '/sign-in#enterprise-login-failed')
+    expect(upstream).not.toHaveBeenCalled()
     const { nonce, path } = await start()
     expect((await request(path)).headers.get('location')).toBe(
       origin + '/sign-in#enterprise-login-failed',
@@ -413,7 +439,7 @@ it.runIf(hasDepartmentScope)(
     expect((await runtime.runPromise(Effect.flip(guard(proof)))).code).toBe('STEP_UP_REQUIRED')
 
     const pending = await login()
-    expect(await pending.json()).toEqual({ twoFactorRedirect: true })
+    expect(await pending.json()).toEqual({ twoFactorRedirect: true, recoveryAvailable: true })
     expect(pending.headers.has('secure-session-registration')).toBe(false)
     const factor = cookie(pending, 'two_factor')
     expect(
@@ -438,6 +464,8 @@ it.runIf(hasDepartmentScope)(
       (await request('two-factor/verify-backup-code', { code: backupCodes[1] }, factor)).ok,
     ).toBe(false)
 
+    expect((await request('enterprise/recovery', {}, factor)).ok).toBe(false)
+    expect((await request('enterprise/recovery', {}, '')).ok).toBe(false)
     const client = await request('enterprise/start', { id, mode: 'client' })
     const inline = await request(
       'enterprise/complete',
@@ -458,9 +486,80 @@ it.runIf(hasDepartmentScope)(
       (await db.select().from(sessions).where(eq(sessions.userId, userId))).length,
     ).toBeGreaterThan(0)
 
-    directory.mockResolvedValueOnce({ complete: true, members: [{ ...member, status: 'left' }] })
-    expect((await login()).ok).toBe(false)
+    // 仅完成企业扫码不能直接覆盖已绑定的验证器。新设备先证明持有密钥，再由本地超管独立复核。
+    const prepare = async () => {
+      const pending = cookie(await login(), 'two_factor')
+      const res = await request('enterprise/recovery', {}, pending)
+      expect(res.status).toBe(200)
+      expect(res.headers.get('cache-control')).toContain('no-store')
+      expect(res.headers.getSetCookie().some((c) => c.includes('session_token='))).toBe(false)
+      const draft = z
+        .object({ totpURI: z.string(), backupCodes: z.array(z.string()) })
+        .parse(await res.json())
+      const code = await authenticatorCode(draft.totpURI)
+      const submitted = await request('enterprise/recovery', { code }, pending)
+      expect(submitted.status).toBe(200)
+      expect((await request('enterprise/recovery', { code }, pending)).ok).toBe(false)
+      const { requestId } = z.object({ requestId: z.uuid() }).parse(await submitted.json())
+      return { requestId, draft }
+    }
+    const factorBefore = await db.select().from(twoFactors).where(eq(twoFactors.userId, userId))
+    const { requestId, draft } = await prepare()
+    expect(await db.select().from(twoFactors).where(eq(twoFactors.userId, userId))).toEqual(
+      factorBefore,
+    )
+    const { approveRecovery } = await import('./service.ts')
+    const supervisor = (await runtime.runPromise(loadPrincipalFromDb(ids.userSuperAdmin, true)))!
+    const approve = (reference: string, actor = supervisor, subject = subjectId) =>
+      approveRecovery({ id, subjectId: subject, requestId: reference }).pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provideService(CurrentRequestContext, { ...ctx, user: actor, cookieOnly: true }),
+      )
+    expect((await runtime.runPromise(Effect.flip(approve(requestId, me)))).code).toBe('FORBIDDEN')
+    expect(
+      (await runtime.runPromise(Effect.flip(approve(requestId, supervisor, 'other')))).code,
+    ).toBe('CONFLICT')
+    directory.mockResolvedValueOnce({ complete: false, members: [] })
+    expect((await runtime.runPromise(Effect.flip(approve(requestId)))).code).toBe('CONFLICT')
+    expect(await db.select().from(twoFactors).where(eq(twoFactors.userId, userId))).toEqual(
+      factorBefore,
+    )
+    await runtime.runPromise(approve(requestId))
+    expect((await runtime.runPromise(Effect.flip(approve(requestId)))).code).toBe('CONFLICT')
     expect(await db.select().from(sessions).where(eq(sessions.userId, userId))).toHaveLength(0)
+    const history = await db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, 'enterprise:recover-factor'))
+    expect(history).toMatchObject([{ actorId: supervisor.id, resourceId: userId }])
+    expect(JSON.stringify(history)).not.toContain(draft.backupCodes[0]!)
+    expect(
+      await db.select().from(userNotifications).where(eq(userNotifications.recipientId, userId)),
+    ).toHaveLength(1)
+    const next = cookie(await login(), 'two_factor')
+    expect(
+      (await request('two-factor/verify-backup-code', { code: backupCodes[2] }, next)).ok,
+    ).toBe(false)
+    expect(
+      (await request('two-factor/verify-backup-code', { code: draft.backupCodes[0] }, next)).ok,
+    ).toBe(true)
+    const newFactor = cookie(await login(), 'two_factor')
+    expect(
+      (
+        await request(
+          'two-factor/verify-totp',
+          { code: await authenticatorCode(draft.totpURI) },
+          newFactor,
+        )
+      ).ok,
+    ).toBe(true)
+    const abandoned = await prepare()
+    directory.mockResolvedValueOnce({ complete: true, members: [{ ...member, status: 'left' }] })
+    expect((await runtime.runPromise(Effect.flip(approve(abandoned.requestId)))).code).toBe(
+      'CONFLICT',
+    )
+    expect(await db.select().from(sessions).where(eq(sessions.userId, userId))).toHaveLength(0)
+    expect(await unavailable()).toBe(origin + '/sign-in#enterprise-login-failed')
     expect(
       await db
         .select({ status: users.status, userMemberships })

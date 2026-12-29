@@ -38,7 +38,7 @@ const configSchema = z
         EnterpriseApplicationSchema.extend({
           appSecret: z.string().trim().min(1),
           token: z.string().trim().min(1).optional(),
-          dingtalkHrm: z.boolean().optional(),
+          dingtalkHrm: z.boolean().or(z.literal('v1')).optional(),
           aesKey: z.string().trim().min(1).optional(),
         }),
       )

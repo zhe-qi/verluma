@@ -61,7 +61,13 @@ import {
   pickProvidedPatch,
   type Role,
 } from '@verluma/contract'
-import { ACTIONS, type Permission } from '@verluma/contract/permissions'
+import {
+  ACTIONS,
+  DEPARTMENT_PERMISSIONS,
+  isDepartmentRoleAllowed,
+  requiresDepartment,
+  type Permission,
+} from '@verluma/contract/permissions'
 
 import { DepartmentScopePicker } from './department-scope-picker'
 import { RoleMembersDrawer } from './role-members-drawer'
@@ -89,6 +95,10 @@ const roleFormSchema = roleFormFields
       scopeOverrides.every((item) => RoleScopeOverrideSchema.safeParse(item).success),
     { error: () => m.roles_override_invalid(), path: ['scopeOverrides'] },
   )
+  .refine((role) => !requiresDepartment(role) || isDepartmentRoleAllowed(role), {
+    error: () => m.roles_binding_invalid(),
+    path: ['scopeOverrides'],
+  })
 
 type RoleFormValues = z.infer<typeof roleFormSchema>
 
@@ -365,6 +375,10 @@ export function RolesPage() {
   const watchedPermissions = useStore(form.store, (state) => state.values.permissions)
 
   const scopeOverrides = useStore(form.store, (state) => state.values.scopeOverrides)
+
+  const incompatiblePermissions = requiresDepartment({ dataScope, scopeOverrides })
+    ? watchedPermissions.filter((permission) => !DEPARTMENT_PERMISSIONS.includes(permission))
+    : []
 
   function setPermissionsSelection(keys: readonly Permission[], checked: boolean) {
     const current = form.getFieldValue('permissions')
@@ -716,6 +730,11 @@ export function RolesPage() {
           name="scopeOverrides"
           render={({ field }) => (
             <FormItem>
+              {incompatiblePermissions.length > 0 && (
+                <p role="alert" className="text-destructive text-sm">
+                  {m.roles_global_permissions({ permissions: incompatiblePermissions.join(', ') })}
+                </p>
+              )}
               <ScopeOverrides
                 dataScope={dataScope}
                 overrides={scopeOverrides}

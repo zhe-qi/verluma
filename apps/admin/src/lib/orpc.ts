@@ -9,8 +9,11 @@ import { createTanstackQueryUtils } from '@orpc/tanstack-query'
 
 import { type adminContract, type publicContract } from '@verluma/contract'
 
-const rpcLink = new RPCLink<{ proof?: string }>({
-  headers: ({ context }) => (context.proof ? { 'x-verluma-step-up': context.proof } : {}),
+const rpcLink = new RPCLink<{ proof?: string; activity?: boolean }>({
+  headers: ({ context }) => ({
+    ...(context.proof && { 'x-verluma-step-up': context.proof }),
+    ...(context.activity && { 'x-verluma-activity': '1' }),
+  }),
   interceptors: [
     async (options) => {
       const path = options.path.join('.')

@@ -62,6 +62,8 @@ export function SettingsModal() {
   const goForward = useSettingsModalStore((state) => state.goForward)
 
   const user = useAuthStore((state) => state.auth.user)
+  const twoFactorAvailable = user?.twoFactorAvailable === true
+  const canRegenerateCodes = twoFactorAvailable && user.twoFactorEnabled && !user.enterpriseManaged
   const { resetTheme } = useTheme()
   const { settingsModalStyle, resetLayout } = useLayout()
   const { setWidth: setSidebarWidth } = useSidebar()
@@ -309,50 +311,54 @@ export function SettingsModal() {
                           ),
                         },
                       ]),
-                  {
-                    title: m.settings_two_factor(),
-                    description: m.settings_two_factor_description(),
-                    keywords: m.settings_two_factor_keywords(),
-                    control: (
-                      <div className="flex items-center gap-2">
-                        {user?.twoFactorEnabled ? (
-                          <StatusBadge tone="success">{m.settings_enabled()}</StatusBadge>
-                        ) : (
-                          <StatusBadge tone="neutral">{m.settings_disabled()}</StatusBadge>
-                        )}
-                        <Button
-                          type="button"
-                          disabled={user?.twoFactorRequired && user.twoFactorEnabled}
-                          variant={user?.twoFactorEnabled ? 'outline' : 'default'}
-                          size="sm"
-                          className={
-                            user?.twoFactorEnabled
-                              ? 'lg-pill border-transparent shadow-none'
-                              : undefined
-                          }
-                          onClick={() =>
-                            user?.twoFactorEnabled
-                              ? setTwoFactorDisableOpen(true)
-                              : setTwoFactorEnableOpen(true)
-                          }
-                        >
-                          <Smartphone className="size-3.5" />
-                          {user?.twoFactorEnabled
-                            ? user.twoFactorRequired
-                              ? m.step_up_required_badge()
-                              : m.settings_disable_2fa()
-                            : m.settings_enable_2fa()}
-                        </Button>
-                      </div>
-                    ),
-                  },
+                  ...(twoFactorAvailable
+                    ? [
+                        {
+                          title: m.settings_two_factor(),
+                          description: m.settings_two_factor_description(),
+                          keywords: m.settings_two_factor_keywords(),
+                          control: (
+                            <div className="flex items-center gap-2">
+                              {user.twoFactorEnabled ? (
+                                <StatusBadge tone="success">{m.settings_enabled()}</StatusBadge>
+                              ) : (
+                                <StatusBadge tone="neutral">{m.settings_disabled()}</StatusBadge>
+                              )}
+                              <Button
+                                type="button"
+                                disabled={user.twoFactorRequired && user.twoFactorEnabled}
+                                variant={user.twoFactorEnabled ? 'outline' : 'default'}
+                                size="sm"
+                                className={
+                                  user.twoFactorEnabled
+                                    ? 'lg-pill border-transparent shadow-none'
+                                    : undefined
+                                }
+                                onClick={() =>
+                                  user.twoFactorEnabled
+                                    ? setTwoFactorDisableOpen(true)
+                                    : setTwoFactorEnableOpen(true)
+                                }
+                              >
+                                <Smartphone className="size-3.5" />
+                                {user.twoFactorEnabled
+                                  ? user.twoFactorRequired
+                                    ? m.step_up_required_badge()
+                                    : m.settings_disable_2fa()
+                                  : m.settings_enable_2fa()}
+                              </Button>
+                            </div>
+                          ),
+                        },
+                      ]
+                    : []),
                   {
                     title: m.settings_active_sessions(),
                     description: m.settings_active_sessions_description(),
                     keywords: m.settings_active_sessions_keywords(),
                     detail: <ActiveSessionsSettings />,
                   },
-                  ...(user?.twoFactorEnabled && !user.enterpriseManaged
+                  ...(canRegenerateCodes
                     ? [
                         {
                           title: m.settings_recovery_codes(),
@@ -448,11 +454,17 @@ export function SettingsModal() {
 
       <ChangePasswordDialog open={passwordDialogOpen} onOpenChange={setPasswordDialogOpen} />
 
-      <TwoFactorEnableDialog open={twoFactorEnableOpen} onOpenChange={setTwoFactorEnableOpen} />
+      {twoFactorAvailable && (
+        <>
+          <TwoFactorEnableDialog open={twoFactorEnableOpen} onOpenChange={setTwoFactorEnableOpen} />
+          <TwoFactorDisableDialog
+            open={twoFactorDisableOpen}
+            onOpenChange={setTwoFactorDisableOpen}
+          />
+        </>
+      )}
 
-      <TwoFactorDisableDialog open={twoFactorDisableOpen} onOpenChange={setTwoFactorDisableOpen} />
-
-      {open && recoveryCodesOpen && user?.twoFactorEnabled && !user.enterpriseManaged ? (
+      {open && recoveryCodesOpen && canRegenerateCodes ? (
         <RegenerateRecoveryCodesDialog key={user.id} onClose={() => setRecoveryCodesOpen(false)} />
       ) : null}
     </>

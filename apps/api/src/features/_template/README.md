@@ -52,7 +52,7 @@ pnpm test apps/api/src/features/sales/order-note/logic.property.test.ts
 
 ## 需要保存数据时
 
-在 `libs/db/src/schema/` 定义并导出表，补上中文注释和外键删除规则。先运行 `pnpm gen` 刷新表定义，再用 `pnpm --filter @verluma/db db:generate` 生成迁移。检查迁移 SQL，运行 `pnpm --filter @verluma/db db:check-ddl`，再按[测试指南](../../../../../docs/testing.md#修改数据库)验证迁移结果。
+在 `libs/db/src/schema/` 定义并导出表，补上中文注释和外键删除规则。先运行 `pnpm gen` 刷新表定义，再用 `pnpm --filter @verluma/db db:generate` 生成结构迁移。审查 SQL 后，运行 `pnpm --filter @verluma/db db:comments:generate` 生成注释迁移，再按[测试指南](../../../../../docs/testing.md#修改数据库)检查 DDL 和迁移结果。
 
 在切片中新增 `repo.ts`，只依赖 `DbService`，不要跨切片导入仓储。下面三处实现可以按需参考。
 

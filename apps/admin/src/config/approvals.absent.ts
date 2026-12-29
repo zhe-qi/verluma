@@ -36,6 +36,8 @@ export function subscribeApprovalEvents(_source: EventTarget, _client: QueryClie
   return () => {}
 }
 
+export function refreshApprovalEvents(_client: QueryClient) {}
+
 export function submitBusinessApproval(
   _client: QueryClient,
   _businessType: string,

@@ -145,12 +145,12 @@ test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置
   await expect(dialog.getByRole('heading', { name: '角色与权限', level: 2 })).toBeVisible()
 
   // 3) 跨分类搜索与 Escape 清空搜索但不关闭弹窗
-  await search.fill('动态验证码')
+  await search.fill('在线设备')
   await expect(dialog.getByRole('heading', { name: '搜索结果', level: 2 })).toBeVisible()
-  await expect(dialog.getByRole('button', { name: '开启两步验证' })).toBeVisible()
+  await expect(dialog.getByText('在线设备', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('button', { name: '修改密码' })).toHaveCount(0)
 
-  await search.fill('无对应设置项')
+  await search.fill('动态验证码')
   await expect(dialog.getByRole('status')).toContainText('未找到相关设置')
   await expect(search).toBeFocused()
   await search.press('Escape')
@@ -168,6 +168,7 @@ test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置
   await expect(page).toHaveURL(/\/(ai-agent|dashboard)$/)
   await expect(dialog).toBeVisible()
   await expect(dialog.getByRole('heading', { name: '账号安全', level: 2 })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '开启两步验证' })).toHaveCount(0)
 })
 
 test('窄屏可切换分类，偏好刷新后保留并可确认恢复且无横向溢出', async ({ page }) => {

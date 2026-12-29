@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
-import { Effect, Option } from 'effect'
+import { Context, Effect, Option } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import type { Permission } from '@verluma/contract/permissions'
@@ -9,6 +9,11 @@ import { roles, userNotifications, userRoles, users } from '@verluma/db/schema'
 import type { AppError } from './errors.ts'
 import { ModuleRegistry, type CoreRouterServices } from './module-manifest.ts'
 import { reauthorizeLockedActor } from './principal-loader.ts'
+
+/** 仅已撤回的审批允许取消其绑定业务。模块裁剪后不能推定存量申请已撤回。 */
+export const ApprovalWithdrawn = Context.Reference<
+  (instanceId: string) => Effect.Effect<boolean, AppError, DbService>
+>('@verluma/api/ApprovalWithdrawn', { defaultValue: () => () => Effect.succeed(false) })
 
 export interface ApprovalBusinessRegistration {
   readonly businessType: string
@@ -32,6 +37,12 @@ export interface ApprovalBusinessRegistration {
         businessVersion: string
         applicantId: string
       }) => Effect.Effect<void, AppError>
+      /** 查询本轮快照的绝对截止时间。已取消、失效或重新绑定的快照返回 null。 */
+      readonly snapshotDeadline?: (input: {
+        instanceId: string
+        businessId: string
+        businessVersion: string
+      }) => Effect.Effect<Temporal.Instant | null, AppError>
       readonly execute: (input: {
         instanceId: string
         businessId: string

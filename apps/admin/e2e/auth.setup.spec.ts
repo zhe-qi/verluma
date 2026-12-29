@@ -10,7 +10,6 @@ setup('使用开发测试超管账号登录并保存 storageState', async ({ pag
   await page.goto('/sign-in')
   const signIn = page.getByRole('heading', { name: '登录控制台' })
   await expect(signIn).toBeVisible()
-  await expect(page.getByText('已启用 Cap.js 人机校验保护')).toBeVisible()
 
   await page.getByRole('button', { name: /^admin\b/ }).click()
   await page.getByRole('button', { name: '登录', exact: true }).click()

@@ -147,7 +147,9 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
         assert.isTrue((yield* removeParam(removable.id)).deleted)
         checkQueryLimit('参数删除', 2)
         assert.equal(
-          (yield* Effect.flip(updateParam({ id: readonly.id, value: '2' }))).code,
+          (yield* Effect.flip(
+            updateParam({ id: readonly.id, expectedUpdatedAt: readonly.updatedAt, value: '2' }),
+          )).code,
           'IMMUTABLE_RESOURCE',
         )
         checkQueryLimit('只读参数更新', 1)

@@ -191,6 +191,7 @@ export function RuntimeSection() {
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2">
+              <p className="text-muted-foreground text-xs">{m.ops_event_loop_window()}</p>
               <MetricRow label={m.ops_metric_p50()} value={formatMs(runtime.eventLoop.p50Ms)} />
               <MetricRow label={m.ops_metric_p99()} value={formatMs(runtime.eventLoop.p99Ms)} />
               <MetricRow label={m.ops_metric_mean()} value={formatMs(runtime.eventLoop.meanMs)} />

@@ -96,11 +96,24 @@ EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris"
 
 ### 登录与操作复验
 
-通过 `AUTH_2FA_POLICY=optional|super-admin|all` 设置登录策略，`AUTH_2FA_ROLES` 可追加逗号分隔的角色编码。各实例保持一致。反代需透传 `X-Verluma-Step-Up`，禁止记录复验凭证。详见[认证与权限](/docs/auth-and-permissions#危险操作复验)。
+先确认会话表已有可空时间列 `session.last_active_at`。新库的初始迁移已包含该列。已有库若缺列，须保留原迁移历史并单独生成增量迁移，不能直接覆盖已执行的同名文件。
+
+各实例保持相同的登录策略。默认使用 `AUTH_2FA_POLICY=disabled`，本地用户无法配置两步验证。设为 `optional` 后允许自行绑定。需要强制超管或全员绑定时，分别显式配置 `super-admin` 或 `all`。`AUTH_2FA_ROLES` 额外指定必须绑定的角色编码，以逗号分隔，策略为 `disabled` 时须留空。
+
+| 会话配置 | 默认值 | 允许范围 |
+| --- | --- | --- |
+| 闲置期限 `AUTH_SESSION_IDLE_SECONDS` | 900 秒（15 分钟） | 120 至 3600 秒，不能超过最长存活时间 |
+| 最长存活时间 `AUTH_SESSION_MAX_SECONDS` | 28800 秒（8 小时） | 300 至 86400 秒 |
+
+反向代理须透传 `X-Verluma-Activity` 和 `X-Verluma-Step-Up`，不要自动添加活动标记或记录复验凭证。旧会话没有活动记录时，从签发时间计算闲置期限，升级后部分用户可能需要重新登录。放宽期限或回退前，先停流并撤销受影响的会话，防止尚未清理的过期会话重新生效。详见[会话如何计时](/docs/auth-and-permissions#better-auth-与会话)。
+
+如需追加密码阻断清单，将 `AUTH_PASSWORD_BLOCKLIST_FILE` 指向只读文件。每行填写一个密码经 NFKC 规范化、UTF-8 编码后计算的 SHA-256 摘要（64 位十六进制）。API、Worker 和种子命令须使用同一份清单。Compose 的 `bootstrap` 任务需要单独传入路径并挂载文件。配置后文件缺失、为空或格式错误都会导致启动失败。
 
 ### 企业身份与通讯录同步
 
 接入钉钉、飞书或企业微信时，按[首次配置](/docs/enterprise-identity#首次配置)设置 `ENTERPRISE_SYNC_CONFIG_FILE`、`ENTERPRISE_GRANT_TTL_SECONDS` 和 `ENTERPRISE_EXPANSION_THRESHOLD`。将包含密钥环和应用凭证的 JSON 文件只读挂载到 API 容器。企业登录还需要同源 HTTPS 和平台回调地址。
+
+已有环境请先按[企业身份升级步骤](/docs/enterprise-identity#升级已有连接器)核对回调地址和未完成的同步批次，再切换服务。
 
 ### 文件引擎与预算
 
@@ -140,7 +153,7 @@ node apps/api/dist/migrate.js
 
 自带 Compose 已向迁移任务传入 `DATABASE_APP_ROLE=verluma_app`。自行部署时填入实际应用角色名，或由 DBA 在迁移完成后授予该角色 `drizzle` 模式的 `USAGE` 和 `drizzle.__drizzle_migrations` 表 `name`、`hash` 两列的 `SELECT`。已有环境首次启用检查时也要核对授权。
 
-- **新项目接空库**。使用生成项目时按所选模块创建的初始迁移。模板仓的 `init` 和 `custom` 是模板当前的空库基线。
+- **新项目接空库**。模板仓和新工程按所选模块提供[三份基线迁移](/docs/database#空库初始化)。迁移任务依次执行 `init`、`custom` 和 `comment`。完成后，所有表、列和枚举都已有中文注释，无需另行同步。
 - **已有业务库升级**。先在上一版库的隔离副本验证增量迁移。已登记的同名迁移如果校验和改变，任务会在执行新 SQL 前中止。请恢复原文件并补充增量迁移，不要改账本或用空库基线覆盖旧文件。
 
 生产执行前先确认快照和时间点恢复（PITR）可用。快照失败就停止发布。大表变更按[数据库迁移指南](/docs/database#从个人试验到发布迁移)分阶段安排，先扩展再收缩（Expand → Contract），让新旧版本在切换期间都能读写。

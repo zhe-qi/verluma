@@ -1,4 +1,4 @@
-import { Can, evaluateUserPermission } from '@/components/can'
+import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -9,12 +9,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { approvalsInstalled } from '@/config/approvals.gen'
 import { installed as departmentsInstalled } from '@/config/departments.gen'
 import type {
   UserTransferDialogsProps,
   UsersExportSelection,
 } from '@/features/system/users/transfer-types'
-import { applyServerError } from '@/lib/error-handler'
+import { applyServerError, isTransientRequestError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { uploadPresignedFile } from '@/lib/presigned-upload'
 import { m } from '@/paraglide/messages.js'
@@ -22,7 +23,8 @@ import { getLocale } from '@/paraglide/runtime.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download } from 'lucide-react'
-import { Fragment, useId, useState } from 'react'
+import { Fragment, useEffect, useId, useState } from 'react'
+import { toast } from 'sonner'
 
 import {
   USER_EXPORT_COLUMNS,
@@ -87,27 +89,51 @@ function UserImportDialog({ close }: { close: () => void }) {
     onSuccess: downloadTemplate,
     onError: (error) => applyServerError(error),
   })
+  const [upload, setUpload] = useState<AbortController | null>(null)
+  useEffect(() => () => upload?.abort(), [upload])
   const preflight = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, signal }: { file: File; signal: AbortSignal }) => {
       const mimeType = file.name.toLowerCase().endsWith('.xlsx') ? XLSX_MIME_TYPE : 'text/csv'
-      const signed = await orpcClient.imports.presignUpload({
-        jobType: 'users',
-        filename: file.name,
-        mimeType,
-        sizeBytes: file.size,
-      })
-      await uploadPresignedFile(file, signed, () => m.imports_upload_failed())
+      const signed = await orpcClient.imports.presignUpload(
+        {
+          jobType: 'users',
+          filename: file.name,
+          mimeType,
+          sizeBytes: file.size,
+        },
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]) },
+      )
+      await uploadPresignedFile(file, signed, () => m.imports_upload_failed(), signal)
+      signal.throwIfAborted()
+      // 预检一经提交，关闭窗口不再中断请求，避免将已受理的任务误报为取消。
+      setUpload(null)
       const source = {
         jobType: 'users' as const,
         sourceObjectKey: signed.objectKey,
         originalFilename: file.name,
       }
-      return orpcClient.imports.preflight(source)
+      const confirmation = AbortSignal.timeout(60_000)
+      try {
+        return await orpcClient.imports.preflight(source, { signal: confirmation })
+      } catch (error) {
+        if (confirmation.aborted || isTransientRequestError(error)) {
+          throw new Error(m.upload_check_result(), { cause: error })
+        }
+        throw error
+      } finally {
+        void client.invalidateQueries({ queryKey: orpc.imports.list.key() })
+      }
     },
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: orpc.imports.list.key() })
+    onError: (error) => {
+      if (error.name === 'AbortError') {
+        setFiles([])
+      } else if (error.name === 'TimeoutError') {
+        toast.error(m.upload_timed_out())
+      } else {
+        applyServerError(error)
+      }
     },
-    onError: (error) => applyServerError(error),
+    onSettled: () => setUpload(null),
   })
   const busy = preflight.isPending
   const fileError = files.length > 1 ? m.transfer_import_one_file() : getUserImportFileError(file)
@@ -116,12 +142,13 @@ function UserImportDialog({ close }: { close: () => void }) {
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !busy) {
+        if (!open) {
+          upload?.abort()
           close()
         }
       }}
     >
-      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl" showCloseButton={!busy}>
+      <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{m.users_batch_import()}</DialogTitle>
           <DialogDescription>{m.transfer_import_description()}</DialogDescription>
@@ -172,7 +199,9 @@ function UserImportDialog({ close }: { close: () => void }) {
                   preflight.reset()
                   const nextFile = nextFiles[0]
                   if (nextFiles.length === 1 && !getUserImportFileError(nextFile)) {
-                    preflight.mutate(nextFile)
+                    const controller = new AbortController()
+                    setUpload(controller)
+                    preflight.mutate({ file: nextFile, signal: controller.signal })
                   }
                 }}
               />
@@ -186,7 +215,12 @@ function UserImportDialog({ close }: { close: () => void }) {
                   {m.transfer_need_read()}
                 </p>
               )}
-              {preflight.isError ? (
+              {busy && !upload && (
+                <p role="status" className="text-muted-foreground text-sm">
+                  {m.upload_confirming()}
+                </p>
+              )}
+              {preflight.isError && preflight.error.name !== 'AbortError' ? (
                 <p role="alert" className="text-destructive text-sm">
                   {m.transfer_import_validation_failed()}
                 </p>
@@ -194,8 +228,8 @@ function UserImportDialog({ close }: { close: () => void }) {
             </section>
 
             <DialogFooter>
-              <Button variant="outline" disabled={busy} onClick={close}>
-                {m.common_cancel()}
+              <Button variant="outline" onClick={() => (upload ? upload.abort() : close())}>
+                {upload ? m.upload_cancel() : busy ? m.common_close() : m.common_cancel()}
               </Button>
               <Button disabled>{m.imports_confirm()}</Button>
             </DialogFooter>
@@ -300,7 +334,24 @@ function UserExportDialog({
     },
     onError: (error) => applyServerError(error),
   })
-  const anyFilter = Boolean(filters.keyword || filters.status || filters.departmentId)
+  const anyFilter = Boolean(filters.keyword?.trim() || filters.status || filters.departmentId)
+  const user = useAuthStore((state) => state.auth.user)
+  const canRead = evaluateUserPermission(user, 'export:read')
+  const canStart =
+    canUseOptionalAction(user, 'approval:start') && canUseOptionalAction(user, 'approval:read')
+  const checkApproval = canRead && !anyFilter && approvalsInstalled && !canStart
+  const policy = useQuery({
+    ...orpc.exports.list.queryOptions({
+      input: { jobType: 'users', onlyMine: true, page: 1, pageSize: 1 },
+    }),
+    enabled: checkApproval,
+    staleTime: 0,
+    retry: false,
+  })
+  const blocked =
+    !canRead ||
+    (checkApproval &&
+      (policy.isFetching || policy.isError || policy.data?.fullUsersApprovalRequired !== false))
 
   return (
     <Dialog
@@ -344,6 +395,28 @@ function UserExportDialog({
             <UsersExportFilters filters={filters} departmentLabel={departmentLabel} onlyApplied />
           )}
         </div>
+
+        {!canRead && (
+          <p role="alert" className="text-destructive text-sm">
+            {m.transfer_export_need_read()}
+          </p>
+        )}
+        {checkApproval &&
+          !policy.isFetching &&
+          (policy.isError || policy.data?.fullUsersApprovalRequired === undefined ? (
+            <div role="alert" className="flex items-center gap-2 text-sm">
+              {m.transfer_export_check_failed()}
+              <Button variant="outline" onClick={() => void policy.refetch()}>
+                {m.common_retry()}
+              </Button>
+            </div>
+          ) : (
+            policy.data.fullUsersApprovalRequired && (
+              <p role="alert" className="text-destructive text-sm">
+                {m.transfer_export_need_approval()}
+              </p>
+            )
+          ))}
 
         <fieldset aria-labelledby={columnsLabel} className="min-w-0 space-y-2">
           <div className="flex min-h-6 flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -426,7 +499,7 @@ function UserExportDialog({
               {m.common_cancel()}
             </Button>
             <Button
-              disabled={!columns.length || matchCount.isLoading || mutation.isPending}
+              disabled={blocked || !columns.length || matchCount.isLoading || mutation.isPending}
               onClick={() => mutation.mutate({ filters, columns, format })}
             >
               {m.transfer_export_submit()}

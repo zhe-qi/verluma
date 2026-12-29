@@ -114,7 +114,10 @@ export function validateUserImportRow(
       ok: false,
       rowNumber,
       field,
-      reason: USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(field)] + '格式或长度不符合要求',
+      reason:
+        field === 'password'
+          ? '初始密码须为 15 至 128 个字符，请避开常见、公开示例或已泄露的密码'
+          : USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(field)] + '格式或长度不符合要求',
     }
   }
   if (requireDepartment && !parsed.data.departmentCode) {

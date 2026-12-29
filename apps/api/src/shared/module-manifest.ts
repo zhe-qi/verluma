@@ -184,6 +184,15 @@ export interface ModuleManifest<Services = never> {
     /** 新用途使用「模块 id.用途名」。注册后资源列表按归属展示，签名器仍需检查本模块的业务权限。 */
     readonly resourceDownloaders?: readonly ResourceDownloader[]
     readonly scopeStrategy?: ScopeStrategy
+    /** 先确定租户，持有部门写锁后在同一事务内检查引用。 */
+    readonly departmentReference?: Effect.Effect<
+      | {
+          tenantId: string
+          assertUnused: (departmentId: string) => DbRead<void>
+        }
+      | undefined,
+      AppError
+    >
     readonly approvalBusinessAdapters?: readonly ApprovalBusinessRegistration[]
     readonly approvalRequirement?: (
       businessType: string,
@@ -310,6 +319,12 @@ export function createModuleRegistry(
   if (approvalRequirements.length > 1) {
     throw new Error('审批生效规则重复注册')
   }
+  const departmentReferences = contributions.flatMap((c) =>
+    c?.departmentReference ? [c.departmentReference] : [],
+  )
+  if (departmentReferences.length > 1) {
+    throw new Error('部门引用校验重复注册')
+  }
   const approvalOrganizations = contributions.flatMap((c) =>
     c?.approvalOrganization ? [c.approvalOrganization] : [],
   )
@@ -324,6 +339,7 @@ export function createModuleRegistry(
           return extension ? [extension] : []
         }),
       ),
+    departmentReference: departmentReferences[0],
     approvalBusinessAdapters,
     approvalRequirement: approvalRequirements[0],
     approvalOrganization: approvalOrganizations[0],

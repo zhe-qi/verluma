@@ -8,6 +8,9 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import { Effect } from 'effect'
 
+import { runCommentsCommand } from '@verluma/db-comments'
+
+import { commentDescriptors } from './src/comments.ts'
 import { seedDatabase } from './src/seed.ts'
 
 const verify = Effect.gen(function* () {
@@ -18,6 +21,13 @@ const verify = Effect.gen(function* () {
   yield* Effect.tryPromise(async () => {
     const db = drizzle({ client: pg })
     await migrate(db, { migrationsFolder: 'migrations' })
+    const comments = await runCommentsCommand({
+      command: 'check',
+      descriptors: commentDescriptors,
+      executor: pg,
+    })
+    assert.equal(comments.exitCode, 0)
+    assert.equal(comments.changeCount, 0)
     await seedDatabase(db, { includeDemoData: true })
     const { rows } = await pg.query<{ tablename: string }>(
       "select tablename from pg_tables where schemaname = 'public' order by tablename",

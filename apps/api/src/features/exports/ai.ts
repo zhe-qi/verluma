@@ -3,12 +3,15 @@ import { z } from 'zod'
 
 import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
 import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
-import { CreateExportJobInputSchema } from '@verluma/contract'
+import {
+  CreateExportJobInputSchema,
+  ExportJobTypeSchema,
+  EXPORT_JOB_READ_PERMISSION,
+} from '@verluma/contract'
 
-import { EXPORT_JOB_READ_PERMISSION } from './logic.ts'
 import { createExportJob } from './service.ts'
 
-const exportJobType = CreateExportJobInputSchema.pick({ jobType: true })
+const exportJobType = z.object({ jobType: ExportJobTypeSchema })
 
 /** 创建导出任务创建卡的展示规则：字段中文标签同时充当展示白名单。 */
 const proposalSpec = {
@@ -33,7 +36,7 @@ export function createAiCapabilities(): AiCapabilityContribution {
         description: '创建数据导出任务',
         permission: 'export:create',
         readPermission: 'export:read',
-        schema: z.strictObject(CreateExportJobInputSchema.shape),
+        schema: CreateExportJobInputSchema,
         proposalSpec,
         readPermissions: (args) => {
           const parsed = exportJobType.safeParse(args)
@@ -41,13 +44,13 @@ export function createAiCapabilities(): AiCapabilityContribution {
             ? ['export:read', EXPORT_JOB_READ_PERMISSION[parsed.data.jobType]]
             : null
         },
-        buildProposal: (_input, rawArgs, options) =>
+        buildProposal: (input, _rawArgs, options) =>
           Effect.succeed(
             createPreview(
               '创建数据导出任务',
               'export_job',
               null,
-              rawArgs,
+              input,
               options.redactFields,
               proposalSpec,
             ),

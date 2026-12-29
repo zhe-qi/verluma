@@ -108,8 +108,8 @@ export const PARAM_PATCH_FIELDS = ['name', 'value', 'valueType', 'description', 
 export const UpdateParamInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '参数 ID' }),
-    expectedUpdatedAt: IsoDateTimeSchema.optional().meta({
-      description: '编辑时读取的更新时间，提供时拒绝覆盖新修订',
+    expectedUpdatedAt: IsoDateTimeSchema.meta({
+      description: '打开编辑表单时读取的更新时间，拒绝覆盖新修订',
     }),
     name: patchField(paramFields.name),
     value: patchField(paramFields.value),

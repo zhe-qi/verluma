@@ -17,11 +17,19 @@ import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { type AdminCellContext, type AdminColumnDef } from '@/lib/table'
-import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { Tabs } from '@base-ui/react/tabs'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { FileDiff } from 'lucide-react'
-import { createContext, startTransition, useContext, ViewTransition } from 'react'
+import {
+  createContext,
+  startTransition,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  ViewTransition,
+  type ReactNode,
+} from 'react'
 
 import {
   LOGIN_LOG_EVENTS,
@@ -69,48 +77,51 @@ const AUDIT_TABS: ReadonlyArray<{ readonly value: AuditTab; readonly label: () =
   { value: 'login', label: m.audit_logs_tab_login },
 ]
 
-interface AuditTabsProps {
-  readonly activeTab: AuditTab
-  readonly onTabChange: (tab: AuditTab) => void
-}
-
-/** 操作日志 / 登录日志的分段切换控件，保持与列表卡片同处一行。 */
-function AuditTabs({ activeTab, onTabChange }: AuditTabsProps) {
-  return (
-    <div
-      role="tablist"
-      aria-label={m.audit_logs_tab_aria()}
-      className="border-border bg-muted/40 inline-flex h-9 gap-0.5 rounded-lg border p-0.5"
-    >
-      {AUDIT_TABS.map((tab) => (
-        <button
-          key={tab.value}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === tab.value}
-          onClick={() => onTabChange(tab.value)}
-          className={cn(
-            'focus-visible:ring-ring/50 inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3',
-            activeTab === tab.value
-              ? 'bg-background text-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground',
-          )}
-        >
-          {tab.label()}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 export function AuditLogsPage() {
   const { filters, changeAuditTab } = useRouteKeywordPagination()
   const activeTab = filters.tab ?? 'operations'
+  const activeButton = useRef<HTMLElement>(null)
+  const focusTab = useRef<AuditTab | null>(null)
+  // 两类列表会重新挂载工具栏。仅从页签切换时恢复焦点，直达链接不抢焦点。
+  useLayoutEffect(() => {
+    if (focusTab.current === activeTab) {
+      activeButton.current?.focus({ preventScroll: true })
+    }
+    focusTab.current = null
+  }, [activeTab])
 
-  return activeTab === 'login' ? (
-    <LoginLogsTab activeTab={activeTab} onTabChange={changeAuditTab} />
-  ) : (
-    <OperationLogsTab activeTab={activeTab} onTabChange={changeAuditTab} />
+  const tabBar = (
+    <Tabs.List
+      activateOnFocus
+      aria-label={m.audit_logs_tab_aria()}
+      className="border-border bg-muted/40 inline-flex h-9 gap-0.5 rounded-lg border p-0.5"
+    >
+      {AUDIT_TABS.map(({ value, label }) => (
+        <Tabs.Tab
+          key={value}
+          value={value}
+          ref={value === activeTab ? activeButton : undefined}
+          className="focus-visible:ring-ring/50 text-muted-foreground hover:text-foreground data-active:bg-background data-active:text-foreground inline-flex items-center rounded-md px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-3 data-active:shadow-sm"
+        >
+          {label()}
+        </Tabs.Tab>
+      ))}
+    </Tabs.List>
+  )
+  const Tab = activeTab === 'login' ? LoginLogsTab : OperationLogsTab
+  return (
+    <Tabs.Root
+      value={activeTab}
+      onValueChange={(tab: AuditTab) => {
+        focusTab.current = tab
+        changeAuditTab(tab)
+      }}
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <Tabs.Panel value={activeTab} className="flex min-h-0 flex-1 flex-col" tabIndex={-1}>
+        <Tab tabBar={tabBar} />
+      </Tabs.Panel>
+    </Tabs.Root>
   )
 }
 
@@ -148,7 +159,7 @@ function AuditDiffCell({ row }: AdminCellContext<AuditLogSummary, unknown>) {
   )
 }
 
-function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
+function OperationLogsTab({ tabBar }: { tabBar: ReactNode }) {
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
   const listQuery = useQuery({
@@ -223,7 +234,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
         tableDisplay={display}
         filters={
           <>
-            <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />
+            {tabBar}
             <TableSearchInput
               value={keyword}
               onChange={changeKeyword}
@@ -277,7 +288,7 @@ function OperationLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
   )
 }
 
-function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
+function LoginLogsTab({ tabBar }: { tabBar: ReactNode }) {
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
   const { eventType, loginStatus: status } = filters
@@ -407,7 +418,7 @@ function LoginLogsTab({ activeTab, onTabChange }: AuditTabsProps) {
       tableDisplay={display}
       filters={
         <>
-          <AuditTabs activeTab={activeTab} onTabChange={onTabChange} />
+          {tabBar}
           <TableSearchInput
             value={keyword}
             onChange={changeKeyword}

@@ -96,7 +96,9 @@ interface Consumer {
 }
 
 function consume(socket: StreamSocket, signal: AbortSignal, consumer: Consumer) {
-  return new Promise<void>((resolve) => {
+  return new Promise<boolean>((resolve) => {
+    let opened = false
+    let healthy = false
     const lifetime = new AbortController()
     const listeners = { signal: lifetime.signal }
     let watchdog = setTimeout(stop, 10_000)
@@ -107,7 +109,7 @@ function consume(socket: StreamSocket, signal: AbortSignal, consumer: Consumer) 
       clearTimeout(watchdog)
       lifetime.abort()
       socket.close()
-      resolve()
+      resolve(healthy)
     }
     function alive() {
       clearTimeout(watchdog)
@@ -137,6 +139,7 @@ function consume(socket: StreamSocket, signal: AbortSignal, consumer: Consumer) 
         return
       }
       alive()
+      healthy = opened
       const { type, headers, data } = message
       const { messageId, topic, eventCorpId, eventId, eventType } = headers
       if (type === 'SYSTEM') {
@@ -190,7 +193,14 @@ function consume(socket: StreamSocket, signal: AbortSignal, consumer: Consumer) 
         consumer.busy = false
       }
     }
-    socket.addEventListener('open', alive, listeners)
+    socket.addEventListener(
+      'open',
+      () => {
+        opened = true
+        alive()
+      },
+      listeners,
+    )
     socket.addEventListener(
       'message',
       (event) => {
@@ -199,7 +209,14 @@ function consume(socket: StreamSocket, signal: AbortSignal, consumer: Consumer) 
       listeners,
     )
     socket.addEventListener('error', stop, listeners)
-    socket.addEventListener('close', stop, listeners)
+    socket.addEventListener(
+      'close',
+      (event) => {
+        healthy ||= opened && (!('wasClean' in event) || event.wasClean === true)
+        stop()
+      },
+      listeners,
+    )
     signal.addEventListener('abort', stop, listeners)
     if (signal.aborted) {
       stop()
@@ -238,7 +255,9 @@ export async function runDingTalkStream(
     busy: false,
   }
   const cancelled = () => signal.aborted
-  for (let attempt = 0; attempt <= limit && !cancelled(); attempt += 1) {
+  let attempt = 0
+  while (attempt <= limit && !cancelled()) {
+    let healthy = false
     try {
       if (attempt > 0) {
         // oxlint-disable-next-line no-await-in-loop -- 重连需要串行退避，每次重新换取一次性票据。
@@ -248,13 +267,15 @@ export async function runDingTalkStream(
       // oxlint-disable-next-line no-await-in-loop -- 同一个企业应用同时仅保持一条连接。
       const socket = await open(app, credentials, signal, transport)
       // oxlint-disable-next-line no-await-in-loop -- 连接结束并释放监听器后才可开始下一次重连。
-      await consume(socket, signal, consumer)
+      healthy = await consume(socket, signal, consumer)
     } catch {
       // 丢弃可能包含票据或应用凭证的底层错误。
       if (cancelled()) {
         return
       }
     }
+    // 经正常关闭或收到有效心跳后，重连仅占用一次基础退避，不累积过去的故障。
+    attempt = healthy ? 1 : attempt + 1
   }
   if (!cancelled()) {
     throw new Error('钉钉 Stream 重连次数已达上限')

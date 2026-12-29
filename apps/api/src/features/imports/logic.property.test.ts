@@ -10,7 +10,7 @@ import {
   validateUserImportRow,
 } from './logic.ts'
 
-const VALID_ROW = ['zhangsan', '张三', '', 'InitPass!2026', 'RD', 'member', 'active'] as const
+const VALID_ROW = ['zhangsan', '张三', '', 'InitFixture!2026', 'RD', 'member', 'active'] as const
 const PASSWORD_COLUMN_INDEX = 3
 
 const HEADER_PADDING = fc.constantFrom('', ' ', '  ', '\t')

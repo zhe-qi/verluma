@@ -42,6 +42,59 @@ for (const { path, slice } of pages) {
     await expect(page.getByRole('alertdialog')).toContainText('普通.csv')
   })
 
+  test(`${slice} 中断未完成的直传不会确认，重选后只确认新文件`, async ({ page }) => {
+    let attempts = 0
+    const confirmations: string[] = []
+    const pending = Promise.withResolvers<void>()
+    await page.route('**/api/rpc/admin/resources/list', (route) =>
+      route.fulfill({
+        json: {
+          json: { items: [], pagination: { page: 1, pageSize: 10, total: 0, totalPages: 0 } },
+        },
+      }),
+    )
+    await page.route('**/api/rpc/admin/resources/presignUpload', (route) =>
+      route.fulfill({
+        json: {
+          json: {
+            method: 'PUT',
+            headers: {},
+            uploadUrl: new URL('/resource-upload', route.request().url()).href,
+            resourceId: String(attempts + 1),
+          },
+        },
+      }),
+    )
+    await page.route('**/resource-upload', async (route) => {
+      if (++attempts === 1) {
+        await pending.promise
+      }
+      return route.fulfill({ status: 200 })
+    })
+    await page.route('**/api/rpc/admin/resources/confirmUpload', (route) => {
+      confirmations.push(route.request().postDataJSON().json.id)
+      return route.fulfill({ json: { json: {} } })
+    })
+    await page.goto(path)
+    const choose = () =>
+      page.locator('input[type=file]').setInputFiles({
+        name: 'example.csv',
+        mimeType: 'text/csv',
+        buffer: Buffer.from('example'),
+      })
+    try {
+      await choose()
+      await expect.poll(() => attempts).toBe(1)
+      await page.getByRole('button', { name: '取消上传' }).click({ timeout: 3000 })
+      await expect(page.locator('input[type=file]')).toBeEnabled()
+      pending.resolve()
+      await choose()
+      await expect.poll(() => confirmations).toEqual(['2'])
+    } finally {
+      pending.resolve()
+    }
+  })
+
   test(`${slice} 在申请预签名前拒绝空文件`, async ({ page }) => {
     const presignRequests: string[] = []
     page.on('request', (request) => {

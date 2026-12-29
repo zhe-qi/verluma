@@ -6,11 +6,26 @@ import { expect, it } from 'vitest'
 const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
 const { PGlite } = dbPackage('@electric-sql/pglite')
 const { pg_trgm } = dbPackage('@electric-sql/pglite/contrib/pg_trgm')
+const { readMigrationFiles } = dbPackage('drizzle-orm/migrator')
 const { drizzle } = dbPackage('drizzle-orm/pglite')
 const { migrate } = dbPackage('drizzle-orm/pglite/migrator')
+const migrationsFolder = resolve(import.meta.dirname, '../../libs/db/migrations')
 
-it('初始迁移创建审批表，自定义迁移补齐注释和更新时间触发器', async () => {
-  const migrationsFolder = resolve(import.meta.dirname, '../../libs/db/migrations')
+it('模板基线只在第三份迁移写入注释', () => {
+  const baseline = readMigrationFiles({ migrationsFolder }).slice(0, 3)
+  expect(baseline.map(({ name }) => name.replace(/^\d{14}_/, ''))).toEqual([
+    'init',
+    'custom',
+    'comment',
+  ])
+  const [init, custom, comment] = baseline
+  expect([...init.sql, ...custom.sql].join('\n')).not.toContain('COMMENT ON')
+  for (const statement of comment.sql) {
+    expect(statement).toMatch(/^(?:--[^\n]*\n)?\s*COMMENT ON (?:TYPE|TABLE|COLUMN) /)
+  }
+})
+
+it('初始迁移创建审批表，自定义迁移安装更新时间触发器，注释迁移写入中文说明', async () => {
   const pg = new PGlite({ extensions: { pg_trgm } })
   try {
     const db = drizzle({ client: pg })

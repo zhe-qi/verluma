@@ -3,11 +3,12 @@ import { open, unlink, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { Clock, Effect } from 'effect'
+import { Clock, Effect, Option } from 'effect'
 import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { writeSpreadsheet, readSpreadsheet, type SpreadsheetBatch } from '#infra/spreadsheet'
 import { type TransferPolicy } from '#infra/transfer-policy'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
@@ -22,6 +23,7 @@ import {
 } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { USER_IMPORT_FIELDS, USER_IMPORT_HEADERS, type UserImportIssue } from '@verluma/contract'
+import { listedPassword } from '@verluma/db/password-policy'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { prepareUserProvisioning } from '../users/provisioning.ts'
@@ -190,6 +192,9 @@ const validatePage = Effect.fnUntraced(function* (
   rows: readonly Row[],
 ) {
   const id = job.attemptId!
+  const blocklist = Option.getOrUndefined(
+    yield* Effect.serviceOption(EnvService),
+  )?.passwordBlocklist
   const candidates = rows.map((row) =>
     row.fields.length === USER_IMPORT_HEADERS.length
       ? validateUserImportRow(row.fields, row.line, Boolean(scopeStrategy))
@@ -235,6 +240,12 @@ const validatePage = Effect.fnUntraced(function* (
       return reject(result.field ? 'INVALID_FIELD' : 'COLUMN_COUNT', result)
     }
     const data = result.data
+    if (listedPassword(data.password, blocklist)) {
+      return reject('INVALID_FIELD', {
+        field: 'password',
+        reason: '请避开常见、公开示例或已泄露的密码',
+      })
+    }
     const assignment = checkImportAssignments(
       data,
       byDepartment.get(data.departmentCode),

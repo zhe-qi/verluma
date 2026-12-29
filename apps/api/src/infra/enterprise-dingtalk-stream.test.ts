@@ -68,6 +68,30 @@ function fixture() {
 }
 
 describe('钉钉 Stream 合成传输', () => {
+  it('正常连接四次断开后仍能重新建立连接，取消租约只关闭当前连接', async () => {
+    const f = fixture()
+    const sockets: Socket[] = []
+    f.connect.mockImplementation(() => {
+      const socket = new Socket()
+      sockets.push(socket)
+      setImmediate(() => {
+        socket.dispatchEvent(new Event('open'))
+        if (sockets.length === 5) {
+          f.controller.abort()
+        } else {
+          socket.dispatchEvent(new Event('close'))
+        }
+      })
+      return socket
+    })
+    await f.run(async () => true)
+    expect(sockets).toHaveLength(5)
+    for (const socket of sockets) {
+      expect(socket.close).toHaveBeenCalledOnce()
+      expect(getEventListeners(socket, 'message')).toHaveLength(0)
+    }
+  })
+
   it('固定握手，按企业和事件类型筛选，业务成功后仅回传对应消息 ID', async () => {
     const f = fixture()
     const pending = Promise.withResolvers<boolean>()

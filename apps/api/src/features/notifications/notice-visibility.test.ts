@@ -2,7 +2,7 @@ import { assert, it } from '@effect/vitest'
 import { Deferred, Effect, Fiber, Layer } from 'effect'
 import { beforeAll, vi } from 'vitest'
 
-import { createNotice, publishNotice, revokeNotice } from '#features/notices/service'
+import { createNotice, getNoticeById, publishNotice, revokeNotice } from '#features/notices/service'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
@@ -80,7 +80,7 @@ it.effect('直接发布和草稿发布均在推送前刷新收件人的未读汇
     assert.equal((yield* summary).noticeUnreadCount, 0)
     const direct = yield* createNotice({ ...input, publishNow: true }).pipe(onPublish)
     const draft = yield* createNotice(input)
-    yield* publishNotice(draft.id).pipe(onPublish)
+    yield* publishNotice(draft.id, (yield* getNoticeById(draft.id)).version).pipe(onPublish)
     assert.deepEqual(received, [1, 2])
     yield* revokeNotice(direct.id)
     assert.equal((yield* summary).noticeUnreadCount, 1)

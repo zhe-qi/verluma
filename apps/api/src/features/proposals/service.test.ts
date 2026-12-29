@@ -235,6 +235,8 @@ it.effect.skipIf(!moduleAvailable('approvals') || !moduleAvailable('ai'))(
         ),
       )
     }),
+  // 包含 PGlite 冷启动和多轮真实事务提交、回滚，CI 并发时可能超过默认的 5 秒。
+  { timeout: 20_000 },
 )
 
 it.effect('受控操作默认关闭，停收或配置损坏时也不能创建新提案', () =>

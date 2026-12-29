@@ -1,4 +1,5 @@
 import { evaluateUserPermission } from '@/components/can'
+import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
@@ -50,6 +51,7 @@ export function useExternalNoticeHandoff(
       window.location.pathname === url.pathname &&
       window.location.hash === url.hash &&
       useAuthStore.getState().auth.user?.id === actorId
+    let retryToast: string | number | undefined
     async function open() {
       try {
         const input = OpenNoticeHandoffSchema.parse({ ref: url.hash.slice(9) })
@@ -57,18 +59,36 @@ export function useExternalNoticeHandoff(
         if (current()) {
           apply(result)
         }
-      } catch {
-        if (current()) {
-          toast.warning(m.notices_handoff_invalid())
+      } catch (error) {
+        if (!current()) {
+          return
         }
-      } finally {
-        if (current()) {
-          void navigate({ to: '/system/notices', search: true, hash: '', replace: true })
+        const status = getRequestErrorStatus(error)
+        if (
+          isTransientRequestError(error) ||
+          status === 408 ||
+          status === 429 ||
+          (status && status >= 500)
+        ) {
+          retryToast = toast.error(m.handoff_open_failed(), {
+            duration: Infinity,
+            action: { label: m.common_retry(), onClick: () => current() && void open() },
+          })
+          return
         }
+        toast.warning(m.notices_handoff_invalid())
+      }
+      if (current()) {
+        void navigate({ to: '/system/notices', search: true, hash: '', replace: true })
       }
     }
     void open()
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      if (retryToast !== undefined) {
+        toast.dismiss(retryToast)
+      }
+    }
   }, [actorId, href, navigate])
   useLayoutEffect(() => {
     if (blocked) {

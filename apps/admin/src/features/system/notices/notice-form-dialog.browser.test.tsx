@@ -1,6 +1,7 @@
 import '@/styles/index.css'
 
 import { LayoutProvider } from '@/context/layout-provider'
+import { useAuthStore } from '@/stores/auth-store'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
@@ -82,4 +83,87 @@ test('编辑期间刷新详情保留本地输入和原版本，重新打开才�
   render(null, false)
   render(latest)
   await expect.element(title).toHaveValue(latest.title)
+})
+
+test('旧稿中已不在候选列表的角色可以独立移除，保存时只保留有效目标', async () => {
+  const previous = crypto.randomUUID()
+  const active = crypto.randomUUID()
+  const draft: NoticeDetail = {
+    id: crypto.randomUUID(),
+    version: 'a'.repeat(64),
+    title: '旧公告',
+    content: '正文',
+    status: 'draft',
+    noticeType: 'announcement',
+    targetScope: 'roles',
+    targetDepartmentIds: [],
+    targetRoleIds: [previous, active],
+    isPinned: false,
+    publishedAt: null,
+    revokedAt: null,
+    publisherId: null,
+    publisherName: null,
+    readCount: 0,
+    createdAt: '2026-11-25T00:00:00Z',
+    updatedAt: '2026-11-25T00:00:00Z',
+  }
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const client = new QueryClient()
+  const { auth } = useAuthStore.getState()
+  useAuthStore.setState({
+    auth: {
+      ...auth,
+      user: {
+        id: crypto.randomUUID(),
+        name: '管理员',
+        username: 'manager',
+        avatarUrl: null,
+        departmentName: null,
+        roles: [],
+        permissions: ['role:read', 'notice:write'],
+        isSuperAdmin: false,
+        mustChangePassword: false,
+        twoFactorEnabled: false,
+      },
+    },
+  })
+  let payload: unknown
+  const fetcher = vi.spyOn(window, 'fetch').mockImplementation(async (url, init) => {
+    if ((url instanceof Request ? url.url : String(url)).includes('roles/list')) {
+      return Response.json({ json: { items: [{ id: active, name: '有效角色', code: 'active' }] } })
+    }
+    payload = typeof init?.body === 'string' ? JSON.parse(init.body).json : undefined
+    return Response.json({ json: { ...draft, targetRoleIds: [active] } })
+  })
+  onTestFinished(() => {
+    fetcher.mockRestore()
+    root.unmount()
+    client.clear()
+    useAuthStore.setState({ auth })
+    host.remove()
+  })
+  root.render(
+    <QueryClientProvider client={client}>
+      <LayoutProvider>
+        <NoticeFormDialog
+          open
+          notice={draft}
+          loading={false}
+          failed={false}
+          allowPublishNow={false}
+          onOpenChange={vi.fn<(open: boolean) => void>()}
+          onRetry={vi.fn<() => void>()}
+        />
+      </LayoutProvider>
+    </QueryClientProvider>,
+  )
+  const remove = page.getByRole('button', { name: '移除已选角色 ' + previous })
+  await expect.element(remove).toBeVisible()
+  await remove.click()
+  await page.getByRole('button', { name: '保存草稿' }).click()
+  await expect
+    .poll(() => payload)
+    .toMatchObject({ targetRoleIds: [active], expectedVersion: draft.version })
 })
