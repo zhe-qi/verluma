@@ -732,6 +732,9 @@ async function installAiApi(
               status: mock.card?.executionStatus === 'succeeded' ? 'disabled' : 'active',
               isSuperAdmin: false,
               roleIds: [],
+              departmentIds: [],
+              memberships: [],
+              roleBindings: [],
               roleCodes: MEMBER_PROFILE.roles,
               updatedAt: timestamp,
             },
@@ -1778,6 +1781,9 @@ async function installUserLists(
     status: i >= 11 ? 'disabled' : 'active',
     isSuperAdmin: false,
     roleIds: [],
+    departmentIds: [],
+    memberships: [],
+    roleBindings: [],
     roleCodes: MEMBER_PROFILE.roles,
     updatedAt: timestamp,
   }))
@@ -2194,7 +2200,7 @@ const listPages = [
   {
     path: 'departments',
     rpc: 'departments/list',
-    row: { parentId: null, ancestors: '/', sortOrder: 0 },
+    row: { parentId: null, ancestors: '/', sortOrder: 0, leaders: [] },
   },
   {
     path: 'audit-logs',
@@ -2887,6 +2893,9 @@ async function selectMatchingUsers(page: Page, total = 80) {
     name: '成员' + index,
     isSuperAdmin: false,
     roleIds: [],
+    departmentIds: [],
+    memberships: [],
+    roleBindings: [],
     roleCodes: MEMBER_PROFILE.roles,
     updatedAt: timestamp,
   }))
@@ -3121,6 +3130,9 @@ test('助手筛选后跨页勾选全部稳定 ID，换页可取消，改筛选�
     departmentId,
     isSuperAdmin: false,
     roleIds: [],
+    departmentIds: [],
+    memberships: [],
+    roleBindings: [],
     roleCodes: [],
     updatedAt: timestamp,
   }))

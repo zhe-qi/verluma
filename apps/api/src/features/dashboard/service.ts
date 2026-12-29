@@ -85,8 +85,8 @@ export const getDashboardOverview = Effect.fn('dashboard.overview')(function* (
   const registry = yield* ModuleRegistry
   const viewer = {
     userId: actor.id,
-    departmentId: actor.departmentId,
-    roleIds: actor.roles.map((role) => role.id),
+    departmentIds: actor.departmentIds ?? [],
+    roleIds: [...new Set(actor.roles.map((role) => role.id))],
   }
   const nowMs = yield* Clock.currentTimeMillis
   const window = resolveDashboardWindow(nowMs, input.range)

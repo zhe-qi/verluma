@@ -13,6 +13,7 @@
     "database",
     "auth-and-permissions",
     "---常用能力---",
+    "enterprise-identity",
     "files-and-async",
     "webhooks",
     "multi-tenant",

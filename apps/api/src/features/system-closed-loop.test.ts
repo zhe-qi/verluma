@@ -35,7 +35,7 @@ import { AdminUserSchema, CreateUsersExportInputSchema } from '@verluma/contract
 import {
   accounts,
   auditLogs,
-  departments,
+  departmentLeaders,
   exportJobs,
   loginLogs,
   importJobs,
@@ -184,7 +184,9 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       status: 'active',
       isSuperAdmin: false,
     })
-    await pgDb.insert(userRoles).values({ userId: rdImportManagerId, roleId: managerRoleId })
+    await pgDb
+      .insert(userRoles)
+      .values({ userId: rdImportManagerId, roleId: managerRoleId, departmentId: DEPT_RD_ID })
 
     rdImportManagerActor = {
       id: rdImportManagerId,
@@ -193,10 +195,12 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      subtreeDepartmentIds: [DEPT_RD_ID],
+      departmentIds: [DEPT_RD_ID],
       roles: [
         {
           id: managerRoleId,
+          departmentId: DEPT_RD_ID,
+          subtreeDepartmentIds: [DEPT_RD_ID],
           dataScope: 'DEPT_AND_CHILDREN',
           customDepartmentIds: [],
           scopeOverrides: [],
@@ -565,10 +569,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(updatedProfile.name).toBe('闭环用户已改名')
     expect(updatedProfile.email).toBe('closed_loop_new@verluma.dev')
 
-    // 用同一个 Bearer 预热主体缓存，调岗提交后会话保留，数据范围切换至新部门和下级部门。
+    // 用同一个 Bearer 预热主体缓存，调岗保留会话，原部门授权失效，新部门须明确授权。
     await runWithLayer(
       assignUserRoles({
         id: created.id,
+        departmentId: DEPT_RD_ID,
         addRoleIds: [SEED_IDS.roleDeptManager],
         removeRoleIds: [],
       }),
@@ -588,17 +593,23 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       SEED_IDS.deptRdQa,
     ])
     await runWithLayer(updateUser({ id: created.id, departmentId: DEPT_OPS_ID }))
+    expect(await runWithLayer(readScope)).toBeNull()
+    await runWithLayer(
+      assignUserRoles({
+        id: created.id,
+        departmentId: DEPT_OPS_ID,
+        addRoleIds: [SEED_IDS.roleDeptManager],
+        removeRoleIds: [],
+      }),
+    )
     expect(await runWithLayer(readScope)).toEqual([
       DEPT_OPS_ID,
       SEED_IDS.deptOpsMarketing,
       SEED_IDS.deptOpsService,
     ])
 
-    // 设为部门负责人后再软删，验证释放 username/email 并清空 leaderUserId
-    await pgDb
-      .update(departments)
-      .set({ leaderUserId: created.id })
-      .where(eq(departments.id, DEPT_OPS_ID))
+    // 设为部门负责人后再软删，验证释放 username/email 并解除负责人关系。
+    await pgDb.insert(departmentLeaders).values({ departmentId: DEPT_OPS_ID, userId: created.id })
 
     identitiesBeforeDelete.set(created.id, {
       email: updatedProfile.email,
@@ -612,8 +623,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(deletedUser?.username).not.toBe('closed-loop-user')
     expect(deletedUser?.email).not.toBe('closed_loop_new@verluma.dev')
 
-    const [opsDept] = await pgDb.select().from(departments).where(eq(departments.id, DEPT_OPS_ID))
-    expect(opsDept?.leaderUserId).toBeNull()
+    const leaders = await pgDb
+      .select()
+      .from(departmentLeaders)
+      .where(eq(departmentLeaders.userId, created.id))
+    expect(leaders).toHaveLength(0)
 
     // 批量停用与批量删除
     const u1 = AdminUserSchema.parse(
@@ -726,21 +740,20 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
     expect(membersAfter.items.some((m) => m.id === MEMBER_USER_ID)).toBe(false)
   })
 
-  it('部门负责人 leaderUserId：更新后列表返回 leaderUserId 与 leaderUserName', async () => {
+  it('更新部门负责人后列表返回负责人 ID 和显示名称', async () => {
     await runWithLayer(
       updateDepartment({
         id: DEPT_RD_ID,
         name: '研发部',
         sortOrder: 10,
         status: 'active',
-        leaderUserId: MEMBER_USER_ID,
+        leaderUserIds: [MEMBER_USER_ID],
       }),
     )
 
     const deptList = await runWithLayer(listDepartments({}))
     const rdDept = deptList.items.find((d) => d.id === DEPT_RD_ID)
-    expect(rdDept?.leaderUserId).toBe(MEMBER_USER_ID)
-    expect(rdDept?.leaderUserName).toBe('研发成员')
+    expect(rdDept?.leaders).toEqual([{ id: MEMBER_USER_ID, name: '研发成员' }])
     expect(DEPT_ROOT_ID).toBeTruthy()
   })
 
@@ -1086,15 +1099,17 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
       departmentId: DEPT_RD_ID,
       isSuperAdmin: false,
       isDisabled: false,
-      subtreeDepartmentIds: [DEPT_RD_ID],
+      departmentIds: [DEPT_RD_ID],
       roles: [
         {
           id: SEED_IDS.roleDeptManager,
+          departmentId: DEPT_RD_ID,
+          subtreeDepartmentIds: [DEPT_RD_ID],
           dataScope: 'DEPT_AND_CHILDREN',
           customDepartmentIds: [],
           scopeOverrides: [],
           code: 'dept_manager',
-          permissions: ['dict:read', 'param:read', 'resource:read', 'resource:write'],
+          permissions: ['resource:read', 'resource:write'],
         },
       ],
     }

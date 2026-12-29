@@ -1,9 +1,9 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { userDepartmentId } from '#shared/scope-strategy'
+import { userDepartmentIds } from '#shared/scope-strategy'
 import { usersListWhere } from '#shared/users-list-filters'
 import { dateToInstant } from '@verluma/db/columns'
 import { users } from '@verluma/db/schema'
@@ -11,7 +11,12 @@ import { users } from '@verluma/db/schema'
 function visibleUsers(scope: DataScopePlan) {
   return and(
     isNull(users.deletedAt),
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartmentId }),
+    toScopeSql(scope, {
+      ownerIdCol: users.id,
+      // 账号状态提案要求全部有效任职都在本次操作的交集内。无任职不能用空集合绕过。
+      departmentFilter: (ids) =>
+        sql`(${userDepartmentIds} <> '[]'::jsonb and ${userDepartmentIds} <@ to_jsonb(${sql.param(ids)}::uuid[]))`,
+    }),
   )
 }
 
@@ -58,7 +63,7 @@ export const disabledUserIdsRepo = Effect.fnUntraced(function* (
     d
       .select({ id: users.id, protected: users.isSuperAdmin })
       .from(users)
-      .where(usersListWhere({ departmentId, status: 'disabled' }, scope))
+      .where(and(usersListWhere({ departmentId, status: 'disabled' }, scope), visibleUsers(scope)))
       .orderBy(users.id)
       .limit(101),
   )

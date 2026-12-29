@@ -1,30 +1,41 @@
-import { and, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import type { ApprovalOrganizationRegistration } from '#shared/approval-bindings'
-import { departments, userDepartments } from '@verluma/db/schema'
+import { departmentLeaders, departments, userDepartments, users } from '@verluma/db/schema'
 
-const eligibleDepartment = and(eq(departments.status, 'active'), isNull(departments.deletedAt))
+const eligibleLeader = and(
+  eq(userDepartments.isPrimary, true),
+  eq(departments.status, 'active'),
+  isNull(departments.deletedAt),
+  eq(users.status, 'active'),
+  isNull(users.deletedAt),
+)
 
 export const departmentApprovalOrganization: ApprovalOrganizationRegistration = {
   leaders: Effect.fn('departments.approvalLeaders')(function* (applicantId: string) {
     const db = yield* DbService
-    const [row] = yield* db.use((d) =>
+    const rows = yield* db.use((d) =>
       d
-        .select({ leaderId: departments.leaderUserId })
+        .select({ leaderId: departmentLeaders.userId })
         .from(userDepartments)
         .innerJoin(departments, eq(departments.id, userDepartments.departmentId))
-        .where(and(eq(userDepartments.userId, applicantId), eligibleDepartment))
-        .for('share', { of: [userDepartments, departments] }),
+        .innerJoin(departmentLeaders, eq(departmentLeaders.departmentId, departments.id))
+        .innerJoin(users, eq(users.id, departmentLeaders.userId))
+        .where(and(eq(userDepartments.userId, applicantId), eligibleLeader))
+        .orderBy(asc(departmentLeaders.userId))
+        .for('share', { of: [userDepartments, departments, departmentLeaders] }),
     )
-    return row?.leaderId ? [row.leaderId] : []
+    return rows.map(({ leaderId }) => leaderId)
   }),
   matchesLeaderSql: (applicantId, leaderId) => sql`exists (
     select 1 from ${userDepartments}
     inner join ${departments} on ${departments.id} = ${userDepartments.departmentId}
+    inner join ${departmentLeaders} on ${departmentLeaders.departmentId} = ${departments.id}
+    inner join ${users} on ${users.id} = ${departmentLeaders.userId}
     where ${userDepartments.userId} = ${applicantId}
-      and ${departments.leaderUserId} = ${leaderId}::uuid
-      and ${eligibleDepartment}
+      and ${departmentLeaders.userId} = ${leaderId}::uuid
+      and ${eligibleLeader}
   )`,
 }

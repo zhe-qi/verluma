@@ -9,12 +9,15 @@ import { appError } from './errors.ts'
 export function projectMembership(userId: SQL) {
   return (
     scopeStrategy?.membership(userId) ?? {
+      userDepartmentIds: sql<string[]>`'[]'::jsonb`,
+      userMemberships: sql<{ id: string; name: string; code: string }[]>`'[]'::jsonb`,
       userDepartmentId: sql<string | null>`null::uuid`,
       userDepartment: sql<{ id: string; name: string; code: string } | null>`null::jsonb`,
     }
   )
 }
-export const { userDepartmentId, userDepartment } = projectMembership(sql`${users}.id`)
+export const { userDepartmentId, userDepartment, userDepartmentIds, userMemberships } =
+  projectMembership(sql`${users}.id`)
 
 export function departmentMembers(departmentIds: SQL) {
   return scopeStrategy?.departmentMembers(departmentIds) ?? sql`select null::uuid where false`
@@ -39,8 +42,21 @@ export const loadRoleDepartmentIds = (ids: readonly string[]) =>
 export const setRoleDepartments = (id: string, ids: readonly string[]) =>
   scopeStrategy?.setRoleDepartments(id, ids) ??
   (ids.length ? appError('VALIDATION_ERROR', undefined, { why: '未安装部门模块' }) : Effect.void)
+export const setUserDepartments = (
+  id: string,
+  primaryId: string | null,
+  departmentIds: readonly string[],
+) => {
+  const ids = [...new Set(departmentIds)]
+  if (primaryId === null ? ids.length > 0 : !ids.includes(primaryId)) {
+    return appError('VALIDATION_ERROR', undefined, { why: '有任职时必须明确唯一主部门' })
+  }
+  return (
+    scopeStrategy?.setUserDepartments(id, primaryId, ids) ??
+    (ids.length ? appError('VALIDATION_ERROR', undefined, { why: '未安装部门模块' }) : Effect.void)
+  )
+}
 export const setUserDepartment = (id: string, departmentId: string | null) =>
-  scopeStrategy?.setUserDepartment(id, departmentId) ??
-  (departmentId ? appError('VALIDATION_ERROR', undefined, { why: '未安装部门模块' }) : Effect.void)
+  setUserDepartments(id, departmentId, departmentId ? [departmentId] : [])
 export const clearDepartmentsLeadersRepo = (ids: readonly string[]) =>
   scopeStrategy?.removeUsers(ids) ?? Effect.void

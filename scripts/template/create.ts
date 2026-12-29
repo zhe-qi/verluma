@@ -252,7 +252,11 @@ const create = Effect.gen(function* () {
       throw new Error('未生成初始迁移')
     }
     const guards = renderInitialGuards(
-      await readFile(join(import.meta.dirname, 'initial-guards.sql'), 'utf8'),
+      projectTemplateFile(
+        'scripts/template/initial-guards.sql',
+        await readFile(join(import.meta.dirname, 'initial-guards.sql')),
+        selected,
+      ).toString('utf8'),
       guardExemptTables(selected),
     )
     const initialSql = join(migrations, initial, 'migration.sql')

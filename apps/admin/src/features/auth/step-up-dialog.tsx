@@ -9,6 +9,7 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { enterpriseStepUpLabels } from '@/config/enterprise-identity.gen'
 import { authClient, supportsPasskeys } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
@@ -21,6 +22,7 @@ import { toast } from 'sonner'
 import type { StepUpInput } from '@verluma/contract'
 
 const labels = new Map([
+  ...enterpriseStepUpLabels,
   ['users.create', m.users_create],
   ['users.assignRoles', m.users_assign_roles],
   ['users.remove', m.users_delete_title],

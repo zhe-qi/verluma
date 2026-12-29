@@ -14,6 +14,7 @@ export const proposals = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'restrict' }),
     departmentId: uuid('department_id'),
+    authorityHash: text('authority_hash').notNull(),
     source: text('source', { enum: ['embedded', 'external'] }).notNull(),
     client: text('client').notNull(),
     callId: text('call_id').notNull(),

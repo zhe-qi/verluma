@@ -45,7 +45,7 @@ function CachedRouteOutlet() {
   const matchedPathname = activeChildMatch?.pathname
   const currentKey = matchedPathname ? normalizeTabKey(matchedPathname) : ''
   const standalonePage = activeChildMatch?.staticData.standalonePage
-  const activeOnly = Boolean(standalonePage)
+  const activeOnly = Boolean(standalonePage || activeChildMatch?.staticData.activeOnly)
   const currentTitle =
     standalonePage?.title() ?? (currentKey ? resolveTabMeta(currentKey).title : '')
   const currentRouteId = activeChildMatch?.routeId ?? ''

@@ -1,8 +1,8 @@
-import { and, eq, isNull, type AnyRelations } from 'drizzle-orm'
+import { eq, type AnyRelations } from 'drizzle-orm'
 
 import type { SeedDb } from '../seed-types.ts'
 import type { SEED_IDS } from '../seed.ts'
-import { departments, userDepartments } from './departments.ts'
+import { departmentLeaders, departments, userDepartments } from './departments.ts'
 
 export async function seedDepartments<TRelations extends AnyRelations>(
   tx: SeedDb<TRelations>,
@@ -129,10 +129,14 @@ export async function seedDepartmentLeader<R extends AnyRelations>(
   id: string,
   userId: string,
 ) {
-  await tx
-    .update(departments)
-    .set({ leaderUserId: userId })
-    .where(and(eq(departments.id, id), isNull(departments.leaderUserId)))
+  const existing = await tx
+    .select({ id: departmentLeaders.userId })
+    .from(departmentLeaders)
+    .where(eq(departmentLeaders.departmentId, id))
+    .limit(1)
+  if (!existing.length) {
+    await tx.insert(departmentLeaders).values({ departmentId: id, userId }).onConflictDoNothing()
+  }
 }
 
 export const departmentAuditExample = {

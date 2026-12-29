@@ -14,7 +14,12 @@ import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
 import { reauthorizeActor } from '#shared/principal-loader'
-import { createRowAccessCheck, evaluateGrantAuthority, prepareGrantActor } from '#shared/scope-plan'
+import {
+  createRowAccessCheck,
+  evaluateGrantAuthority,
+  prepareGrantActor,
+  requiresDepartment,
+} from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { USER_IMPORT_FIELDS, USER_IMPORT_HEADERS, type UserImportIssue } from '@verluma/contract'
 
@@ -54,7 +59,9 @@ function checkImportAssignments(
   roles: ReadonlyMap<string, ImportRole>,
   canView: ReturnType<typeof createRowAccessCheck>,
   grantActor: ReturnType<typeof prepareGrantActor>,
-): RowIssue | { departmentId: string | null; roleIds: string[] } {
+):
+  | RowIssue
+  | { departmentId: string | null; grants: { roleId: string; departmentId: string | null }[] } {
   if (!scopeStrategy && data.departmentCode) {
     return { field: 'departmentCode', reason: '当前未启用部门，请留空' }
   }
@@ -65,12 +72,13 @@ function checkImportAssignments(
   if (!canView({ departmentId })) {
     return { field: 'departmentCode', reason: '无权在该数据范围内导入用户' }
   }
-  const roleIds = []
+  const grants = []
   for (const code of data.roleCodes) {
     const role = roles.get(code)
     if (!role) {
       return { field: 'roleCodes', reason: '角色编码不存在或已停用' }
     }
+    const targetDepartmentId = requiresDepartment(role) ? departmentId : null
     const decision = evaluateGrantAuthority(
       grantActor,
       {
@@ -78,16 +86,16 @@ function checkImportAssignments(
         permissions: role.permissions,
         scopeOverrides: role.scopeOverrides,
         customDepartmentIds: role.customDepartmentIds,
-        targetDepartmentId: departmentId,
+        targetDepartmentId,
       },
       'user:write',
     )
     if (!decision.allowed) {
       return { field: 'roleCodes', reason: decision.reason }
     }
-    roleIds.push(role.id)
+    grants.push({ roleId: role.id, departmentId: targetDepartmentId })
   }
-  return { departmentId, roleIds }
+  return { departmentId, grants }
 }
 
 export const invalidValidation = () =>

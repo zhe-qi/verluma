@@ -32,6 +32,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import { type Role, type RoleMember } from '@verluma/contract'
+import { requiresDepartment } from '@verluma/contract/permissions'
 
 interface RoleMembersDrawerProps {
   readonly role: Role | null
@@ -88,7 +89,10 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const total = listQuery.data?.pagination.total ?? 0
   const totalPages = listQuery.data?.pagination.totalPages ?? 0
-  const allSelected = items.length > 0 && items.every((member) => selectedIds.includes(member.id))
+  const departmentRole = requiresDepartment(role)
+  const removable = items.filter((member) => member.hasManualGlobalGrant)
+  const allSelected =
+    removable.length > 0 && removable.every((member) => selectedIds.includes(member.id))
 
   const removeMutation = useMutation({
     mutationFn: (userIds: string[]) => orpcClient.roles.removeMembers({ id: role.id, userIds }),
@@ -106,7 +110,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   }
 
   function toggleAll(checked: boolean) {
-    const pageIds = items.map((member) => member.id)
+    const pageIds = removable.map((member) => member.id)
     setSelectedIds((prev) => updateSelectedIds(prev, pageIds, checked))
   }
 
@@ -116,8 +120,11 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       header: () => (
         <Checkbox
           aria-label={m.roles_select_all_members()}
+          disabled={!removable.length}
           checked={allSelected}
-          indeterminate={!allSelected && items.some((member) => selectedIds.includes(member.id))}
+          indeterminate={
+            !allSelected && removable.some((member) => selectedIds.includes(member.id))
+          }
           onCheckedChange={(value) => toggleAll(Boolean(value))}
         />
       ),
@@ -125,7 +132,8 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       cell: ({ row }) => (
         <Checkbox
           aria-label={m.roles_select_member({ name: row.original.name })}
-          checked={selectedIds.includes(row.original.id)}
+          disabled={!row.original.hasManualGlobalGrant}
+          checked={row.original.hasManualGlobalGrant && selectedIds.includes(row.original.id)}
           onCheckedChange={(value) => toggleMember(row.original.id, Boolean(value))}
         />
       ),
@@ -177,7 +185,10 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
               label={m.roles_remove_member()}
               icon={UserMinus}
               tone="destructive"
-              disabled={removeMutation.isPending}
+              disabled={!row.original.hasManualGlobalGrant || removeMutation.isPending}
+              disabledReason={
+                !row.original.hasManualGlobalGrant ? m.roles_indirect_grant() : undefined
+              }
               onClick={() => removeMutation.mutate([row.original.id])}
             />
           </Can>
@@ -190,6 +201,11 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
 
   return (
     <div className="space-y-3">
+      {departmentsInstalled && (
+        <p className="text-muted-foreground text-sm">
+          {departmentRole ? m.roles_department_grants_hint() : m.roles_global_grants_hint()}
+        </p>
+      )}
       <div data-slot="list-toolbar" className="flex flex-wrap items-center justify-between gap-2">
         <TableSearchInput
           value={keyword}
@@ -200,7 +216,12 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
         <div className="flex flex-wrap items-center gap-2">
           <ListTableDisplayControl display={display} />
           <Can permission="role:write">
-            <Button size="lg" variant="outline" onClick={() => setAddOpen(true)}>
+            <Button
+              size="lg"
+              variant="outline"
+              disabled={departmentRole || role.status !== 'active'}
+              onClick={() => setAddOpen(true)}
+            >
               <UserPlus />
               {m.roles_add_members()}
             </Button>
@@ -302,14 +323,6 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
     enabled: open,
   })
 
-  const membersQuery = useQuery({
-    ...orpc.roles.listMembers.queryOptions({
-      input: { id: role.id, page: 1, pageSize: 100 },
-    }),
-    enabled: open,
-  })
-
-  const existingIds = new Set((membersQuery.data?.items ?? EMPTY_ARRAY).map((member) => member.id))
   const items = usersQuery.data?.items ?? EMPTY_ARRAY
   const totalPages = usersQuery.data?.pagination.totalPages ?? 0
 
@@ -365,7 +378,13 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
               </p>
             ) : (
               items.map((user) => {
-                const alreadyMember = existingIds.has(user.id)
+                const alreadyMember = user.roleBindings.some(
+                  (grant) =>
+                    grant.roleId === role.id &&
+                    grant.departmentId === null &&
+                    grant.source === 'manual' &&
+                    grant.sourceId === 'manual',
+                )
                 return (
                   <label
                     key={user.id}

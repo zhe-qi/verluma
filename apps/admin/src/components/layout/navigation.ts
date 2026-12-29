@@ -1,5 +1,5 @@
 import { evaluateUserPermission } from '@/components/can'
-import { type AdminAuthProfile } from '@/stores/auth-store'
+import { isLocalSuperAdmin, type AdminAuthProfile } from '@/stores/auth-store'
 
 import { type NavCollapsible, type NavGroup, type NavItem, type NavLink } from './types'
 
@@ -72,6 +72,9 @@ export function filterNavItems(
   const result: NavItem[] = []
   for (const item of items) {
     if (item.devOnly && isProd) {
+      continue
+    }
+    if (item.localSuperAdminOnly && !isLocalSuperAdmin(user)) {
       continue
     }
     if (!evaluateUserPermission(user, item.permission)) {

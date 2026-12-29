@@ -47,6 +47,7 @@ import { makeSessionStore, SessionStoreService } from './session-store.ts'
 const SESSION_LIFETIME_SECONDS = 7 * 24 * 60 * 60
 const SESSION_UPDATE_AGE_SECONDS = 24 * 60 * 60
 const DBSC_LOGIN_PATHS = new Set([
+  '/enterprise/complete',
   '/sign-in/username',
   '/passkey/verify-authentication',
   '/two-factor/verify-totp',
@@ -83,9 +84,9 @@ export interface AuthContribution {
   readonly protocolPaths: readonly string[]
   readonly route: (
     path: string,
-  ) => 'public' | 'protocol' | 'browser' | 'consent' | 'authorize' | 'blocked' | undefined
+  ) => 'public' | 'protocol' | 'browser' | 'consent' | 'authorize' | 'login' | 'blocked' | undefined
   readonly adapt: (base: DBAdapter, db: Pick<DbServiceShape['adapterDb'], 'update'>) => DBAdapter
-  readonly verifier: (auth: {
+  readonly verifier?: (auth: {
     options: BetterAuthOptions
     $context: Promise<
       Pick<Awaited<Auth['$context']>, 'baseURL' | 'getPlugin'> & DpopReplayAuthContext
@@ -263,6 +264,12 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
       Effect.gen(function* () {
         const dbService = yield* DbService
         const clock = yield* Clock.Clock
+        if (
+          extension &&
+          Object.keys(extension.schema).some((key) => Object.hasOwn(authSchema, key))
+        ) {
+          throw new Error('认证扩展不能覆盖核心认证模型')
+        }
         const schema = { ...authSchema, ...extension?.schema }
         const db = dbService.createAdapterDb(authRelations(schema))
         const maybeSessionStore = yield* Effect.serviceOption(SessionStoreService)
@@ -297,13 +304,23 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         async function verifyCredentialAndLockUser(
           tx: AuthDb,
           userId: string,
-          verifyOptions?: { readonly checkPasskey?: boolean; readonly login?: boolean },
+          verifyOptions?: {
+            readonly checkPasskey?: boolean
+            readonly login?: boolean
+            readonly challenge?: boolean
+          },
         ) {
           const state = authRequestContext.getStore()
           const credential = state?.credential
+          const enterprise = state?.enterpriseLogin
+          if (verifyOptions?.login && enterprise && !(await enterprise.verify(tx, userId))) {
+            throw invalidPassword()
+          }
           const [user] = await tx
             .select({
               sessionEpoch: users.sessionEpoch,
+              enterpriseManaged: users.enterpriseManaged,
+              isSuperAdmin: users.isSuperAdmin,
               twoFactorEnabled: users.twoFactorEnabled,
               mustChangePassword: users.mustChangePassword,
             })
@@ -318,6 +335,19 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
               code: 'ACCOUNT_DISABLED',
               message: '账号已被禁用或已删除',
             })
+          }
+          // 托管账号每次登录必须复核外部来源，企业登录也不能代替应急管理员的本地凭据。
+          if (
+            verifyOptions?.login &&
+            (enterprise
+              ? user.isSuperAdmin ||
+                enterprise.twoFactorEnabled !== user.twoFactorEnabled ||
+                (user.twoFactorEnabled &&
+                  !verifyOptions.challenge &&
+                  credential?.kind !== 'two-factor')
+              : user.enterpriseManaged)
+          ) {
+            throw invalidPassword()
           }
           if (verifyOptions?.login) {
             const version = state?.loginVersion
@@ -366,7 +396,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           ) {
             throw new APIError('CONFLICT', { message: '两步验证设置已变更，请重新登录' })
           }
-          if (credential) {
+          if (credential && !(enterprise && credential.kind === 'two-factor')) {
             const [account] = await tx
               .select({ password: accounts.password })
               .from(accounts)
@@ -588,13 +618,16 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 }
               }
               const credential = authRequestContext.getStore()?.credential
-              // 第一步的临时会话与随后写入的登录挑战都必须绑定已校验的密码版本。
+              // 第一步与随后的登录挑战均绑定账号代次及对应的凭据证明。
+              const login = authRequestContext.getStore()
               const loginChallenge =
                 input.model === 'verification' &&
-                credential?.kind === 'username' &&
                 typeof input.data.identifier === 'string' &&
                 input.data.identifier.startsWith('2fa-') &&
-                input.data.value === credential.userId
+                (login?.enterpriseLogin
+                  ? input.data.identifier.startsWith('2fa-enterprise-') &&
+                    input.data.value === login.loginVersion?.userId
+                  : credential?.kind === 'username' && input.data.value === credential.userId)
               if (input.model !== 'passkey' && input.model !== 'session' && !loginChallenge) {
                 return base.create<T, R>(input)
               }
@@ -612,6 +645,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                   await verifyCredentialAndLockUser(tx, userId, {
                     checkPasskey: input.model === 'passkey',
                     login: input.model === 'session' || loginChallenge,
+                    challenge: loginChallenge,
                   })
                 }
                 if (input.model === 'passkey') {
@@ -679,6 +713,11 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
         }
 
         const secondFactor = twoFactor({ issuer: 'Verluma' })
+        // 无密码模式仅在首次绑定的锁内调用。其余端点保留原有口令校验和原始请求 schema。
+        const managedEnable =
+          extension?.route('/enterprise/complete') === 'login'
+            ? twoFactor({ issuer: 'Verluma', allowPasswordless: true }).endpoints.enableTwoFactor
+            : undefined
         const { verifyTOTP, disableTwoFactor, enableTwoFactor } = secondFactor.endpoints
         // 登录挑战由 SDK 独立核销。已登录的启用、确认与关闭在同一连接锁定原会话并更新凭据。
         async function withEnrollment<A>(
@@ -705,6 +744,9 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                     eq(users.status, 'active'),
                     isNull(users.deletedAt),
                     eq(users.mustChangePassword, false),
+                    state.managedEnrollment
+                      ? and(eq(users.enterpriseManaged, true), eq(users.twoFactorEnabled, false))
+                      : undefined,
                   ),
                 )
                 .for('update')
@@ -816,7 +858,18 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           // 认证凭证插件：`bearer()` 支持 REST Bearer、`username()` 支持用户名登录、
           // `twoFactor()` 启用 TOTP 两步验证；OpenAPI 插件仅非生产环境挂载，供 Scalar `/doc` 聚合 schema。
           plugins: [
-            rest,
+            {
+              ...rest,
+              hooks: {
+                ...rest.hooks,
+                after: rest.hooks.after.map((hook) => ({
+                  ...hook,
+                  matcher: () =>
+                    !authRequestContext.getStore()?.enterpriseLogin &&
+                    !authRequestContext.getStore()?.managedEnrollment,
+                })),
+              },
+            },
             username({
               maxUsernameLength: 32,
               usernameValidator: (value) => UsernameSchema.safeParse(value).success,
@@ -829,7 +882,11 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
                 ...secondFactor.endpoints,
                 enableTwoFactor: Object.assign(
                   (...args: Parameters<typeof enableTwoFactor>) =>
-                    withEnrollment(args[0]?.context, () => enableTwoFactor(...args)),
+                    withEnrollment(args[0]?.context, () =>
+                      managedEnable && authRequestContext.getStore()?.managedEnrollment
+                        ? managedEnable(...args)
+                        : enableTwoFactor(...args),
+                    ),
                   { path: enableTwoFactor.path, options: enableTwoFactor.options },
                 ),
                 verifyTOTP: Object.assign(
@@ -1039,7 +1096,7 @@ export class AuthService extends Context.Service<AuthService, AuthServiceShape>(
           ...(extension && {
             discoveryPaths: extension.discoveryPaths,
             protocolPaths: extension.protocolPaths,
-            verifyMcpToken: extension.verifier(auth),
+            ...(extension.verifier && { verifyMcpToken: extension.verifier(auth) }),
           }),
           handler: (request, context = Context.empty()) => {
             const state: AuthRequestState = { context }

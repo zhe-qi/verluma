@@ -82,7 +82,9 @@ export const AuthMeOutputSchema = z.object({
     .boolean()
     .optional()
     .meta({ description: '当前登录策略是否强制开启两步验证' }),
-  user: AuthUserSchema.meta({ description: '当前登录用户信息' }),
+  user: AuthUserSchema.extend({
+    enterpriseManaged: z.boolean().optional().meta({ description: '账号是否由企业身份来源托管' }),
+  }).meta({ description: '当前登录用户信息' }),
   department: AuthDepartmentSchema.nullable().meta({
     description: '所属部门摘要，未安装部门模块时为 null',
   }),

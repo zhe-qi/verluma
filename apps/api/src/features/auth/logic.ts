@@ -29,6 +29,7 @@ export interface AuthMeProfileSource {
 /** 已认证主体的最小切片：超管标记与角色权限集合 */
 export interface AuthMeActorSource {
   readonly isSuperAdmin: boolean
+  readonly enterpriseManaged?: boolean
   readonly roles: ReadonlyArray<{
     readonly code: string
     readonly permissions: readonly AuthMeOutput['permissions'][number][]
@@ -57,7 +58,10 @@ export function toAuthMe(
   evaluatedPermissions?: readonly AuthMeOutput['permissions'][number][],
 ): AuthMeOutput {
   return {
-    user: toAuthUser(profile.user),
+    user: {
+      ...toAuthUser(profile.user),
+      ...(actor.enterpriseManaged && { enterpriseManaged: true }),
+    },
     department: profile.department
       ? {
           id: profile.department.id,
@@ -65,7 +69,7 @@ export function toAuthMe(
           name: profile.department.name,
         }
       : null,
-    roles: actor.roles.map((role) => role.code),
+    roles: [...new Set(actor.roles.map((role) => role.code))],
     permissions:
       evaluatedPermissions !== undefined
         ? [...evaluatedPermissions]

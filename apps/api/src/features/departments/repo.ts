@@ -1,16 +1,4 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  exists,
-  getColumns,
-  inArray,
-  isNull,
-  notExists,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, asc, desc, eq, exists, inArray, isNull, notExists, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
@@ -23,11 +11,13 @@ import {
   DEPARTMENT_PATCH_FIELDS,
   pickProvidedPatch,
   type CreateDepartmentInput,
+  type Department,
   type ListDepartmentLevelInput,
   type ListDepartmentsInput,
   type UpdateDepartmentInput,
 } from '@verluma/contract'
 import {
+  departmentLeaders,
   departments,
   roleDepartments,
   roles,
@@ -38,7 +28,13 @@ import {
 
 import { visibleUsers } from './scope-strategy.ts'
 
-const LEADER_JOIN = and(eq(departments.leaderUserId, users.id), isNull(users.deletedAt))
+// 在每个部门内聚合，保证负责人数量不会改变分页或树节点个数。
+const leaders = sql<Department['leaders']>`coalesce((
+  select jsonb_agg(jsonb_build_object('id', u.id, 'name', u.name) order by u.id)
+  from ${departmentLeaders} dl
+  join ${users} u on dl.user_id = u.id
+  where dl.department_id = ${departments}.id and u.deleted_at is null
+), '[]'::jsonb)`
 const childDepartment = alias(departments, 'child_department')
 
 export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepartmentsInput) {
@@ -55,9 +51,8 @@ export const listDepartmentsRepo = Effect.fnUntraced(function* (input: ListDepar
   )
   return yield* db.use((d) => {
     const query = d
-      .select({ department: departments, leaderUserName: users.name })
+      .select({ department: departments, leaders })
       .from(departments)
-      .leftJoin(users, LEADER_JOIN)
       .where(whereClause)
       .orderBy(asc(departments.ancestors), asc(departments.sortOrder), asc(departments.id))
     return input.limit === undefined ? query : query.limit(input.limit + 1)
@@ -76,7 +71,7 @@ export const listDepartmentLevelRepo = Effect.fnUntraced(function* ({
     const query = d
       .select({
         department: departments,
-        leaderUserName: users.name,
+        leaders,
         hasChildren: exists(
           d
             .select({ id: childDepartment.id })
@@ -87,53 +82,61 @@ export const listDepartmentLevelRepo = Effect.fnUntraced(function* ({
         ).mapWith(Boolean),
       })
       .from(departments)
-      .leftJoin(users, LEADER_JOIN)
       .where(and(isNull(departments.deletedAt), parentFilter))
       .orderBy(asc(departments.sortOrder), asc(departments.id))
     return limit === undefined ? query : query.limit(limit)
   })
 })
 
-function leaderMembership(d: DrizzleDb, leaderId: string) {
-  return d
-    .select({ departmentId: userDepartments.departmentId })
-    .from(userDepartments)
-    .where(eq(userDepartments.userId, leaderId))
-    .for('share')
-}
-
-function departmentLeaderName(d: DrizzleDb) {
-  const query = d.select({ name: users.name }).from(users).where(LEADER_JOIN)
-  return sql<string | null>`(${query})`
-}
-
-export const findLeaderDepartmentIdRepo = Effect.fnUntraced(function* (leaderId: string) {
+// 使用获取用户锁后的新快照，防止等待期间候选人被调岗、停用或删除。
+export const findLeaderCandidatesRepo = Effect.fnUntraced(function* (ids: readonly string[]) {
+  if (ids.length === 0) {
+    return []
+  }
   const db = yield* DbService
-  const [row] = yield* db.use((d) => leaderMembership(d, leaderId))
-  return row?.departmentId ?? null
+  return yield* db.use((d) =>
+    d
+      .select({ id: users.id, name: users.name, departmentId: departments.id })
+      .from(users)
+      .leftJoin(
+        userDepartments,
+        and(eq(userDepartments.userId, users.id), eq(userDepartments.isPrimary, true)),
+      )
+      .leftJoin(
+        departments,
+        and(
+          eq(departments.id, userDepartments.departmentId),
+          isNull(departments.deletedAt),
+          eq(departments.status, 'active'),
+        ),
+      )
+      .where(and(inArray(users.id, ids), eq(users.status, 'active'), isNull(users.deletedAt)))
+      .orderBy(asc(users.id)),
+  )
 })
 
-export const lockDepartmentByIdRepo = Effect.fnUntraced(function* (
-  id: string,
-  candidateId?: string | null,
-) {
+export const lockDepartmentByIdRepo = Effect.fnUntraced(function* (id: string) {
   const db = yield* DbService
-  const [row] = yield* db.use((d) =>
+  const [department] = yield* db.use((d) =>
     d
-      .select({
-        department: departments,
-        // 并发更换负责人时，LEFT JOIN 可能保留旧姓名。标量子查询按锁定行的负责人 ID 取值。
-        leaderUserName: departmentLeaderName(d),
-        // 用户锁等待结束后，再用这条新语句读取候选人归属。
-        candidateDepartmentId: candidateId
-          ? sql<string | null>`(${leaderMembership(d, candidateId)})`
-          : sql<null>`null`,
-      })
+      .select()
       .from(departments)
       .where(and(eq(departments.id, id), isNull(departments.deletedAt)))
       .for('update'),
   )
-  return row ?? null
+  if (!department) {
+    return null
+  }
+  // 等待部门行锁后另起一条查询，审计前值必须看到上次提交的全部负责人。
+  const current = yield* db.use((d) =>
+    d
+      .select({ id: users.id, name: users.name })
+      .from(departmentLeaders)
+      .innerJoin(users, eq(departmentLeaders.userId, users.id))
+      .where(and(eq(departmentLeaders.departmentId, id), isNull(users.deletedAt)))
+      .orderBy(asc(users.id)),
+  )
+  return { department, leaders: current }
 })
 
 /**
@@ -157,15 +160,14 @@ export const findDepartmentForShareRepo = Effect.fnUntraced(function* (id: strin
 /** 先按 ID 锁操作者和候选人，再锁操作者全部未软删角色。KEY SHARE 无法阻止停用账号。 */
 export const lockDepartmentUsersRepo = Effect.fnUntraced(function* (
   actorId: string,
-  leaderUserId: string | null | undefined,
+  leaderUserIds: readonly string[],
 ) {
   const db = yield* DbService
-  const hasLeader = typeof leaderUserId === 'string'
-  const rows = yield* db.use((d) =>
+  yield* db.use((d) =>
     d
-      .select({ id: users.id, status: users.status, deletedAt: users.deletedAt })
+      .select({ id: users.id })
       .from(users)
-      .where(inArray(users.id, hasLeader ? [actorId, leaderUserId] : [actorId]))
+      .where(inArray(users.id, [actorId, ...leaderUserIds]))
       .orderBy(asc(users.id))
       .for('share'),
   )
@@ -178,19 +180,43 @@ export const lockDepartmentUsersRepo = Effect.fnUntraced(function* (
       .orderBy(asc(roles.id))
       .for('share', { of: roles }),
   )
-  const leader = rows.find((row) => row.id === leaderUserId)
-  return leader?.status === 'active' && leader.deletedAt === null ? leader.id : null
 })
 
-/** 写入时投影负责人姓名，和列表共用未软删除的关联条件。 */
-function departmentReturning(d: DrizzleDb) {
-  return { ...getColumns(departments), leaderUserName: departmentLeaderName(d) }
-}
+/** 持有部门锁时增删负责人差集，保留未变的关系。 */
+const setLeaders = Effect.fnUntraced(function* (
+  departmentId: string,
+  before: Department['leaders'],
+  after: Department['leaders'],
+) {
+  const db = yield* DbService
+  const previous = new Set(before.map(({ id }) => id))
+  const next = new Set(after.map(({ id }) => id))
+  const removed = [...previous.difference(next)]
+  const added = [...next.difference(previous)]
+  if (removed.length) {
+    yield* db.use((d) =>
+      d
+        .delete(departmentLeaders)
+        .where(
+          and(
+            eq(departmentLeaders.departmentId, departmentId),
+            inArray(departmentLeaders.userId, removed),
+          ),
+        ),
+    )
+  }
+  if (added.length) {
+    yield* db.use((d) =>
+      d.insert(departmentLeaders).values(added.map((userId) => ({ departmentId, userId }))),
+    )
+  }
+})
 
 export const createDepartmentRepo = Effect.fnUntraced(function* (
   input: CreateDepartmentInput,
   ancestors: string,
   actorId: string,
+  candidates: Department['leaders'],
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
@@ -204,27 +230,30 @@ export const createDepartmentRepo = Effect.fnUntraced(function* (
         ancestors,
         sortOrder: input.sortOrder,
         status: input.status,
-        leaderUserId: input.leaderUserId ?? null,
         createdBy: actorId,
         updatedBy: actorId,
         createdAt: now,
         updatedAt: now,
       })
-      .returning(departmentReturning(d)),
+      .returning(),
   )
   const created = yield* requireReturningRow(rows, '组织部门')
-  return { department: created, leaderUserName: created.leaderUserName }
+  yield* setLeaders(created.id, [], candidates)
+  return { department: created, leaders: candidates }
 })
 
 export const updateDepartmentRepo = Effect.fnUntraced(function* (
   input: UpdateDepartmentInput,
   actorId: string,
+  previous: Department['leaders'],
+  candidates: Department['leaders'],
 ) {
   const db = yield* DbService
   const now = yield* currentInstant
-  // 字段白名单由 DEPARTMENT_PATCH_FIELDS 单点维护（与契约 .refine 共用）；undefined 缺席、null 保留用于清空可空列
+  // 负责人单独写关联表，未提交时保留当前关系。
+  const { leaderUserIds, ...fields } = pickProvidedPatch(input, DEPARTMENT_PATCH_FIELDS)
   const patch = {
-    ...pickProvidedPatch(input, DEPARTMENT_PATCH_FIELDS),
+    ...fields,
     updatedBy: actorId,
     updatedAt: now,
   }
@@ -233,10 +262,16 @@ export const updateDepartmentRepo = Effect.fnUntraced(function* (
       .update(departments)
       .set(patch)
       .where(and(eq(departments.id, input.id), isNull(departments.deletedAt)))
-      .returning(departmentReturning(d)),
+      .returning(),
   )
   const updated = rows[0]
-  return updated ? { department: updated, leaderUserName: updated.leaderUserName } : null
+  if (!updated) {
+    return null
+  }
+  if (leaderUserIds !== undefined) {
+    yield* setLeaders(input.id, previous, candidates)
+  }
+  return { department: updated, leaders: leaderUserIds === undefined ? previous : candidates }
 })
 
 /** 删除条件和失败诊断共用引用范围，已软删除的记录不阻塞操作。 */

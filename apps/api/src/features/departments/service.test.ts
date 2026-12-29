@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { beforeAll, describe, expect, vi } from 'vitest'
 
+import { listUsers } from '#features/users/service'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { type AppError } from '#shared/errors'
@@ -13,11 +14,17 @@ import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'
 import { ListDepartmentsInputSchema, ListDepartmentsOutputSchema } from '@verluma/contract'
-import { departments } from '@verluma/db/schema'
+import { departments, userDepartments } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { findDepartmentForShareRepo } from './repo.ts'
-import { createDepartment, listDepartmentLevel, listDepartments } from './service.ts'
+import { departmentScopeStrategy } from './scope-strategy.ts'
+import {
+  createDepartment,
+  listDepartmentLevel,
+  listDepartments,
+  updateDepartment,
+} from './service.ts'
 
 function makeActor(): AuthenticatedUser {
   return {
@@ -105,6 +112,83 @@ describe('组织部门服务', () => {
       .pipe(Effect.provide(harness.dbLayer), Effect.provideService(CurrentActor, makeActor())),
   )
 
+  it.effect('按任职筛选和排除成员，部门内各计一次，总数按用户去重', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const { userMember, deptRd, deptOps } = SEED_IDS
+          yield* db.use((d) =>
+            d
+              .insert(userDepartments)
+              .values({ userId: userMember, departmentId: deptOps, isPrimary: false }),
+          )
+          const filter = { page: 1, pageSize: 10, sortBy: 'createdAt', sortOrder: 'desc' } as const
+          const included = yield* listUsers({ ...filter, departmentId: deptOps })
+          assert.deepEqual(
+            included.items.map(({ id }) => id),
+            [userMember],
+          )
+          assert.equal(included.items[0]?.departmentId, deptRd)
+          for (const excludeDepartmentId of [deptRd, deptOps]) {
+            const excluded = yield* listUsers({ ...filter, excludeDepartmentId })
+            assert.isFalse(excluded.items.some(({ id }) => id === userMember))
+          }
+          const both = yield* listUsers({
+            ...filter,
+            departmentId: deptRd,
+            excludeDepartmentId: deptOps,
+          })
+          assert.equal(both.pagination.total, 0)
+          const counted = yield* departmentScopeStrategy.countMembers({ kind: 'ALL' })
+          assert.deepEqual(
+            counted.map(({ key, count, total }) => [key, count, total]),
+            [
+              [SEED_IDS.deptHq, 1, 2],
+              [deptRd, 1, 2],
+              [deptOps, 1, 2],
+            ],
+          )
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, makeActor()),
+        Effect.provide(Layer.merge(harness.dbLayer, AuthzService.layer)),
+      ),
+  )
+
+  it.effect('多人负责人不会拆成多个部门，缺失候选人不覆盖原绑定，空数组清空', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const { userMember, userSuperAdmin, deptHq } = SEED_IDS
+          const created = yield* createDepartment({
+            ...makeInput(deptHq),
+            leaderUserIds: [userMember, userSuperAdmin],
+          })
+          assert.deepEqual(
+            created.leaders.map(({ id }) => id),
+            [userSuperAdmin, userMember],
+          )
+          const updated = yield* updateDepartment({ id: created.id, name: '多人部门' })
+          assert.deepEqual(updated.leaders, created.leaders)
+          const failed = yield* Effect.flip(
+            updateDepartment({ id: created.id, leaderUserIds: [userMember, randomUUID()] }),
+          )
+          assert.equal(failed.code, 'NOT_FOUND')
+          const page = yield* listDepartments({ keyword: '多人部门', limit: 1 })
+          assert.deepEqual(page.items, [updated])
+          assert.isUndefined(page.nextCursor)
+          const cleared = yield* updateDepartment({ id: created.id, leaderUserIds: [] })
+          assert.isEmpty(cleared.leaders)
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, makeActor()),
+        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub(), AuthzService.layer)),
+      ),
+  )
+
   it.effect('按层查询直属部门，忽略已删除子部门并遵守负责人信息的数据范围', () =>
     Effect.gen(function* () {
       const db = yield* DbService
@@ -123,8 +207,8 @@ describe('组织部门服务', () => {
 
       const roots = yield* listDepartmentLevel({})
       assert.deepEqual(
-        roots.items.map(({ id, hasChildren, leaderUserId }) => [id, hasChildren, leaderUserId]),
-        [[deptHq, true, SEED_IDS.userSuperAdmin]],
+        roots.items.map(({ id, hasChildren, leaders }) => [id, hasChildren, leaders]),
+        [[deptHq, true, [{ id: SEED_IDS.userSuperAdmin, name: '系统超管' }]]],
       )
 
       const level = yield* listDepartmentLevel({ parentId: deptHq })
@@ -153,21 +237,18 @@ describe('组织部门服务', () => {
               code: 'manager',
               permissions: ['department:read'],
               dataScope: 'DEPT_ONLY',
+              departmentId: deptRd,
               customDepartmentIds: [],
               scopeOverrides: [],
             },
           ],
           departmentId: deptRd,
+          departmentIds: [deptRd],
         }),
       )
       assert.deepEqual(
-        restrictedRoots.items.map(({ id, hasChildren, leaderUserId, leaderUserName }) => [
-          id,
-          hasChildren,
-          leaderUserId,
-          leaderUserName,
-        ]),
-        [[deptHq, true, null, null]],
+        restrictedRoots.items.map(({ id, hasChildren, leaders }) => [id, hasChildren, leaders]),
+        [[deptHq, true, []]],
       )
     }).pipe(Effect.provide(harness.dbLayer), Effect.provideService(CurrentActor, makeActor())),
   )

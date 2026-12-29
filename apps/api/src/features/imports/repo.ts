@@ -435,7 +435,7 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
   readonly provisioning: Effect.Success<ReturnType<typeof prepareUserProvisioning>>
   readonly name: string
   readonly departmentId: string | null
-  readonly roleIds: readonly string[]
+  readonly grants: readonly { roleId: string; departmentId: string | null }[]
   readonly status: RecordStatus
 }) {
   const db = yield* DbService
@@ -467,11 +467,11 @@ export const insertImportedUserRepo = Effect.fnUntraced(function* (input: {
     }),
   )
 
-  if (input.roleIds.length > 0) {
+  if (input.grants.length > 0) {
     yield* db.use((d) =>
       d
         .insert(userRoles)
-        .values(input.roleIds.map((roleId) => ({ userId: user.id, roleId, createdAt: now })))
+        .values(input.grants.map((grant) => ({ userId: user.id, ...grant, createdAt: now })))
         .onConflictDoNothing(),
     )
   }

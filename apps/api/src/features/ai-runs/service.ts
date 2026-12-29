@@ -23,6 +23,7 @@ import { AiCapabilityRegistry } from '#shared/ai-capabilities'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import { authorityDigest } from '#shared/proposal-digest'
 import { CurrentRequestContext } from '#shared/request-context'
 import {
   AiFormFieldsSchema,
@@ -371,6 +372,7 @@ const createPageRun = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const prefill = goal.prefill && context.canDraft
       let state: RunState = {
+        authorityHash: authorityDigest(context.actor),
         ...metadata,
         activeLimitMs,
         prefill,
@@ -418,6 +420,10 @@ export const continueRun = Effect.fn('ai.continueRun')(function* (input: Continu
       const state = parsed.data
       if (state.action.type === 'draft' || state.action.type === 'awaitSave') {
         yield* authorizeAction('dict:write')
+      }
+      // 先按动作复验，缺权仍返回 403。身份发生变化时连幂等回执也不可回放。
+      if (state.authorityHash !== authorityDigest(context.actor)) {
+        return yield* conflict()
       }
       if (row.lastReceiptHash === hash) {
         return response(row, state)
@@ -495,7 +501,7 @@ const formContext = Effect.fnUntraced(function* (pathname: string) {
     actor,
     form: page.form,
     traceId: request.traceId,
-    session: digestAiModelProjection(request.sessionId),
+    session: digestAiModelProjection([request.sessionId, authorityDigest(actor)]),
   }
 })
 export const startFormRun = Effect.fn('ai.startFormRun')(

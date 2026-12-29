@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { hasDepartmentScope } from '#testing/module-availability'
 import type { DataScopeType } from '@verluma/contract/enums'
 
 import {
@@ -61,16 +62,25 @@ describe('缓存主体数据范围的可达性', () => {
           },
         ],
       },
-      { subtreeDepartmentIds: ['old'] },
+      { departmentIds: ['old'] },
+      { roles: [{ ...membership(dataScope).roles[0]!, departmentId: 'old' }] },
     ]) {
       expect(isDataScopeReachable({ ...membership(dataScope), ...stale }, false)).toBe(false)
     }
   })
 
-  it('安装部门模块后部门族范围可达，缓存主体无需回源', () => {
+  it('即使安装部门模块，缺少明确任职的部门角色也不能从缓存恢复', () => {
     expect(DATA_SCOPES.filter((scope) => isDataScopeReachable(membership(scope), true))).toEqual([
-      ...DATA_SCOPES,
+      'ALL',
+      'SELF_ONLY',
+      'CUSTOM',
     ])
+    const grant = { ...membership('DEPT_AND_CHILDREN').roles[0]!, departmentId: 'rd' }
+    const actor = { departmentId: 'rd', departmentIds: ['rd'] }
+    expect(isDataScopeReachable({ ...actor, roles: [grant] }, true)).toBe(false)
+    const valid = { ...actor, roles: [{ ...grant, subtreeDepartmentIds: ['rd'] }] }
+    expect(isDataScopeReachable(valid, true)).toBe(true)
+    expect(isDataScopeReachable(valid, false)).toBe(false)
   })
 })
 
@@ -80,7 +90,7 @@ describe('逐操作合并角色', () => {
     departmentId: 'hz',
     isDisabled: false,
     isSuperAdmin: false,
-    subtreeDepartmentIds: ['hz', 'hz-1'],
+    departmentIds: ['hz'],
     roles: [
       {
         id: 'audit',
@@ -93,10 +103,12 @@ describe('逐操作合并角色', () => {
       {
         id: 'sales',
         code: 'sales',
+        departmentId: 'hz',
+        subtreeDepartmentIds: ['hz', 'hz-1'],
         dataScope: 'DEPT_AND_CHILDREN',
         customDepartmentIds: [],
         scopeOverrides: [],
-        permissions: ['user:read', 'user:write', 'role:write'],
+        permissions: ['user:read', 'user:write'],
       },
     ],
   } as const
@@ -108,14 +120,14 @@ describe('逐操作合并角色', () => {
       evaluateGrantAuthority(
         prepareGrantActor(manager),
         { dataScope: 'ALL', permissions: ['user:write'], scopeOverrides: [] },
-        'role:write',
+        'user:write',
       ).allowed,
     ).toBe(false)
   })
   it('不同自定义角色按操作隔离，同一操作取并集，部门不自动展开', () => {
     const read = { ...manager.roles[0], dataScope: 'CUSTOM', customDepartmentIds: ['hz'] } as const
     const write = {
-      ...manager.roles[1],
+      ...manager.roles[0],
       dataScope: 'CUSTOM',
       customDepartmentIds: ['sh'],
       permissions: ['user:write'],
@@ -167,5 +179,98 @@ describe('逐操作合并角色', () => {
     expect(resolveDataScope(manager, 'role:read')).toEqual({ kind: 'NONE' })
     expect(canAccessRow(manager, ['user:read', 'role:read'], { ownerId: manager.id })).toBe(false)
     expect(canAccessRow(manager, ['user:read', 'user:write'], { departmentId: 'sh' })).toBe(false)
+  })
+})
+
+describe('同一员工的多个任职与授权来源', () => {
+  const supervisor = {
+    id: 'supervisor',
+    code: 'supervisor',
+    dataScope: 'DEPT_AND_CHILDREN',
+    permissions: ['user:read', 'user:write'],
+    departmentId: 'rd',
+    subtreeDepartmentIds: ['rd', 'rd-1'],
+    customDepartmentIds: [],
+    scopeOverrides: [],
+  } as const
+  const reader = {
+    ...supervisor,
+    id: 'reader',
+    code: 'reader',
+    permissions: ['user:read'],
+    departmentId: 'product',
+    dataScope: 'DEPT_ONLY',
+    subtreeDepartmentIds: [],
+  } as const
+  const actor = {
+    id: 'employee',
+    departmentId: 'rd',
+    departmentIds: ['rd', 'product', 'ops'],
+    roles: [supervisor, reader],
+    isDisabled: false,
+    isSuperAdmin: false,
+  } as const
+
+  it('研发主管兼产品成员，查看按操作合并，写入、交集和转授权只覆盖研发子树', () => {
+    expect(resolveDataScope(actor, 'user:read')).toEqual({
+      kind: 'DEPT_SET',
+      ownerId: actor.id,
+      departmentIds: ['rd', 'rd-1', 'product'],
+    })
+    for (const departmentId of ['rd', 'rd-1', 'product', 'ops']) {
+      const row = { ownerId: 'other', departmentId }
+      const managed = departmentId.startsWith('rd')
+      expect(canAccessRow(actor, 'user:read', row)).toBe(departmentId !== 'ops')
+      expect(canAccessRow(actor, ['user:read', 'user:write'], row)).toBe(managed)
+      expect(
+        evaluateGrantAuthority(
+          prepareGrantActor(actor),
+          {
+            ...supervisor,
+            permissions: ['user:read'],
+            targetDepartmentId: departmentId,
+          },
+          'user:write',
+        ).allowed,
+      ).toBe(hasDepartmentScope && managed)
+    }
+    expect(canAccessRow(actor, 'user:write', { ownerId: actor.id, departmentId: 'ops' })).toBe(true)
+  })
+
+  it('多个 DEPT_ONLY 形成集合，两个独立子树共用同一角色也保留各自闭合性', () => {
+    const local = { ...actor, roles: [reader, { ...reader, departmentId: 'ops' }] }
+    expect(resolveDataScope(local, 'user:read')).toEqual({
+      kind: 'DEPT_SET',
+      ownerId: actor.id,
+      departmentIds: ['product', 'ops'],
+    })
+    const second = { ...supervisor, departmentId: 'ops', subtreeDepartmentIds: ['ops', 'ops-1'] }
+    const manager = { ...actor, roles: [supervisor, second] }
+    for (const departmentId of ['ops-1', 'rd-1']) {
+      expect(canAccessRow(manager, 'user:write', { departmentId })).toBe(true)
+      expect(
+        evaluateGrantAuthority(
+          prepareGrantActor(manager),
+          {
+            ...supervisor,
+            targetDepartmentId: departmentId,
+          },
+          'user:write',
+        ).allowed,
+      ).toBe(hasDepartmentScope)
+    }
+  })
+
+  it('缺少适用部门、已离任或绑定越权角色时整条授权失效，禁止套用主部门', () => {
+    for (const invalid of [
+      { ...reader, departmentId: null },
+      { ...reader, departmentId: 'departed' },
+      { ...reader, dataScope: 'ALL' as const },
+      { ...reader, permissions: ['user:read', 'role:write'] as const },
+    ]) {
+      expect(resolveDataScope({ ...actor, roles: [invalid] }, 'user:read')).toEqual({
+        kind: 'NONE',
+      })
+    }
   })
 })

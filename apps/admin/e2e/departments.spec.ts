@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 
 import type { DepartmentTreeItem } from '@verluma/contract'
 
-import { installMockApi, MEMBER_PROFILE } from './fixtures/mock-api'
+import { ADMIN_PROFILE, installMockApi, MEMBER_PROFILE } from './fixtures/mock-api'
 
 function departmentItem(
   code: string,
@@ -19,8 +19,7 @@ function departmentItem(
     ancestors: parentId ? `/${parentId}` : '/',
     sortOrder: 0,
     status: 'active',
-    leaderUserId: null,
-    leaderUserName: null,
+    leaders: [],
     createdAt: '2026-11-25T00:00:00Z',
     updatedAt: '2026-11-25T00:00:00Z',
     hasChildren,
@@ -243,8 +242,7 @@ test('仅调整部门排序时不回写旧负责人和其他字段', async ({ pa
   await installMockApi(page)
   const root = {
     ...departmentItem('RD', '研发部', '0195b4e2-0000-7000-8000-000000003011', null, false),
-    leaderUserId: '0195b4e2-0000-7000-8000-000000003012',
-    leaderUserName: '原负责人',
+    leaders: [{ id: '0195b4e2-0000-7000-8000-000000003012', name: '原负责人' }],
   }
   await page.route('**/api/rpc/admin/departments/listLevel', (route) =>
     route.fulfill({ json: { json: { items: [root] } } }),
@@ -270,9 +268,19 @@ test('仅调整部门排序时不回写旧负责人和其他字段', async ({ pa
   await expect(dialog).toBeHidden()
   expect(changes).toEqual([{ id: root.id, sortOrder: 20 }])
   await edit.click()
-  await dialog.getByLabel('部门负责人').click()
-  await page.getByRole('option', { name: '无负责人' }).click()
+  await dialog.getByRole('combobox', { name: '部门负责人' }).click()
+  await page.getByRole('option', { name: /系统超管/ }).click()
+  await expect(dialog.getByRole('button', { name: '移除负责人 原负责人' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: '移除负责人 系统超管' })).toBeVisible()
   await save.click()
   await expect(dialog).toBeHidden()
-  expect(changes[1]).toEqual({ id: root.id, leaderUserId: null })
+  expect(changes[1]).toEqual({
+    id: root.id,
+    leaderUserIds: [root.leaders[0]!.id, ADMIN_PROFILE.user.id],
+  })
+  await edit.click()
+  await dialog.getByRole('button', { name: '移除负责人 原负责人' }).click()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect(changes[2]).toEqual({ id: root.id, leaderUserIds: [] })
 })

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { beforeAll, vi } from 'vitest'
@@ -50,6 +50,7 @@ const actor: AuthenticatedUser = {
   roles: [],
 }
 
+const secondRoleId = '0195b4e2-0000-7000-8000-000000000777'
 const baseListInput = {
   page: 1,
   pageSize: 20,
@@ -67,7 +68,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
     await seedDatabase(drizzle({ client: harness.pg }))
   })
 
-  /** 新建一名同时绑定「成员」与「部门管理员」两个角色的用户，用于验证一对多不膨胀 */
+  /** 新建一名同时绑定两个账号级角色的用户，用于验证一对多不膨胀 */
   const createDualRoleUser = Effect.gen(function* () {
     const db = yield* DbService
     const [created] = yield* db.use((d) =>
@@ -86,12 +87,72 @@ describe('用户列表按角色筛选（PGlite）', () => {
       return yield* Effect.die(new Error('双角色用户写入未返回主键'))
     }
     yield* db.use((d) =>
+      d
+        .insert(roles)
+        .values({ id: secondRoleId, name: '第二个角色', code: 'second', dataScope: 'SELF_ONLY' }),
+    )
+    yield* db.use((d) =>
       d.insert(userRoles).values([
         { userId, roleId: SEED_IDS.roleMember },
-        { userId, roleId: SEED_IDS.roleDeptManager },
+        { userId, roleId: secondRoleId },
       ]),
     )
     return userId
+  })
+
+  it.effect('企业托管账号不能由管理员重置密码或手动启用，批量操作整体拒绝', () => {
+    const audit: AuditLogInput[] = []
+    return harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const id = randomUUID()
+          const peerId = randomUUID()
+          yield* db.use((d) =>
+            d.insert(users).values([
+              {
+                id,
+                username: 'enterprise_managed',
+                name: '托管用户',
+                enterpriseManaged: true,
+                status: 'disabled',
+              },
+              { id: peerId, username: 'local_peer', name: '本地用户', status: 'disabled' },
+            ]),
+          )
+          assert.equal(
+            (yield* Effect.flip(
+              resetUserPassword({ id, newPassword: 'Test-password-123', mustChangePassword: true }),
+            )).code,
+            'FORBIDDEN',
+          )
+          assert.equal((yield* Effect.flip(updateUser({ id, status: 'active' }))).code, 'FORBIDDEN')
+          assert.equal(
+            (yield* Effect.flip(batchUpdateUserStatus({ ids: [peerId, id], status: 'active' })))
+              .code,
+            'FORBIDDEN',
+          )
+          assert.isEmpty(
+            yield* db.use((d) => d.select().from(accounts).where(eq(accounts.userId, id))),
+          )
+          for (const userId of [peerId, id]) {
+            const [user] = yield* db.use((d) => d.select().from(users).where(eq(users.id, userId)))
+            assert.equal(user?.status, 'disabled')
+          }
+          assert.isEmpty(audit)
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentActor, actor),
+        Effect.provide(
+          Layer.mergeAll(
+            harness.dbLayer,
+            AuthzService.layer,
+            auditLayerStub(audit),
+            SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+          ),
+        ),
+      )
   })
 
   it.effect('批量复核动作权限时排除强制改密账号和停用角色', () =>
@@ -101,10 +162,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
           const db = yield* DbService
           const id = yield* createDualRoleUser
           yield* db.use((d) =>
-            d
-              .update(roles)
-              .set({ status: 'disabled' })
-              .where(eq(roles.id, SEED_IDS.roleDeptManager)),
+            d.update(roles).set({ status: 'disabled' }).where(eq(roles.id, secondRoleId)),
           )
           const principals = yield* loadActiveActionPrincipals([id])
           assert.deepEqual(
@@ -120,7 +178,7 @@ describe('用户列表按角色筛选（PGlite）', () => {
       .pipe(Effect.provide(harness.dbLayer)),
   )
 
-  it.effect('按已安装的 Schema 验证部门范围；未安装时所有非 ALL 角色只能看到本人', () =>
+  it.effect('按已安装的 Schema 验证部门范围；未安装时部门授权失效', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
@@ -146,14 +204,22 @@ describe('用户列表按角色筛选（PGlite）', () => {
                 .set({ dataScope: scope, permissions: ['user:read'] })
                 .where(eq(roles.id, SEED_IDS.roleMember)),
             )
-            const member = yield* loadPrincipalFromDb(SEED_IDS.userMember)
+            const departmentRole = scope === 'DEPT_ONLY' || scope === 'DEPT_AND_CHILDREN'
+            yield* db.use((d) =>
+              d
+                .update(userRoles)
+                .set({ departmentId: departmentRole ? SEED_IDS.deptRd : null })
+                .where(
+                  and(
+                    eq(userRoles.userId, SEED_IDS.userMember),
+                    eq(userRoles.roleId, SEED_IDS.roleMember),
+                  ),
+                ),
+            )
+            const member = yield* loadPrincipalFromDb(SEED_IDS.userMember, true)
             assert.isNotNull(member)
             const effective =
-              scope === 'ALL'
-                ? 'ALL'
-                : installed && (scope === 'DEPT_ONLY' || scope === 'DEPT_AND_CHILDREN')
-                  ? scope
-                  : 'SELF_ONLY'
+              scope === 'ALL' ? 'ALL' : departmentRole ? (installed ? scope : 'NONE') : 'SELF_ONLY'
             assert.equal(resolveActionAuthority(member!, 'user:read').dataScope, effective)
             assert.equal(member!.departmentId, installed ? SEED_IDS.deptRd : null)
             const result = yield* listUsers(baseListInput).pipe(
@@ -162,9 +228,11 @@ describe('用户列表按角色筛选（PGlite）', () => {
             const expected =
               effective === 'ALL'
                 ? [SEED_IDS.userMember, SEED_IDS.userSuperAdmin, peerId]
-                : effective === 'SELF_ONLY'
-                  ? [SEED_IDS.userMember]
-                  : [SEED_IDS.userMember, peerId]
+                : effective === 'NONE'
+                  ? []
+                  : effective === 'SELF_ONLY'
+                    ? [SEED_IDS.userMember]
+                    : [SEED_IDS.userMember, peerId]
             assert.sameMembers(
               result.items.map((user) => user.id),
               expected,
@@ -189,14 +257,11 @@ describe('用户列表按角色筛选（PGlite）', () => {
           assert.equal(new Set(sharedIds).size, sharedIds.length)
           assert.deepEqual([...sharedIds].sort(), [SEED_IDS.userMember, dualRoleUserId].sort())
           const dualRoles = shared.items.find((user) => user.id === dualRoleUserId)?.roleIds ?? []
-          assert.deepEqual(
-            [...dualRoles].sort(),
-            [SEED_IDS.roleDeptManager, SEED_IDS.roleMember].sort(),
-          )
+          assert.deepEqual([...dualRoles].sort(), [secondRoleId, SEED_IDS.roleMember].sort())
 
           const exclusive = yield* listUsers({
             ...baseListInput,
-            roleId: SEED_IDS.roleDeptManager,
+            roleId: secondRoleId,
           })
           assert.equal(exclusive.pagination.total, 1)
           assert.deepEqual(
@@ -243,11 +308,11 @@ describe('用户列表按角色筛选（PGlite）', () => {
           yield* createDualRoleUser
 
           yield* db.use((d) =>
-            d.update(roles).set({ deletedAt: now }).where(eq(roles.id, SEED_IDS.roleDeptManager)),
+            d.update(roles).set({ deletedAt: now }).where(eq(roles.id, secondRoleId)),
           )
           const softDeleted = yield* listUsers({
             ...baseListInput,
-            roleId: SEED_IDS.roleDeptManager,
+            roleId: secondRoleId,
           })
           assert.equal(softDeleted.pagination.total, 0)
           assert.deepEqual(softDeleted.items, [])

@@ -19,7 +19,6 @@ const departmentRowArbitrary = fc.record({
   ancestors: fc.string(),
   sortOrder: fc.integer(),
   status: fc.constantFrom('active', 'disabled'),
-  leaderUserId: fc.option(fc.uuid(), { nil: null }),
   createdAt: instantArbitrary,
   updatedAt: instantArbitrary,
 })
@@ -72,15 +71,15 @@ describe('departments logic（property-based）', () => {
     )
   })
 
-  it('toDepartment 原样投影所有字段并合入负责人姓名，把 Temporal 实例转成 ISO 字符串', async () => {
+  it('toDepartment 原样投影所有字段并合入负责人列表，把 Temporal 实例转成 ISO 字符串', async () => {
     await fc.assert(
       fc.property(
         departmentRowArbitrary,
-        fc.option(fc.string(), { nil: null }),
-        (row, leaderUserName) => {
-          expect(toDepartment({ department: row, leaderUserName })).toEqual({
+        fc.array(fc.record({ id: fc.uuid(), name: fc.string() })),
+        (row, leaders) => {
+          expect(toDepartment({ department: row, leaders })).toEqual({
             ...row,
-            leaderUserName,
+            leaders,
             createdAt: row.createdAt.toString(),
             updatedAt: row.updatedAt.toString(),
           })

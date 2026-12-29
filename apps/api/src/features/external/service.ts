@@ -19,6 +19,7 @@ import { RedisService } from '#infra/redis.layer'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { authorityDigest } from '#shared/proposal-digest'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
@@ -147,11 +148,11 @@ export const delegationCheckLayer = Layer.succeed(
 )
 
 const envelope = z.strictObject({
-  version: z.literal(1),
+  version: z.literal(2),
   page: z.string(),
   expires: z.int(),
   callId: UuidSchema,
-  departmentId: UuidSchema.nullable(),
+  authorityHash: z.string().length(64),
   grant: delegationSchema,
   target: z.unknown(),
 })
@@ -189,11 +190,11 @@ export const saveHandoff = Effect.fn('external.saveHandoff')(function* (
   const expires = (yield* Clock.currentTimeMillis) + lifetime * 1000
   const payload = JSON.stringify(
     envelope.parse({
-      version: 1,
+      version: 2,
       page,
       grant,
       callId,
-      departmentId: actor.departmentId,
+      authorityHash: authorityDigest(actor),
       target,
       expires,
     }),
@@ -221,7 +222,7 @@ export const readHandoff = Effect.fn('external.readHandoff')(function* (
     !ticket ||
     ticket.page !== page ||
     ticket.grant.subject !== actor.id ||
-    ticket.departmentId !== actor.departmentId ||
+    ticket.authorityHash !== authorityDigest(actor) ||
     ticket.expires <= (yield* Clock.currentTimeMillis)
   ) {
     return yield* missing
@@ -231,7 +232,7 @@ export const readHandoff = Effect.fn('external.readHandoff')(function* (
     Effect.mapError(() => missing),
   )
   const access = yield* resolveAccess(grant, ticket.callId, required)
-  if (access.actor.departmentId !== ticket.departmentId) {
+  if (authorityDigest(access.actor) !== ticket.authorityHash) {
     return yield* missing
   }
   return { access, target: ticket.target, expires: ticket.expires, missing }

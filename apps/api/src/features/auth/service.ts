@@ -109,7 +109,8 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
       }
       if (
         !before.twoFactorEnabled &&
-        hasMandatoryEnrollment(Option.getOrUndefined(yield* Effect.serviceOption(EnvService)))
+        (actor.enterpriseManaged ||
+          hasMandatoryEnrollment(Option.getOrUndefined(yield* Effect.serviceOption(EnvService))))
       ) {
         const account = yield* loadAccountAccessState(actor.id)
         if (!account) {
@@ -152,6 +153,9 @@ export const changePassword = Effect.fn('auth.changePassword')(function* (
   const maybeAuthz = yield* Effect.serviceOption(AuthzService)
   const maybeSseHub = yield* Effect.serviceOption(SseHubService)
 
+  if (actor.enterpriseManaged) {
+    return yield* appError('INVALID_CREDENTIALS')
+  }
   const credential = yield* findCredentialAccountRepo(actor.id)
   // Fail-Closed：凭据账号或密码哈希缺失时不跳过当前密码校验，直接拒绝改密
   if (!credential || !credential.password) {
@@ -401,7 +405,7 @@ export const verifyStepUp = Effect.fn('auth.verifyStepUp')(function* (input: Ste
   const valid = yield* match(input)
     .with({ method: 'password' }, ({ password }) =>
       Effect.gen(function* () {
-        if (ticket.enrolled || ticket.policy === 'mfa') {
+        if (ticket.managed || ticket.enrolled || ticket.policy === 'mfa') {
           return false
         }
         const account = yield* findCredentialAccountRepo(user.id)

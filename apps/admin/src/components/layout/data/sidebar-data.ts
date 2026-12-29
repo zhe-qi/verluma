@@ -1,4 +1,5 @@
 import { approvalNavItems } from '@/config/approvals.gen'
+import { enterpriseIdentityNavItems } from '@/config/enterprise-identity.gen'
 import { taskCenterPermissions } from '@/config/exports.gen'
 import { m } from '@/paraglide/messages.js'
 import {
@@ -77,6 +78,7 @@ export const sidebarData: SidebarData = {
           url: '/system/departments',
           icon: Building2,
         }),
+        ...enterpriseIdentityNavItems(),
       ],
     },
     {

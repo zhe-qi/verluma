@@ -22,6 +22,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CodeBlockCopyButton } from '@/components/ui/code-block'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useAiListSearch, useAiPageSelection, useDisableSelection } from '@/config/ai.gen'
 import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
@@ -422,7 +423,19 @@ function UsersList({ userId }: { readonly userId: string }) {
             accessorKey: 'departmentName',
             header: m.users_department_label(),
             meta: { className: 'w-40' },
-            cell: ({ row }) => displayUserDepartment(row.original) ?? m.users_unassigned(),
+            cell: ({ row: { original: user } }) => (
+              <div className="space-y-1">
+                {displayUserDepartment(user) ??
+                  (user.memberships.length ? m.users_hidden_primary() : m.users_unassigned())}
+                {user.memberships
+                  .filter(({ id }) => id !== user.departmentId)
+                  .map((dept) => (
+                    <div key={dept.id} className="text-muted-foreground text-xs">
+                      {m.users_secondary_label()} · {displayDepartmentName(dept)}
+                    </div>
+                  ))}
+              </div>
+            ),
           } satisfies AdminColumnDef<AdminUser>,
         ]
       : []),
@@ -435,11 +448,7 @@ function UsersList({ userId }: { readonly userId: string }) {
           {row.original.roleBindingsHidden ? (
             <span className="text-muted-foreground text-xs">{m.users_hidden_roles()}</span>
           ) : row.original.roleCodes.length > 0 ? (
-            row.original.roleCodes.map((code) => (
-              <Badge key={code} variant="outline" className="font-mono text-[0.6875rem]">
-                {code}
-              </Badge>
-            ))
+            <RoleDetails user={row.original} />
           ) : (
             <span className="text-muted-foreground text-xs">{m.users_unassigned()}</span>
           )}
@@ -993,5 +1002,46 @@ function UsersList({ userId }: { readonly userId: string }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+function RoleDetails({ user }: { readonly user: AdminUser }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        className="hover:bg-muted flex flex-wrap justify-center gap-1 rounded-md"
+        aria-label={m.users_grant_detail({ count: user.roleBindings.length })}
+      >
+        {user.roleCodes.map((code) => (
+          <Badge key={code} variant="outline" className="font-mono text-[0.6875rem]">
+            {code}
+          </Badge>
+        ))}
+      </PopoverTrigger>
+      <PopoverContent className="max-h-72 max-w-[90vw] overflow-y-auto">
+        <ul className="divide-y text-xs">
+          {user.roleBindings.map(({ roleCode, departmentId, source, sourceId, createdAt }) => {
+            const dept = user.memberships.find(({ id }) => id === departmentId)
+            return (
+              <li
+                key={JSON.stringify([roleCode, departmentId, source, sourceId])}
+                className="space-y-1 py-2 wrap-anywhere"
+              >
+                <p>
+                  <code>{roleCode}</code> ·{' '}
+                  {dept ? displayDepartmentName(dept) : m.users_grant_global()}
+                </p>
+                <p className="text-muted-foreground">
+                  {source === 'manual' ? m.users_grant_manual() : source + ' · ' + sourceId}
+                </p>
+                <time className="tabular-nums" dateTime={createdAt}>
+                  {formatDateTime(createdAt)}
+                </time>
+              </li>
+            )
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
   )
 }

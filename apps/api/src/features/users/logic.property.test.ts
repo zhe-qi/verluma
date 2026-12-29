@@ -18,7 +18,14 @@ const instantArbitrary = fc
   .integer({ min: -8_640_000_000_000_000, max: 8_640_000_000_000_000 })
   .map((epochMilliseconds) => Temporal.Instant.fromEpochMilliseconds(epochMilliseconds))
 
+const grantFields = {
+  departmentId: fc.option(fc.uuid(), { nil: null }),
+  source: fc.constant('manual'),
+  sourceId: fc.uuid(),
+  createdAt: instantArbitrary,
+}
 const roleBindingArbitrary = fc.record({
+  ...grantFields,
   userId: fc.constantFrom('user-a', 'user-b', 'user-c'),
   roleId: fc.uuid(),
   roleCode: fc.string({ maxLength: 20 }),
@@ -31,6 +38,8 @@ const adminUserSourceArbitrary = fc.record({
     email: fc.emailAddress(),
     username: fc.string({ minLength: 3, maxLength: 32 }),
     departmentId: fc.option(fc.uuid(), { nil: null }),
+    departmentIds: fc.array(fc.uuid()),
+    memberships: fc.array(fc.record({ id: fc.uuid(), name: fc.string(), code: fc.string() })),
     status: fc.constantFrom('active', 'disabled'),
     isSuperAdmin: fc.boolean(),
     mustChangePassword: fc.boolean(),
@@ -40,7 +49,7 @@ const adminUserSourceArbitrary = fc.record({
   }),
   departmentCode: fc.option(fc.string(), { nil: null }),
   departmentName: fc.option(fc.string(), { nil: null }),
-  roleBindings: fc.array(fc.record({ roleId: fc.uuid(), roleCode: fc.string() }), {
+  roleBindings: fc.array(fc.record({ ...grantFields, roleId: fc.uuid(), roleCode: fc.string() }), {
     maxLength: 10,
   }),
 })
@@ -62,6 +71,12 @@ describe('users logic（property-based）', () => {
           email: source.user.email,
           username: source.user.username,
           departmentId: source.user.departmentId,
+          departmentIds: source.user.departmentIds,
+          memberships: source.user.memberships,
+          roleBindings: source.roleBindings.map((binding) => ({
+            ...binding,
+            createdAt: binding.createdAt.toString(),
+          })),
           departmentCode: source.departmentCode,
           departmentName: source.departmentName,
           status: source.user.status,
@@ -85,7 +100,7 @@ describe('users logic（property-based）', () => {
 
         for (const binding of bindings) {
           const roles = expected.get(binding.userId) ?? []
-          roles.push({ roleId: binding.roleId, roleCode: binding.roleCode })
+          roles.push(binding)
           expected.set(binding.userId, roles)
         }
 

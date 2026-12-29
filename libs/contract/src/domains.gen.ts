@@ -12,6 +12,7 @@ import { contract as departments_admin } from './domains/departments/admin.ts'
 import { contract as dicts_admin } from './domains/dicts/admin.ts'
 import { contract as dicts_client } from './domains/dicts/client.ts'
 import { contract as dicts_public } from './domains/dicts/public.ts'
+import { contract as enterpriseIdentity_admin } from './domains/enterprise-identity/admin.ts'
 import { contract as exports_admin } from './domains/exports/admin.ts'
 import { contract as externalDicts_admin } from './domains/external-dicts/admin.ts'
 import { contract as externalNotices_admin } from './domains/external-notices/admin.ts'
@@ -35,6 +36,7 @@ export * from './domains/auth/schema.ts'
 export * from './domains/dashboard/schema.ts'
 export * from './domains/departments/schema.ts'
 export * from './domains/dicts/schema.ts'
+export * from './domains/enterprise-identity/schema.ts'
 export * from './domains/exports/schema.ts'
 export * from './domains/external-dicts/schema.ts'
 export * from './domains/external-notices/schema.ts'
@@ -57,6 +59,7 @@ export const adminContract = {
   dashboard: dashboard_admin,
   departments: departments_admin,
   dicts: dicts_admin,
+  enterpriseIdentity: enterpriseIdentity_admin,
   exports: exports_admin,
   externalDicts: externalDicts_admin,
   externalNotices: externalNotices_admin,

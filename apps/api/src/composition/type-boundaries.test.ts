@@ -40,6 +40,7 @@ it('分配角色的客户端要求完整增删列表，写入成功也可能只�
 
   expectTypeOf<Input>().toEqualTypeOf<{
     id: string
+    departmentId?: string | undefined
     addRoleIds: string[]
     removeRoleIds: string[]
   }>()

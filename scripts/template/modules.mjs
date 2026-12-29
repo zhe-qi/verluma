@@ -20,12 +20,14 @@ import {
 // 跨域集成套件直接构造这些模块的路由、SQL 表或权限夹具。
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
+  'apps/admin/e2e/enterprise-identity.spec.ts': ['departments'],
   'apps/api/dev/deployment-check.mjs': ['approvals', 'departments', 'exports', 'imports', 'ops'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
   'apps/api/src/features/approvals/adapters.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/eval.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/service.test.ts': ['departments', 'exports'],
   'apps/api/src/features/crud-query-cost.test.ts': ['departments'],
+  'apps/api/src/features/enterprise-identity/service.test.ts': ['departments'],
   'apps/api/src/features/dashboard/service.test.ts': ['departments', 'exports', 'ops'],
   'apps/api/src/features/departments/user-authz-escalation.test.ts': ['exports'],
   'apps/api/src/features/notices/notices-inbox.test.ts': ['departments', 'exports'],
@@ -48,6 +50,7 @@ const testRequirements = {
     'ai',
     'approvals',
     'departments',
+    'enterprise-identity',
     'exports',
     'printing',
     'ops',

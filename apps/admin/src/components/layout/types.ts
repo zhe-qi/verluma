@@ -23,6 +23,8 @@ type BaseNavItem = {
   icon?: React.ElementType
   /** 导航项所需权限点（未配置表示所有登录用户可见） */
   permission?: Permission | readonly Permission[]
+  /** 在服务端授权之外，额外限制为本地超级管理员。 */
+  localSuperAdminOnly?: boolean
   /** 仅在非生产环境展示（如开发演示样板页） */
   devOnly?: boolean
 }

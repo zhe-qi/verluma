@@ -6,7 +6,7 @@ import {
   index,
   integer,
   pgTable,
-  primaryKey,
+  unique,
   text,
   uniqueIndex,
   uuid,
@@ -16,6 +16,7 @@ import {
   dateToInstant,
   pgDateTimestamp,
   pgDateTimestampNow,
+  pgInstant,
   pgInstantNow,
   uuidV7PrimaryKey,
 } from '../columns.ts'
@@ -37,6 +38,7 @@ export const users = pgTable(
     username: text('username').notNull(),
     displayUsername: text('display_username'),
     status: recordStatusEnum('status').notNull().default('active'),
+    enterpriseManaged: boolean('enterprise_managed').notNull().default(false),
     isSuperAdmin: boolean('is_super_admin').notNull().default(false),
     twoFactorEnabled: boolean('two_factor_enabled').notNull().default(false),
     sessionEpoch: integer('session_epoch').notNull().default(0),
@@ -203,6 +205,12 @@ export const verifications = pgTable(
 export const userRoles = pgTable(
   'user_roles',
   {
+    id: uuidV7PrimaryKey(),
+    // 部门是可裁剪模块。加载和写入时校验实际任职，裁剪后部门授权失效。
+    departmentId: uuid('department_id'),
+    expiresAt: pgInstant('expires_at'),
+    source: text('source').notNull().default('manual'),
+    sourceId: text('source_id').notNull().default('manual'),
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
@@ -212,7 +220,12 @@ export const userRoles = pgTable(
     createdAt: pgInstantNow('created_at'),
   },
   (table) => [
-    primaryKey({ name: 'user_roles_pk', columns: [table.userId, table.roleId] }),
+    unique('user_roles_grant_uq')
+      .on(table.userId, table.roleId, table.departmentId, table.source, table.sourceId)
+      .nullsNotDistinct(),
+    index('user_roles_department_idx')
+      .on(table.departmentId)
+      .where(sql`${table.departmentId} is not null`),
     index('user_roles_role_id_idx').on(table.roleId),
   ],
 )

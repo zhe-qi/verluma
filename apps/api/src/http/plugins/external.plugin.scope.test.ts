@@ -179,14 +179,17 @@ it.skipIf(!hasDepartmentScope)(
       expect(response.statusCode).toBe(200)
       expect(response.headers['www-authenticate']).toBeUndefined()
       const frame = response.body.split('\n').find((line) => line.startsWith('data:'))
-      const { result } = JSON.parse(frame ? frame.slice(5) : response.body)
+      const { result, error } = JSON.parse(frame ? frame.slice(5) : response.body)
+      if (error) {
+        return { error }
+      }
       return result.isError ? result : JSON.parse(result.content[0].text)
     }
     try {
       await seedDatabase(db)
       await db
         .update(roles)
-        .set({ permissions: ['user:read', 'role:read'], dataScope: 'DEPT_ONLY' })
+        .set({ permissions: ['user:read'], dataScope: 'DEPT_ONLY' })
         .where(eq(roles.id, roleMember))
       await insertTestUsersAsync(db, [
         { id: userMember, username: 'reader_rd', name: '部门一', departmentId: deptRd },
@@ -195,12 +198,27 @@ it.skipIf(!hasDepartmentScope)(
         { id: rdB, username: 'scope_rd_b', name: 'B', departmentId: deptRd },
         { id: ops, username: 'scope_ops', name: 'C', departmentId: deptOps },
       ])
-      await db
-        .insert(userRoles)
-        .values([rdA, rdB, ops].map((userId) => ({ userId, roleId: roleDeptManager })))
-      await db
-        .insert(userRoles)
-        .values([userMember, other].map((userId) => ({ userId, roleId: roleMember })))
+      await db.insert(userRoles).values(
+        [rdA, rdB, ops].map((userId) => ({
+          userId,
+          roleId: roleDeptManager,
+          departmentId: userId === ops ? deptOps : deptRd,
+        })),
+      )
+      const readRole = randomUUID()
+      await db.insert(roles).values({
+        id: readRole,
+        code: 'role_reader',
+        name: '独立角色读取',
+        permissions: ['role:read'],
+        dataScope: 'ALL',
+      })
+      await db.insert(userRoles).values(
+        [userMember, other].flatMap((userId) => [
+          { userId, roleId: roleMember, departmentId: userId === other ? deptOps : deptRd },
+          { userId, roleId: readRole },
+        ]),
+      )
       const hash = await hashPassword(password)
       await db.insert(accounts).values(
         [userMember, other].map((userId) => ({
@@ -244,6 +262,11 @@ it.skipIf(!hasDepartmentScope)(
         expect.arrayContaining([{ actor_id: userMember }, { actor_id: other }]),
       )
       await runtime.runPromise(setUserDepartment(userMember, deptOps))
+      // 调岗不隐式迁移旧授权，显式授权新部门后才重新开放。
+      expect((await call('scopeList', { page: 1 })).error).toMatchObject({ code: -32602 })
+      await db
+        .insert(userRoles)
+        .values({ userId: userMember, roleId: roleMember, departmentId: deptOps })
       expect(await call('scopeList', { page: 1 })).toEqual({ ids: [ops], total: 1 })
       expect(await call('queryRoleMembers', members)).toEqual(page(ops, 1))
       expect(await call('scopeOne', { id: ops })).toEqual({ id: ops })

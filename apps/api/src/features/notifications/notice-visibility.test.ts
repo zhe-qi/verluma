@@ -30,6 +30,7 @@ const member: AuthenticatedUser = {
   isSuperAdmin: false,
   isDisabled: false,
   departmentId: id(10),
+  departmentIds: [id(10), id(12)],
   roles: [id(20), id(21)].map((id) => ({
     id,
     code: id,
@@ -98,7 +99,7 @@ it.effect('直接发布和草稿发布均在推送前刷新收件人的未读汇
   ),
 )
 
-it.effect('同一账号的未读请求在途时，移出部门后的请求不能复用旧受众的计数', () =>
+it.effect('同一账号的未读请求在途时，移出兼职部门后的请求不能复用旧受众的计数', () =>
   Effect.gen(function* () {
     // 事务内不会合并在途读取。先提交夹具，让每个请求独立查询。
     const db = yield* DbService
@@ -113,7 +114,7 @@ it.effect('同一账号的未读请求在途时，移出部门后的请求不能
         status: 'published',
         publishedAt,
         targetScope: 'departments',
-        targetDepartmentIds: [id(10)],
+        targetDepartmentIds: [id(12)],
       }),
     )
     const redis = yield* RedisService
@@ -132,7 +133,7 @@ it.effect('同一账号的未读请求在途时，移出部门后的请求不能
         { startImmediately: true },
       )
     const previous = yield* request(member)
-    const current = yield* request({ ...member, departmentId: null })
+    const current = yield* request({ ...member, departmentIds: [id(10)] })
     yield* Deferred.succeed(gate, undefined)
     assert.equal((yield* Fiber.join(previous)).noticeUnreadCount, 1)
     assert.equal((yield* Fiber.join(current)).noticeUnreadCount, 0)
@@ -221,9 +222,10 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
     })
     for (const [actor, expected] of [
       [member, [all, byDepartment, byRole]],
-      [{ ...member, departmentId: null }, [all, byRole]],
+      [{ ...member, departmentIds: [id(10), id(11)] }, [all, byDepartment, byRole, id(33)]],
+      [{ ...member, departmentId: null, departmentIds: [] }, [all, byRole]],
       [{ ...member, roles: [] }, [all, byDepartment]],
-      [{ ...member, departmentId: null, roles: [] }, [all]],
+      [{ ...member, departmentId: null, departmentIds: [], roles: [] }, [all]],
       [{ ...member, id: id(2) }, []],
       [{ ...member, id: id(3) }, []],
       [{ ...member, id: id(4) }, []],
@@ -240,7 +242,11 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
       totalUnreadCount: 2,
     })
     using query = vi.spyOn(harness.pg, 'query')
-    const reordered = { ...member, roles: member.roles.toReversed() }
+    const reordered = {
+      ...member,
+      departmentIds: member.departmentIds!.toReversed(),
+      roles: member.roles.toReversed(),
+    }
     assert.deepEqual(
       yield* getUnreadSummary().pipe(Effect.provideService(CurrentActor, reordered)),
       summary,

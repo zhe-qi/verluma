@@ -42,6 +42,7 @@ import { CreateNoticeInputSchema, type ApprovalGraph } from '@verluma/contract'
 import {
   approvalNotifications,
   auditLogs,
+  departmentLeaders,
   departments,
   exportJobs,
   exportRecords,
@@ -203,8 +204,10 @@ describe('审批示例与站内信集成', () => {
             id: department,
             code: 'approval-review',
             name: '审批部门',
-            leaderUserId: reviewer,
           }),
+        )
+        yield* db.use((d) =>
+          d.insert(departmentLeaders).values({ userId: reviewer, departmentId: department }),
         )
         yield* db.use((d) =>
           d.insert(userDepartments).values({ userId: owner, departmentId: department }),
@@ -412,6 +415,78 @@ describe('审批示例与站内信集成', () => {
       .pipe(Effect.provide(testLayer())),
   )
 
+  it.effect('审批只指派主部门的全部有效负责人，兼职负责人不获得待办', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const other = randomUUID()
+          const second = randomUUID()
+          const outside = randomUUID()
+          const disabled = randomUUID()
+          yield* db.use((d) =>
+            d.insert(users).values([
+              { id: second, name: '主部门复核', username: 'primary-reviewer' },
+              { id: outside, name: '兼职部门复核', username: 'secondary-reviewer' },
+              {
+                id: disabled,
+                name: '已停用复核',
+                username: 'disabled-reviewer',
+                status: 'disabled',
+              },
+            ]),
+          )
+          yield* db.use((d) =>
+            d
+              .insert(userRoles)
+              .values(
+                [second, outside, disabled].map((userId) => ({ userId, roleId: reviewerRole })),
+              ),
+          )
+          yield* db.use((d) =>
+            d.insert(departments).values({ id: other, code: 'other', name: '兼职部门' }),
+          )
+          yield* db.use((d) =>
+            d
+              .insert(userDepartments)
+              .values({ userId: owner, departmentId: other, isPrimary: false }),
+          )
+          yield* db.use((d) =>
+            d.insert(departmentLeaders).values([
+              { departmentId: department, userId: second },
+              { departmentId: department, userId: disabled },
+              { departmentId: other, userId: outside },
+            ]),
+          )
+          yield* createDefinition('notice.publish')
+          const draft = yield* asUser(
+            owner,
+            createNotice(CreateNoticeInputSchema.parse({ title: '多人复核', content: '测试' })),
+          )
+          const { id } = yield* asUser(
+            owner,
+            start({ businessType: 'notice.publish', businessId: draft.id }),
+          )
+          for (const userId of [reviewer, second]) {
+            assert.strictEqual((yield* asUser(userId, counts())).pending, 1)
+            assert.isTrue((yield* asUser(userId, detail({ id }))).canVote)
+          }
+          assert.strictEqual((yield* asUser(outside, counts())).pending, 0)
+          assert.strictEqual(
+            (yield* Effect.flip(asUser(outside, detail({ id })))).code,
+            'NOT_FOUND',
+          )
+          yield* db.use((d) =>
+            d.delete(departmentLeaders).where(eq(departmentLeaders.userId, second)),
+          )
+          assert.strictEqual((yield* asUser(second, counts())).pending, 0)
+          assert.strictEqual((yield* asUser(reviewer, counts())).pending, 1)
+          yield* approveStep(id, 'first')
+        }),
+      )
+      .pipe(Effect.provide(testLayer())),
+  )
+
   it.effect('公告单级复核，撤销部门负责人立即收回待办，审批站内信独立已读并在提交后推送', () =>
     harness
       .runInRollbackTx(({ flushAfterCommit }) =>
@@ -489,9 +564,9 @@ describe('审批示例与站内信集成', () => {
 
           yield* db.use((d) =>
             d
-              .update(departments)
-              .set({ leaderUserId: owner })
-              .where(eq(departments.id, department)),
+              .update(departmentLeaders)
+              .set({ userId: owner })
+              .where(eq(departmentLeaders.departmentId, department)),
           )
           assert.strictEqual((yield* asUser(reviewer, counts())).pending, 0)
           const listInput = { page: 1, pageSize: 5 }
@@ -521,9 +596,9 @@ describe('审批示例与站内信集成', () => {
           )
           yield* db.use((d) =>
             d
-              .update(departments)
-              .set({ leaderUserId: reviewer })
-              .where(eq(departments.id, department)),
+              .update(departmentLeaders)
+              .set({ userId: reviewer })
+              .where(eq(departmentLeaders.departmentId, department)),
           )
           yield* approveStep(id, 'first')
           // 已办结的节点不能重复投票或被申请人撤回，业务执行仍由原来的任务推进。

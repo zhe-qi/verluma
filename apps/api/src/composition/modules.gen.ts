@@ -6,6 +6,7 @@ import { moduleManifest as aiModule } from '#features/ai/module'
 import { moduleManifest as approvalsModule } from '#features/approvals/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
+import { moduleManifest as enterpriseIdentityModule } from '#features/enterprise-identity/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
 import { moduleManifest as externalDictsModule } from '#features/external-dicts/module'
 import { moduleManifest as externalNoticesModule } from '#features/external-notices/module'
@@ -33,6 +34,7 @@ const installedModuleIds = [
   'departments',
   'dict-health',
   'dicts',
+  'enterprise-identity',
   'exports',
   'external',
   'external-dicts',
@@ -55,6 +57,7 @@ const activeModules = [
   approvalsModule,
   departmentsModule,
   dictsModule,
+  enterpriseIdentityModule,
   exportsModule,
   externalModule,
   externalDictsModule,
@@ -76,6 +79,7 @@ export function buildModuleLayers(env: AppEnv) {
     ...moduleLayers(approvalsModule, env),
     ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
+    ...moduleLayers(enterpriseIdentityModule, env),
     ...moduleLayers(exportsModule, env),
     ...moduleLayers(externalModule, env),
     ...moduleLayers(externalDictsModule, env),
@@ -96,6 +100,7 @@ export function createModuleTasks() {
     ...moduleTasks(approvalsModule),
     ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
+    ...moduleTasks(enterpriseIdentityModule),
     ...moduleTasks(exportsModule),
     ...moduleTasks(externalModule),
     ...moduleTasks(externalDictsModule),

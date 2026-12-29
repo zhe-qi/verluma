@@ -5,7 +5,7 @@ import { toAuthMe } from './logic.ts'
 const AT = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000)
 
 describe('auth toAuthMe 纯函数核心', () => {
-  it('统一回落到默认头像（avatarUrl=null）、序列化 createdAt、拼装部门并按角色顺序去重权限点', () => {
+  it('统一回落到默认头像（avatarUrl=null）、序列化 createdAt、拼装部门并按授权顺序去重角色和权限点', () => {
     const result = toAuthMe(
       {
         user: {
@@ -25,6 +25,7 @@ describe('auth toAuthMe 纯函数核心', () => {
         roles: [
           { code: 'admin', permissions: ['user:read', 'user:write'] },
           { code: 'auditor', permissions: ['user:read', 'audit:read'] },
+          { code: 'admin', permissions: ['user:read', 'user:write'] },
         ],
       },
     )

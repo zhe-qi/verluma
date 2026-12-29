@@ -6,7 +6,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import type { DetailDrawerController } from '@/hooks/use-detail-drawer'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { orpc } from '@/lib/orpc'
-import { displayUserDepartment, displayUserName } from '@/lib/preset-labels'
+import { displayDepartmentName, displayUserDepartment, displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
@@ -51,12 +51,12 @@ export function AccessDiagnosisDrawer({
         m.users_diagnose_subject({ name: displayUserName(selected), username: selected.username })
       }
     >
-      {selected && <Diagnosis key={selected.id} id={selected.id} />}
+      {selected && <Diagnosis key={selected.id} user={selected} />}
     </DetailDrawerShell>
   )
 }
 
-function Diagnosis({ id }: { readonly id: string }) {
+function Diagnosis({ user }: { readonly user: AdminUser }) {
   const [operation, setOperation] = useState<DiagnoseAccessInput['operation']>('read')
   const [search, setSearch] = useState('')
   const [target, setTarget] = useState<{ value: string; label: string }>()
@@ -106,12 +106,19 @@ function Diagnosis({ id }: { readonly id: string }) {
         />
         <p className="text-muted-foreground text-xs">{m.users_diagnose_hint()}</p>
       </div>
-      {target && <Decision id={id} targetUserId={target.value} operation={operation} />}
+      {target && (
+        <Decision
+          id={user.id}
+          targetUserId={target.value}
+          operation={operation}
+          memberships={user.memberships}
+        />
+      )}
     </div>
   )
 }
 
-function Decision(input: DiagnoseAccessInput) {
+function Decision({ memberships, ...input }: DiagnoseAccessInput & Pick<AdminUser, 'memberships'>) {
   const query = useQuery({
     ...orpc.users.diagnoseAccess.queryOptions({ input }),
     staleTime: 0,
@@ -155,7 +162,10 @@ function Decision(input: DiagnoseAccessInput) {
           <h3 className="font-medium">{m.users_diagnose_sources()}</h3>
           <ul className="divide-y rounded-lg border px-3">
             {sources.map((item) => (
-              <li className="flex items-center justify-between gap-2 py-3" key={item.roleCode}>
+              <li
+                className="flex items-center justify-between gap-2 py-3"
+                key={JSON.stringify([item.roleCode, item.departmentId, item.source, item.sourceId])}
+              >
                 <div className="min-w-0 space-y-1 text-xs">
                   <code className="wrap-anywhere">
                     {item.roleCode} · {item.permission}
@@ -164,6 +174,16 @@ function Decision(input: DiagnoseAccessInput) {
                     {item.overridden ? m.users_diagnose_override() : m.users_diagnose_inherit()}
                     {' · '}
                     {DATA_SCOPE_LABELS[item.dataScope]}
+                  </p>
+                  <p className="text-muted-foreground wrap-anywhere">
+                    {memberships
+                      .filter(({ id }) => id === item.departmentId)
+                      .map(displayDepartmentName)
+                      .join('') || m.users_grant_global()}
+                    {' · '}
+                    {item.source === 'manual'
+                      ? m.users_grant_manual()
+                      : item.source + ' · ' + item.sourceId}
                   </p>
                 </div>
                 <StatusBadge tone={item.matched ? 'info' : 'neutral'}>

@@ -732,7 +732,8 @@ describe('AI 会话基础切片', () => {
             roles: [
               {
                 ...member.roles[0]!,
-                dataScope: 'DEPT_ONLY',
+                dataScope: 'CUSTOM',
+                customDepartmentIds: [deptRd],
                 permissions: ['ai:audit:read'] as Permission[],
               },
             ],
@@ -757,7 +758,7 @@ describe('AI 会话基础切片', () => {
           )
           expect(denied.status).toBe(404)
 
-          // 欠权（缺少来源 user:read）或范围收窄（DEPT_ONLY 看 ALL 快照）的审计员必须隐藏派生消息正文、推理与 searchText
+          // 欠权（缺少来源 user:read）或范围收窄（限定研发部查看 ALL 快照）的审计员必须隐藏派生消息正文、推理与 searchText
           for (const restrictedAuditor of [auditorNoBiz, auditor]) {
             const hiddenAudit = yield* asActor(
               listAuditMessages({ id, limit: 30 }),
@@ -793,7 +794,7 @@ describe('AI 会话基础切片', () => {
               auditLogIds: [...oldCollector].sort(),
             }),
           ])
-          const deptReaderAuditor = withScope(auditor, 'DEPT_ONLY')
+          const deptReaderAuditor = withScope(auditor, 'CUSTOM', [deptRd])
           yield* db.use((d) =>
             d
               .update(aiToolExecutions)
@@ -1557,7 +1558,7 @@ describe('AI 会话基础切片', () => {
             ).toHaveLength(0)
           }
           for (const actor of [
-            withScope(member, 'DEPT_ONLY'),
+            withScope(member, 'CUSTOM', [deptRd]),
             { ...member, departmentId: deptOps },
             { ...member, roles: [] },
           ]) {
@@ -2368,7 +2369,7 @@ describe('AI 会话基础切片', () => {
           })
           expect(JSON.stringify(tightened)).not.toContain('研发成员')
           expect(JSON.stringify(tightened)).not.toContain('audit-args-sentinel')
-          const narrowed = yield* asActor(listing, withScope(reader, 'DEPT_ONLY'))
+          const narrowed = yield* asActor(listing, withScope(reader, 'CUSTOM', [deptRd]))
           const fullAuditOnly = yield* asActor(listing, {
             ...reader,
             roles: [
@@ -2434,7 +2435,11 @@ describe('AI 会话基础切片', () => {
             (yield* asActor(Effect.flip(resolveSemanticDepartmentForAi(' ')), admin)).status,
           ).toBe(400)
           yield* db.use((d) =>
-            d.insert(userRoles).values({ userId: userMember, roleId: SEED_IDS.roleDeptManager }),
+            d.insert(userRoles).values({
+              userId: userMember,
+              roleId: SEED_IDS.roleDeptManager,
+              departmentId: deptRd,
+            }),
           )
           const reader = {
             ...scoped,
@@ -2482,7 +2487,7 @@ describe('AI 会话基础切片', () => {
           expect(
             (yield* asActor(
               queryOrgMetricsForAi({ metric: 'users_by_department' }),
-              withScope(reader, 'DEPT_ONLY'),
+              withScope(reader, 'CUSTOM', [deptRd]),
             )).items,
           ).toMatchObject([{ key: deptRd, count: 1 }])
           yield* syncClockToDatabase

@@ -625,7 +625,10 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
       })
 
       const cases = [
-        { actor: { ...adminActor, departmentId: DEPT_A }, expected: [allId, deptId] },
+        {
+          actor: { ...adminActor, departmentId: DEPT_B, departmentIds: [DEPT_A, DEPT_B] },
+          expected: [allId, deptId],
+        },
         {
           actor: {
             ...selfActor,
@@ -633,7 +636,10 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           },
           expected: [allId, roleId],
         },
-        { actor: { ...selfActor, id: USER_C, departmentId: DEPT_B }, expected: [allId] },
+        {
+          actor: { ...selfActor, id: USER_C, departmentId: DEPT_B, departmentIds: [DEPT_B] },
+          expected: [allId],
+        },
       ] satisfies Array<{ actor: AuthenticatedUser; expected: string[] }>
 
       for (const { actor, expected } of cases) {
@@ -777,7 +783,8 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
         ...adminActor,
         isSuperAdmin: false,
         departmentId: DEPT_A,
-        roles: [{ ...selfActor.roles[0]!, dataScope: 'DEPT_ONLY' }],
+        departmentIds: [DEPT_A],
+        roles: [{ ...selfActor.roles[0]!, departmentId: DEPT_A, dataScope: 'DEPT_ONLY' }],
       }
       yield* Effect.promise(async () => {
         await pgDb.insert(departments).values([

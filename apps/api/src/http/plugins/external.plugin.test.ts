@@ -698,6 +698,52 @@ describe('管理端 MCP 独立委托', () => {
     }
   })
 
+  it.skipIf(!moduleAvailable('departments'))(
+    '仅退出兼职后旧交接和待确认提案均失效，主部门及会话不变',
+    async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      const { runtime, state, call, open, close } = await setup()
+      const subject = state.access.sub
+      const remove = () =>
+        harness.pg.query(
+          'delete from user_departments where user_id=$1 and department_id=$2 and not is_primary',
+          [subject, SEED_IDS.deptOps],
+        )
+      try {
+        await harness.pg.query(
+          'insert into user_departments(user_id,department_id,is_primary) values($1,$2,false)',
+          [subject, SEED_IDS.deptOps],
+        )
+        const inspect = await browser(runtime, subject, state.access.sid)
+        state.access.scope = 'dict:read dict:draft dict:propose'
+        const ref = JSON.parse(
+          read((await call('prepareDictDraft', draft)).body).content[0].text,
+        ).link.slice(-43)
+        const request = {
+          code: 'record_status',
+          value: 'scope_removed',
+          label: '仅用于任职回归',
+          key: randomUUID(),
+        }
+        const id = JSON.parse(
+          read((await call('proposeDictItem', request)).body).content[0].text,
+        ).link.split('=')[1]
+        expect(await open(ref)).toEqual({ kind: 'draft', draft })
+        const card = await inspect(id)
+        await remove()
+        await expect(open(ref)).rejects.toMatchObject({ code: 'NOT_FOUND' })
+        await expect(inspect(id, card)).rejects.toMatchObject({ code: 'NOT_FOUND' })
+        expect(
+          (await harness.pg.query('select state from proposals where id=$1', [id])).rows,
+        ).toEqual([{ state: 'pending' }])
+      } finally {
+        await remove()
+        vi.unstubAllEnvs()
+        await close()
+      }
+    },
+  )
+
   it('P4 宿主只提案，令牌过期不撤销委托，撤销同意后未决操作不可执行', async () => {
     vi.stubEnv('AGENT_WRITES', 'enabled')
     const { runtime, state, call, request, now, close, consentScopes } = await setup()
@@ -990,7 +1036,7 @@ describe('管理端 MCP 独立委托', () => {
         )
         await checkDenied()
       }
-      await replace({ version: 2 })
+      await replace({ version: 1 })
       await replace({ page: '/system/users' })
       await replace({ target: { kind: 'draft', draft: { ...draft, status: 'active' } } })
       await replace({ expires: 1 })

@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { type DbServiceShape } from '#infra/db.layer'
+import { activeRoleGrantSql } from '#shared/active-role-grant'
 import { appError } from '#shared/errors'
 import { requireReturningRow } from '#shared/sql-filters'
 import { tupleKey } from '#shared/tuple-key'
@@ -259,8 +260,7 @@ export function approvalRepo(db: DbServiceShape) {
           .where(
             and(
               eq(roles.id, roleId),
-              eq(roles.status, 'active'),
-              isNull(roles.deletedAt),
+              activeRoleGrantSql(),
               eq(users.status, 'active'),
               isNull(users.deletedAt),
               only ? eq(users.id, only) : undefined,

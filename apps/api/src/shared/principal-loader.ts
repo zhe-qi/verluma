@@ -13,15 +13,19 @@ import { DataScopeTypeSchema, type DataScopeType } from '@verluma/contract/enums
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
+import { activeRoleGrantSql } from './active-role-grant.ts'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
 import { appError, type AppError } from './errors.ts'
 import { isDataScopeReachable } from './scope-plan.ts'
-import { userDepartment, userDepartmentId } from './scope-strategy.ts'
+import { userDepartment, userDepartmentId, userDepartmentIds } from './scope-strategy.ts'
 import { hasMandatoryEnrollment, requiresTwoFactor } from './two-factor-policy.ts'
 
 interface PrincipalRoleRow {
   readonly id: string
   readonly code: string
+  readonly departmentId: string | null
+  readonly source: string
+  readonly sourceId: string
   readonly dataScope: DataScopeType
   readonly scopeOverrides: unknown
   readonly permissions: unknown
@@ -31,6 +35,9 @@ const activeRolesProjection = (includeScopes: boolean) => sql<readonly Principal
   (select jsonb_agg(jsonb_build_object(
     'id', r.id,
     'code', r.code,
+    'departmentId', ur.department_id,
+    'source', ur.source,
+    'sourceId', ur.source_id,
     'dataScope', r.data_scope,
     'scopeOverrides', ${includeScopes ? sql`r.scope_overrides` : sql`'[]'::jsonb`},
     'permissions', r.permissions
@@ -38,25 +45,22 @@ const activeRolesProjection = (includeScopes: boolean) => sql<readonly Principal
   from ${userRoles} ur
   inner join ${roles} r on ur.role_id = r.id
   where ur.user_id = ${users}.id
-    and r.status = 'active'
-    and r.deleted_at is null),
+    and ${activeRoleGrantSql(sql`ur`, sql`r`)}),
   '[]'::jsonb
 )`
 
 const mapPrincipalRoles = Effect.fnUntraced(function* (
   roleRows: readonly PrincipalRoleRow[],
   membership: {
-    department: { id: string } | null
+    subtreeDeptIds: Record<string, string[]>
     customDeptIds: Record<string, string[]>
     overrideDeptIds: readonly string[]
   } | null,
 ) {
   const validOverrides = new Set(membership?.overrideDeptIds)
-  // 原归属 ID 保留用于审计和展示。无有效部门时本部门授权只能访问本人。
+  // 部门授权已按任职过滤。未安装部门模块时，独立自定义授权仍只展示本人。
   const normalize = (scope: DataScopeType): DataScopeType =>
-    (!scopeStrategy && scope !== 'ALL') || (scope === 'DEPT_ONLY' && !membership?.department)
-      ? 'SELF_ONLY'
-      : scope
+    !scopeStrategy && scope !== 'ALL' ? 'SELF_ONLY' : scope
   const mappedRoles: AuthenticatedUser['roles'][number][] = []
   for (const row of roleRows) {
     if (
@@ -83,6 +87,15 @@ const mapPrincipalRoles = Effect.fnUntraced(function* (
     mappedRoles.push({
       id: row.id,
       code: row.code,
+      departmentId: row.departmentId,
+      source: row.source,
+      sourceId: row.sourceId,
+      subtreeDepartmentIds:
+        row.departmentId &&
+        (row.dataScope === 'DEPT_AND_CHILDREN' ||
+          overrides.data.some(({ dataScope }) => dataScope === 'DEPT_AND_CHILDREN'))
+          ? (membership?.subtreeDeptIds[row.departmentId] ?? [])
+          : [],
       permissions,
       dataScope: normalize(row.dataScope),
       customDepartmentIds: membership?.customDeptIds[row.id] ?? [],
@@ -145,7 +158,7 @@ function fetchPrincipalFromDb(
 ): Effect.Effect<AuthenticatedUser | null, AppError> {
   return Effect.gen(function* () {
     const scopeSql = scopeStrategy?.principalScopeSql(sql`${userId}`) ?? {
-      subtreeDeptIds: sql<readonly string[]>`'[]'::jsonb`,
+      subtreeDeptIds: sql<Record<string, string[]>>`'{}'::jsonb`,
       customDeptIds: sql<Record<string, string[]>>`'{}'::jsonb`,
       overrideDeptIds: sql<string[]>`'[]'::jsonb`,
     }
@@ -157,7 +170,9 @@ function fetchPrincipalFromDb(
           email: users.email,
           name: users.name,
           username: users.username,
+          enterpriseManaged: users.enterpriseManaged,
           departmentId: userDepartmentId,
+          departmentIds: userDepartmentIds,
           department: userDepartment,
           status: users.status,
           isSuperAdmin: users.isSuperAdmin,
@@ -184,9 +199,10 @@ function fetchPrincipalFromDb(
       email: userRow.email,
       name: userRow.name,
       username: userRow.username,
+      enterpriseManaged: userRow.enterpriseManaged,
       departmentId: userRow.departmentId,
       departmentName: userRow.department?.name ?? null,
-      subtreeDepartmentIds: userRow.subtreeDeptIds,
+      departmentIds: userRow.departmentIds,
       isSuperAdmin: userRow.isSuperAdmin,
       isDisabled: userRow.status === 'disabled',
       mustChangePassword: userRow.mustChangePassword,
@@ -212,14 +228,19 @@ const CachedPrincipalSchema = z.object({
   departmentName: z.string().nullable().optional(),
   isSuperAdmin: z.boolean(),
   isDisabled: z.boolean(),
+  enterpriseManaged: z.boolean(),
   mustChangePassword: z.boolean().optional(),
   twoFactorEnabled: z.boolean().optional(),
-  subtreeDepartmentIds: z.array(z.string()),
+  departmentIds: z.array(z.string()),
   roles: z.array(
     z
       .object({
         id: z.string(),
         code: z.string(),
+        departmentId: z.string().nullable(),
+        source: z.literal('manual'),
+        sourceId: z.string().min(1),
+        subtreeDepartmentIds: z.array(z.string()),
         permissions: z.array(CachedPermissionSchema),
         dataScope: DataScopeTypeSchema,
         customDepartmentIds: z.array(z.string()),
@@ -277,6 +298,10 @@ export const loadPrincipalFromDb = Effect.fn('authz.loadPrincipal')(function* (
 
   const principal = yield* fetchPrincipalFromDb(db, userId)
   if (principal !== null && Option.isSome(cached)) {
+    // 外部来源的到期时间可能早于缓存 TTL，必须逐次按数据库时间核验。
+    if (principal.roles.some(({ source }) => source !== 'manual')) {
+      return principal
+    }
     const raw = JSON.stringify(principal)
     // 超大部门树或大量例外配置只用于本次请求，避免挤占共享缓存。
     if (raw.length > 128 * 1024) {
@@ -351,10 +376,11 @@ export const loadAccountAccessState = Effect.fn('authz.loadAccountAccessState')(
         mustChangePassword: users.mustChangePassword,
         twoFactorEnabled: users.twoFactorEnabled,
         isSuperAdmin: users.isSuperAdmin,
+        enterpriseManaged: users.enterpriseManaged,
         roleRequired: enforcedRoles.length
           ? sql<boolean>`exists(
           select 1 from ${userRoles} ur join ${roles} r on ur.role_id=r.id
-          where ur.user_id=${users}.id and r.status='active' and r.deleted_at is null and r.code in ${enforcedRoles}
+          where ur.user_id=${users}.id and ${activeRoleGrantSql(sql`ur`, sql`r`)} and r.code in ${enforcedRoles}
         )`
           : sql<boolean>`false`,
       })
@@ -369,8 +395,7 @@ export const loadAccountAccessState = Effect.fn('authz.loadAccountAccessState')(
         mustChangePassword: row.mustChangePassword,
         enrollmentRequired:
           !row.twoFactorEnabled &&
-          (row.roleRequired ||
-            requiresTwoFactor({ isSuperAdmin: row.isSuperAdmin, roles: [] }, policy)),
+          (row.roleRequired || requiresTwoFactor({ ...row, roles: [] }, policy)),
       }
     : null
 })

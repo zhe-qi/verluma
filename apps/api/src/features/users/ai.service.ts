@@ -33,11 +33,13 @@ const loadMenuTarget = Effect.fnUntraced(function* (id: string) {
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }
-  yield* assertDataScopeAccess(actor, ['user:read', 'role:read'], {
-    resourceLabel: '用户',
-    departmentId: row.departmentId,
-    ownerId: id,
-  })
+  for (const departmentId of row.departmentIds.length ? row.departmentIds : [null]) {
+    yield* assertDataScopeAccess(actor, ['user:read', 'role:read'], {
+      resourceLabel: '用户',
+      departmentId,
+      ownerId: id,
+    })
+  }
   if (!actor.isSuperAdmin && actor.id !== id) {
     // 防越级包含停用但未删除的角色，实际访问判定仅加载当前生效的授权。
     const [detail] = yield* findUserDetailsByIdsRepo([id])

@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm'
+import { and, asc, countDistinct, desc, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -9,6 +9,7 @@ import {
   loadRoleDepartmentIds,
   setRoleDepartments,
   userDepartmentId,
+  userDepartmentIds,
   usersInDepartments,
   userDepartment,
 } from '#shared/scope-strategy'
@@ -40,7 +41,7 @@ const ROLE_SORT_COLUMNS = {
 } as const
 
 const ROLE_MEMBER_SORT_COLUMNS = {
-  assignedAt: userRoles.createdAt,
+  assignedAt: sql`min(${userRoles.createdAt})`.mapWith(userRoles.createdAt),
   name: users.name,
   username: users.username,
 } as const
@@ -274,6 +275,12 @@ export const roleExistsRepo = Effect.fnUntraced(function* (id: string) {
   return rows.length > 0
 })
 
+const manualGlobalGrant = and(
+  isNull(userRoles.departmentId),
+  eq(userRoles.source, 'manual'),
+  eq(userRoles.sourceId, 'manual'),
+)
+
 export const listRoleMembersRepo = Effect.fnUntraced(function* (
   input: ListRoleMembersInput,
   scope: DataScopePlan,
@@ -283,10 +290,18 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
     departmentFilter: usersInDepartments,
     ownerIdCol: users.id,
   })
+  const primaryVisible = toScopeSql(scope, {
+    departmentIdCol: userDepartmentId,
+    ownerIdCol: users.id,
+  })
   const whereClause = and(
     eq(userRoles.roleId, input.id),
     isNull(users.deletedAt),
     scopeFilter,
+    toScopeSql(scope, {
+      departmentIdCol: sql<string | null>`coalesce(${userRoles.departmentId}, ${userDepartmentId})`,
+      ownerIdCol: users.id,
+    }),
     keywordFilter(input.keyword, [users.name, users.username, users.email]),
   )
   const orderCol = ROLE_MEMBER_SORT_COLUMNS[input.sortBy ?? 'assignedAt']
@@ -301,13 +316,16 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
         email: users.email,
         departmentId: userDepartmentId,
         department: userDepartment,
+        showPrimary: sql<boolean>`${primaryVisible ?? sql`true`}`,
         status: users.status,
-        assignedAt: userRoles.createdAt,
+        assignedAt: ROLE_MEMBER_SORT_COLUMNS.assignedAt,
+        hasManualGlobalGrant: sql<boolean>`bool_or(${manualGlobalGrant})`,
         totalCount: windowTotalCountSql(),
       })
       .from(userRoles)
       .innerJoin(users, eq(userRoles.userId, users.id))
       .where(whereClause)
+      .groupBy(users.id)
       .orderBy(orderExpr, asc(users.id))
       .limit(input.pageSize)
       .offset((input.page - 1) * input.pageSize),
@@ -320,10 +338,11 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
         name: entry.name,
         username: entry.username,
         email: entry.email,
-        departmentId: entry.departmentId,
-        departmentName: entry.department?.name ?? null,
+        departmentId: entry.showPrimary ? entry.departmentId : null,
+        departmentName: entry.showPrimary ? (entry.department?.name ?? null) : null,
         status: entry.status,
         assignedAt: entry.assignedAt,
+        hasManualGlobalGrant: entry.hasManualGlobalGrant,
       },
       totalCount: entry.totalCount,
     })),
@@ -332,7 +351,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
       db
         .use((d) =>
           d
-            .select({ total: count() })
+            .select({ total: countDistinct(users.id) })
             .from(userRoles)
             .innerJoin(users, eq(userRoles.userId, users.id))
             .where(whereClause),
@@ -351,7 +370,8 @@ const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: read
   const bindings = yield* db.use((d) =>
     d
       .select({
-        userIds: sql<string[]>`json_agg(${userRoles.userId})`,
+        userIds: sql<string[]>`json_agg(distinct ${userRoles.userId})`,
+        targetDepartmentId: userRoles.departmentId,
         id: roles.id,
         status: roles.status,
         dataScope: roles.dataScope,
@@ -361,7 +381,7 @@ const loadRoleAuthorityBindingsRepo = Effect.fnUntraced(function* (userIds: read
       .from(userRoles)
       .innerJoin(roles, eq(userRoles.roleId, roles.id))
       .where(and(inArray(userRoles.userId, userIds), isNull(roles.deletedAt)))
-      .groupBy(roles.id),
+      .groupBy(roles.id, userRoles.departmentId),
   )
   const customRoleIds = bindings
     .filter((role) => role.dataScope === 'CUSTOM')
@@ -380,7 +400,7 @@ export const lockRoleMembersRepo = Effect.fnUntraced(function* (roleId: string, 
   const db = yield* DbService
   const [snapshot] = yield* db.executeRows<{ ids: string }>(sql`
     with targets as materialized (
-      select user_id as id, true as member from ${userRoles} where role_id = ${roleId}
+      select distinct user_id as id, true as member from ${userRoles} where role_id = ${roleId}
       union all select ${actorId}::uuid, false
       order by id
     )
@@ -410,13 +430,28 @@ export const hasNewRoleMembersRepo = Effect.fnUntraced(function* (
   return rows.length > 0
 })
 
+/** 调用方已持有角色写锁，与分配时的角色共享锁串行化，停用的绑定同样参与检查。 */
+export const roleBindingKindsRepo = Effect.fnUntraced(function* (roleId: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({
+        global: sql<boolean>`coalesce(bool_or(${userRoles.departmentId} is null),false)`,
+        restricted: sql<boolean>`coalesce(bool_or(${userRoles.departmentId} is not null or ${userRoles.source} <> 'manual'),false)`,
+      })
+      .from(userRoles)
+      .where(eq(userRoles.roleId, roleId)),
+  )
+  return row!
+})
+
 export const ROLE_MEMBER_BATCH_SIZE = 512
 
 export const listRoleMemberIdsRepo = Effect.fnUntraced(function* (roleId: string, after?: string) {
   const db = yield* DbService
   const rows = yield* db.use((d) =>
     d
-      .select({ id: userRoles.userId })
+      .selectDistinct({ id: userRoles.userId })
       .from(userRoles)
       .innerJoin(users, eq(userRoles.userId, users.id))
       .where(
@@ -456,6 +491,7 @@ export const findTargetUsersForRoleRepo = Effect.fnUntraced(function* (userIds: 
       .select({
         id: users.id,
         departmentId: userDepartmentId,
+        departmentIds: userDepartmentIds,
         isSuperAdmin: users.isSuperAdmin,
       })
       .from(users)
@@ -499,7 +535,13 @@ export const removeRoleMembersRepo = Effect.fnUntraced(function* (
   const removed = yield* db.use((d) =>
     d
       .delete(userRoles)
-      .where(and(eq(userRoles.roleId, roleId), inArray(userRoles.userId, [...userIds])))
+      .where(
+        and(
+          eq(userRoles.roleId, roleId),
+          inArray(userRoles.userId, [...userIds]),
+          manualGlobalGrant,
+        ),
+      )
       .returning({ userId: userRoles.userId }),
   )
   return removed.map((row) => row.userId)

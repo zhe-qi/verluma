@@ -153,6 +153,8 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
     '@verluma/admin',
     'test:browser',
     browser,
+    'src/features/auth/enterprise-identity/index.browser.test.tsx',
+    'src/features/system/enterprise-identity/index.browser.test.tsx',
   ])
   expect(await uiChecks(changes('apps/admin/e2e/fixtures/mock-api.ts'))).toContainEqual(
     expect.arrayContaining(['test:e2e', 'e2e/locale.spec.ts', 'e2e/smoke.spec.ts']),

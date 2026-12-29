@@ -15,6 +15,17 @@ import { describeTemplateFile, isProjectFile, isTransferSource } from './deliver
 import { planTemplateMatrix, selectTemplateFiles } from './modules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
+const fullModules = [
+  'ai',
+  'approvals',
+  'departments',
+  'enterprise-identity',
+  'exports',
+  'external',
+  'imports',
+  'ops',
+  'printing',
+]
 let workspace
 
 function create(...args) {
@@ -106,6 +117,79 @@ it('新工程使用标准会话表，不携带升级回退表', () => {
   expect(isProjectFile('libs/db/src/schema/auth.ts')).toBe(true)
   expect(isProjectFile('libs/db/src/schema/legacy-sessions.ts')).toBe(false)
   expect(isProjectFile('libs/db/src/schema/legacy-sessions.comments.ts')).toBe(false)
+})
+
+it('企业身份服务、事件订阅及强制租户隔离随企业模块装配，无需安装部门模块', async () => {
+  const files = [
+    'apps/api/src/features/enterprise-identity/module.ts',
+    'apps/api/src/features/enterprise-identity/router.ts',
+    'apps/api/src/http/plugins/enterprise-events.plugin.ts',
+    'apps/api/src/http/plugins/enterprise-events.plugin.test.ts',
+    'apps/api/src/infra/enterprise-config.ts',
+    'apps/api/src/infra/enterprise-credentials.ts',
+    'apps/api/src/infra/enterprise-directory.ts',
+    'apps/api/src/infra/enterprise-dingtalk-stream.ts',
+    'apps/api/src/infra/enterprise-dingtalk-stream.test.ts',
+    'apps/api/src/infra/enterprise-events.ts',
+    'apps/api/src/infra/enterprise-feishu-stream.ts',
+    'apps/api/src/infra/enterprise-feishu-frame.ts',
+    'apps/api/src/infra/enterprise-login.ts',
+    'apps/api/src/infra/enterprise-login-provider.ts',
+    'apps/api/src/testing/enterprise-directory-fixture.ts',
+    'apps/admin/src/config/enterprise-identity.installed.ts',
+    'apps/admin/src/features/auth/enterprise-identity/index.tsx',
+    'apps/admin/src/features/system/enterprise-identity/access.test.ts',
+    'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
+    'libs/contract/src/domains/enterprise-identity/admin.ts',
+    'libs/contract/src/domains/enterprise-identity/schema.ts',
+    'libs/db/src/schema/enterprise-identity.ts',
+  ]
+  const source = await readFile(join(import.meta.dirname, 'initial-guards.sql'))
+  for (const installed of [true, false]) {
+    const selected = new Set(installed ? ['enterprise-identity'] : ['departments'])
+    expect(selectTemplateFiles(files, selected)).toEqual(installed ? files : [])
+    const labels = {
+      nav_enterprise_identity: '企业身份',
+      enterprise_identity_sync: '核对',
+      enterprise_identity_login_managed: '企业登录',
+    }
+    const messages = projectTemplateFile(
+      'apps/admin/messages/zh-CN.json',
+      Buffer.from(JSON.stringify({ ...labels, nav_users: '用户' })),
+      selected,
+    )
+    expect(JSON.parse(messages.toString())).toEqual({
+      ...(installed ? labels : {}),
+      nav_users: '用户',
+    })
+    const guards = projectTemplateFile(
+      'scripts/template/initial-guards.sql',
+      source,
+      selected,
+    ).toString()
+    for (const table of [
+      'enterprise_connectors',
+      'enterprise_identities',
+      'enterprise_sync_runs',
+    ]) {
+      expect(guards.includes(`ALTER TABLE "${table}" FORCE ROW LEVEL SECURITY;`)).toBe(installed)
+    }
+    expect(guards).toContain('ALTER TABLE "rls_opt_in_records" FORCE ROW LEVEL SECURITY;')
+  }
+})
+
+it('企业管理端契约和业务集成测试仅在企业身份及部门都存在时交付', () => {
+  const fixtures = [
+    'apps/admin/e2e/enterprise-identity.spec.ts',
+    'apps/api/src/features/enterprise-identity/service.test.ts',
+    'libs/contract/src/contracts.test.ts',
+  ]
+  expect(selectTemplateFiles(fixtures, new Set(fullModules))).toHaveLength(fixtures.length)
+  for (const omitted of ['enterprise-identity', 'departments']) {
+    expect(
+      selectTemplateFiles(fixtures, new Set(fullModules.filter((id) => id !== omitted))),
+    ).toEqual([])
+  }
 })
 
 it('开发终端的源码和安装测试不随产品交付', () => {
@@ -218,10 +302,7 @@ it('模板维护档案整体留在上游，交付和修复清单使用同一规�
   )
   history.push('docs/external-agent-plan.md')
   const guide = 'docs/ai-workflow.md'
-  for (const modules of [
-    [],
-    ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops', 'printing'],
-  ]) {
+  for (const modules of [[], fullModules]) {
     expect(
       selectTemplateFiles(
         [...history, 'apps/api/dev/experiments/pg-batch.ts', guide].filter(isProjectFile),
@@ -545,8 +626,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   const lock = JSON.parse(await readFile(join(cwd, 'verluma.lock'), 'utf8'))
   expect(lock.modules).toEqual(
     preset === 'full'
-      ? ['ai', 'approvals', 'departments', 'exports', 'external', 'imports', 'ops', 'printing']
-      : ['ai', 'approvals', 'departments', 'external', 'ops', 'printing'],
+      ? fullModules
+      : fullModules.filter((id) => id !== 'exports' && id !== 'imports'),
   )
   expect(lock.baselineTree).toBe(
     execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {

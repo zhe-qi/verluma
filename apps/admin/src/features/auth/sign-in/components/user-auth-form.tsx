@@ -2,6 +2,7 @@ import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { EnterpriseLogin } from '@/config/enterprise-identity.gen'
 import { isOAuthLogin } from '@/config/oauth.gen'
 import {
   DEV_QUICK_ACCOUNTS,
@@ -19,7 +20,7 @@ import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, ArrowRight, Fingerprint, Loader2, ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
 
@@ -100,6 +101,17 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     await navigate({ to: resolveTargetPath(), replace: true })
   }
 
+  async function afterFirstFactor(requiresTwoFactor: boolean) {
+    if (requiresTwoFactor) {
+      setTwoFactorMode('totp')
+      twoFactorForm.reset({ code: '' })
+      setStep('two-factor')
+      toast.info(m.login_two_factor_notice())
+      return
+    }
+    await completeSignIn()
+  }
+
   async function onCredentialsSubmit(data: CredentialsValues) {
     setPhase('captcha')
     try {
@@ -124,15 +136,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         Boolean(signInResult.data) &&
         (signInResult.data as { readonly twoFactorRedirect?: boolean }).twoFactorRedirect === true
 
-      if (requiresTwoFactor) {
-        setTwoFactorMode('totp')
-        twoFactorForm.reset({ code: '' })
-        setStep('two-factor')
-        toast.info(m.login_two_factor_notice())
-        return
-      }
-
-      await completeSignIn()
+      await afterFirstFactor(requiresTwoFactor)
     } catch (error) {
       applyServerError(error, credentialsForm)
     } finally {
@@ -350,6 +354,15 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
             <ArrowRight className="motion-safe:transition-transform motion-safe:group-hover/button:translate-x-[3px]" />
           )}
         </Button>
+        {!isOAuthLogin() && (
+          <Suspense fallback={null}>
+            <EnterpriseLogin
+              disabled={isLoading}
+              onPending={(pending) => setPhase(pending ? 'sign-in' : 'idle')}
+              onComplete={afterFirstFactor}
+            />
+          </Suspense>
+        )}
         {supportsPasskeys() ? (
           <Button
             type="button"

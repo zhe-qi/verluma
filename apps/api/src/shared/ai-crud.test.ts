@@ -8,9 +8,10 @@ import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { adminContract, buildOffsetPage } from '@verluma/contract'
 
+const departmentId = hasDepartmentScope ? '0195b4e2-0000-7000-8000-000000000602' : null
 const actor = {
   id: '0195b4e2-0000-7000-8000-000000000601',
-  departmentId: hasDepartmentScope ? '0195b4e2-0000-7000-8000-000000000602' : null,
+  departmentId,
   email: null,
   name: '测试',
   isSuperAdmin: false,
@@ -20,9 +21,9 @@ const actor = {
       id: 'dict',
       code: 'dict',
       permissions: ['dict:read', 'dict:write'],
-      dataScope: hasDepartmentScope ? 'DEPT_ONLY' : 'SELF_ONLY',
+      dataScope: departmentId ? 'CUSTOM' : 'SELF_ONLY',
       scopeOverrides: [{ permission: 'dict:read', dataScope: 'ALL', customDepartmentIds: [] }],
-      customDepartmentIds: [],
+      customDepartmentIds: departmentId ? [departmentId] : [],
     },
   ],
 } satisfies AuthenticatedUser

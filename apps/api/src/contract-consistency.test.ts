@@ -23,7 +23,14 @@ import {
   RoleSchema,
   getAccessMeta,
 } from '@verluma/contract'
-import { aiConversations, departments, roles, userRoles, users } from '@verluma/db/schema'
+import {
+  aiConversations,
+  departments,
+  roleDepartments,
+  roles,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
@@ -315,7 +322,7 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
         code: 'rd_scoped_user_reader',
         name: '研发部受限用户查看',
         dataScope: 'DEPT_ONLY',
-        permissions: ['user:read', 'ai:use', 'ai:audit:read'],
+        permissions: ['user:read'],
         isSystem: false,
         status: 'active',
       })
@@ -328,10 +335,23 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
       status: 'active',
       isSuperAdmin: false,
     })
-    await pgDb.insert(userRoles).values({
-      userId: scopedManager!.id,
-      roleId: scopedRole!.id,
-    })
+    // AI 入口与审计单独授权，范围只包含研发部，部门角色仅承载用户读权。
+    const [scopedAi] = await pgDb
+      .insert(roles)
+      .values({
+        code: 'rd_ai_reader',
+        name: '研发部审计员',
+        dataScope: 'CUSTOM',
+        permissions: ['ai:use', 'ai:audit:read'],
+      })
+      .returning()
+    await pgDb
+      .insert(roleDepartments)
+      .values({ roleId: scopedAi!.id, departmentId: SEED_IDS.deptRd })
+    await pgDb.insert(userRoles).values([
+      { userId: scopedManager!.id, roleId: scopedRole!.id, departmentId: SEED_IDS.deptRd },
+      { userId: scopedManager!.id, roleId: scopedAi!.id },
+    ])
     const [isolatedConversation] = await pgDb
       .insert(aiConversations)
       .values({

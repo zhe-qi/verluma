@@ -16,6 +16,7 @@ import {
   clientRouter as dicts_clientRouter,
   publicRouter as dicts_publicRouter,
 } from '#features/dicts/router'
+import { adminRouter as enterpriseIdentity_adminRouter } from '#features/enterprise-identity/router'
 import { adminRouter as exports_adminRouter } from '#features/exports/router'
 import { adminRouter as externalDicts_adminRouter } from '#features/external-dicts/router'
 import { adminRouter as externalNotices_adminRouter } from '#features/external-notices/router'
@@ -57,6 +58,7 @@ export function createAppRouters() {
       dashboard: dashboard_adminRouter,
       departments: departments_adminRouter,
       dicts: dicts_adminRouter,
+      enterpriseIdentity: enterpriseIdentity_adminRouter,
       exports: exports_adminRouter,
       externalDicts: externalDicts_adminRouter,
       externalNotices: externalNotices_adminRouter,

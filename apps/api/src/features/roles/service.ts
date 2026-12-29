@@ -14,7 +14,7 @@ import {
 import { appError } from '#shared/errors'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
+import { isDepartmentRoleAllowed, requiresDepartment, resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,
@@ -53,6 +53,7 @@ import {
   findTargetUsersForRoleRepo,
   listRoleMembersRepo,
   roleExistsRepo,
+  roleBindingKindsRepo,
   listRolesRepo,
   removeRoleMembersRepo,
   softDeleteRoleRepo,
@@ -285,6 +286,20 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
         ) {
           return yield* appError('OPTIMISTIC_LOCK_CONFLICT', { resource: '角色成员' })
         }
+        // 既有授权不会随角色编辑改写适用部门。即使超管也不能把局部授权改成全局操作。
+        if (touchesAuthorization) {
+          const kinds = yield* roleBindingKindsRepo(input.id)
+          if (kinds.restricted && !isDepartmentRoleAllowed(nextGrant)) {
+            return yield* appError('UNPROCESSABLE_ENTITY', {
+              reason: '该角色已有部门或外部授权，不允许增加全局操作、全部或自定义数据范围',
+            })
+          }
+          if (kinds.global && requiresDepartment(nextGrant)) {
+            return yield* appError('UNPROCESSABLE_ENTITY', {
+              reason: '该角色已有全局授权，请先解除后再设置部门范围',
+            })
+          }
+        }
         // 超管通过全部成员权限检查，但仍须执行锁后的成员复核。
         if (!user.isSuperAdmin) {
           const departments = new Set<string | null>()
@@ -293,7 +308,11 @@ export const updateRole = Effect.fn('roles.update')(function* (input: UpdateRole
             const ids = yield* listRoleMemberIdsRepo(input.id, after)
             const members = yield* loadManageableUsers(user, ids)
             for (const member of members) {
-              departments.add(member.departmentId)
+              for (const binding of member.authorityRoles) {
+                if (binding.id === before.role.id) {
+                  departments.add(binding.targetDepartmentId)
+                }
+              }
             }
             after = ids.length === ROLE_MEMBER_BATCH_SIZE ? ids.at(-1) : undefined
           } while (after !== undefined)
@@ -381,11 +400,13 @@ const loadManageableUsers = Effect.fnUntraced(function* (
       },
       'role:write',
     )
-    yield* assertDataScopeAccess(actor, 'role:write', {
-      resourceLabel: '用户',
-      departmentId: target.departmentId,
-      ownerId: target.id,
-    })
+    for (const departmentId of target.departmentIds.length ? target.departmentIds : [null]) {
+      yield* assertDataScopeAccess(actor, 'role:write', {
+        resourceLabel: '用户',
+        departmentId,
+        ownerId: target.id,
+      })
+    }
   }
   return users
 })
@@ -450,7 +471,7 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
         )
         .exhaustive()
       const grant = roleGrant(role)
-      yield* assertCanGrantRole(actor, grant, 'role:write')
+      yield* assertCanGrantRole(actor, { ...grant, targetDepartmentId: null }, 'role:write')
       if (userIds.includes(actor.id.toLowerCase())) {
         return yield* appError(
           'FORBIDDEN',
@@ -459,17 +480,10 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
         )
       }
       const targets = yield* loadManageableUsers(actor, userIds)
-      for (const target of targets) {
-        yield* assertCanGrantRole(
-          actor,
-          { ...grant, targetDepartmentId: target.departmentId },
-          'role:write',
-        )
-      }
       if (
         targets.some(
           ({ authorityRoles }) =>
-            authorityRoles.length >= MAX_ROLES_PER_USER &&
+            new Set(authorityRoles.map(({ id }) => id)).size >= MAX_ROLES_PER_USER &&
             !authorityRoles.some(({ id }) => id === input.id),
         )
       ) {
@@ -519,14 +533,7 @@ export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
           { why: '禁止移除当前操作者自身所属角色' },
         )
       }
-      const targets = yield* loadManageableUsers(actor, userIds)
-      for (const target of targets) {
-        yield* assertCanGrantRole(
-          actor,
-          { ...grant, targetDepartmentId: target.departmentId },
-          'role:write',
-        )
-      }
+      yield* loadManageableUsers(actor, userIds)
       const changedIds = yield* removeRoleMembersRepo(input.id, userIds)
       yield* audit
         .record('role', {

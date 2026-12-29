@@ -7,7 +7,7 @@ export const activeNoticeRecipientWhere = sql`(${users.status} = 'active' and ${
 
 export interface NoticeVisibilityContext {
   readonly userId: string
-  readonly departmentId: string | null
+  readonly departmentIds: readonly string[]
   readonly roleIds: readonly string[]
 }
 
@@ -25,10 +25,10 @@ export function buildVisibleNoticeWhere(ctx: NoticeVisibilityContext): SQL {
     )`,
     or(
       eq(notices.targetScope, 'all'),
-      ctx.departmentId !== null
+      ctx.departmentIds.length > 0
         ? and(
             eq(notices.targetScope, 'departments'),
-            sql`${notices.targetDepartmentIds} @> ARRAY[${ctx.departmentId}::uuid]::uuid[]`,
+            sql`${notices.targetDepartmentIds} && ${sql.param(ctx.departmentIds)}::uuid[]`,
           )
         : undefined,
       ctx.roleIds.length > 0

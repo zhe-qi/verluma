@@ -432,6 +432,16 @@ describe('管理端契约审计', () => {
       { route: 'dicts.removeItem', resourceType: 'dict_item', action: 'dict:item-delete' },
       { route: 'dicts.update', resourceType: 'dict_type', action: 'dict:update' },
       { route: 'dicts.updateItem', resourceType: 'dict_item', action: 'dict:item-update' },
+      {
+        route: 'enterpriseIdentity.connect',
+        resourceType: 'enterprise_connector',
+        action: 'enterprise:connect',
+      },
+      {
+        route: 'enterpriseIdentity.rotate',
+        resourceType: 'enterprise_connector',
+        action: 'enterprise:rotate',
+      },
       { route: 'exports.cancel', resourceType: 'export_job', action: 'export:cancel' },
       { route: 'exports.create', resourceType: 'export_job', action: 'export:create' },
       { route: 'exports.createUsers', resourceType: 'export_job', action: 'export:create' },

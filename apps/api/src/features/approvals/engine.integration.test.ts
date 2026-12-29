@@ -190,7 +190,12 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       const departmentId = randomUUID()
       await runtime.runPromise(
         db.executeRows(
-          sql`insert into departments(id,code,name,leader_user_id) values(${departmentId},${departmentId},'审批测试部门',${a})`,
+          sql`insert into departments(id,code,name) values(${departmentId},${departmentId},'审批测试部门')`,
+        ),
+      )
+      await runtime.runPromise(
+        db.executeRows(
+          sql`insert into department_leaders(department_id,user_id) values(${departmentId},${a})`,
         ),
       )
       await runtime.runPromise(
@@ -247,7 +252,9 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       )
       const first = (await state(serial.id)).currentNodeId!
       await runtime.runPromise(
-        db.executeRows(sql`update departments set leader_user_id=${c} where id=${departmentId}`),
+        db.executeRows(
+          sql`update department_leaders set user_id=${c} where department_id=${departmentId}`,
+        ),
       )
       await expect(
         runtime.runPromise(as(a, vote({ id: serial.id, nodeId: first, decision: 'approve' }))),
@@ -256,7 +263,9 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         runtime.runPromise(as(c, vote({ id: serial.id, nodeId: first, decision: 'approve' }))),
       ).rejects.toMatchObject({ code: 'FORBIDDEN' })
       await runtime.runPromise(
-        db.executeRows(sql`update departments set leader_user_id=${a} where id=${departmentId}`),
+        db.executeRows(
+          sql`update department_leaders set user_id=${a} where department_id=${departmentId}`,
+        ),
       )
       await runtime.runPromise(as(a, vote({ id: serial.id, nodeId: first, decision: 'approve' })))
       await eventually(

@@ -28,11 +28,13 @@ export const previewDisable = Effect.fnUntraced(function* (
       if (user.isSuperAdmin || actor.id === user.id) {
         return yield* appError('FORBIDDEN', { action: 'user:write' })
       }
-      yield* assertDataScopeAccess(actor, ['user:read', 'user:write'], {
-        resourceLabel: '用户',
-        departmentId: user.departmentId,
-        ownerId: user.id,
-      })
+      for (const departmentId of user.departmentIds.length ? user.departmentIds : [null]) {
+        yield* assertDataScopeAccess(actor, ['user:read', 'user:write'], {
+          resourceLabel: '用户',
+          departmentId,
+          ownerId: user.id,
+        })
+      }
       yield* assertCanManageTargetUser(actor, { ...user, roles: authorityRoles }, 'user:write')
     }
     rows.push({
@@ -40,7 +42,10 @@ export const previewDisable = Effect.fnUntraced(function* (
       username: user.username,
       departmentId: user.departmentId,
       updatedAt: user.updatedAt.toString(),
-      authorityVersion: digest(authorityRoles.sort((a, b) => a.roleId.localeCompare(b.roleId))),
+      authorityVersion: digest({
+        departmentIds: user.departmentIds,
+        grants: authorityRoles,
+      }),
     })
   }
   return {

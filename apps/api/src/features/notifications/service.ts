@@ -35,7 +35,7 @@ export const getUnreadSummary = Effect.fn('notifications.unreadSummary')(functio
   const actor = yield* CurrentActor
   const ctx = extractNoticeVisibilityContext(actor)
   // 站内信按用户失效，公告还依赖实时的部门和角色。保留原键，在缓存值中核对受众。
-  const audience = JSON.stringify([ctx.departmentId, ctx.roleIds.toSorted()])
+  const audience = JSON.stringify([ctx.departmentIds.toSorted(), ctx.roleIds.toSorted()])
   const load = getUnreadCountsRepo(ctx).pipe(
     Effect.map(({ personalUnreadCount, noticeUnreadCount }) =>
       buildUnreadSummary(personalUnreadCount, noticeUnreadCount),

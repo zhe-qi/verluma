@@ -218,7 +218,7 @@ export function buildCoreAppLayer(env: AppEnv, options?: CoreAppLayerOptions) {
 
   const sessionStoreLayer = SessionStoreService.layerLive.pipe(Layer.provide(dbLayer))
 
-  const authLayer = AuthService.layerLive(env, moduleRegistry.auth?.(env)).pipe(
+  const authLayer = AuthService.layerLive(env, moduleRegistry.auth(env)).pipe(
     Layer.provide(
       Layer.mergeAll(
         dbLayer,

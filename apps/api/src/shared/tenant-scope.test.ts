@@ -138,17 +138,26 @@ describe('租户 RLS 与行级数据范围', () => {
               const db = yield* DbService
               const { id, isSuperAdmin, departmentId, visibleDepartmentIds } = actor
               for (const roleScope of scopes) {
+                const boundId = !hasDepartments
+                  ? null
+                  : roleScope === 'DEPT_ONLY'
+                    ? departmentId
+                    : roleScope === 'DEPT_AND_CHILDREN'
+                      ? (visibleDepartmentIds[0] ?? null)
+                      : null
                 const principal = {
                   id,
                   isDisabled: false,
                   isSuperAdmin,
                   departmentId: hasDepartments ? departmentId : null,
-                  subtreeDepartmentIds: hasDepartments ? visibleDepartmentIds : [],
+                  departmentIds: boundId ? [boundId] : [],
                   roles: [
                     {
                       id: 'role',
                       code: 'reader',
                       dataScope: roleScope,
+                      departmentId: boundId,
+                      subtreeDepartmentIds: hasDepartments ? visibleDepartmentIds : [],
                       permissions: ['user:read'],
                       scopeOverrides: [],
                       customDepartmentIds: hasDepartments ? visibleDepartmentIds : [],
@@ -167,7 +176,16 @@ describe('租户 RLS 与行级数据范围', () => {
                       if (row.tenantId !== tenantId) {
                         return false
                       }
-                      if (isSuperAdmin || roleScope === 'ALL' || row.ownerId === id) {
+                      if (isSuperAdmin || roleScope === 'ALL') {
+                        return true
+                      }
+                      if (
+                        (roleScope === 'DEPT_ONLY' || roleScope === 'DEPT_AND_CHILDREN') &&
+                        !boundId
+                      ) {
+                        return false
+                      }
+                      if (row.ownerId === id) {
                         return true
                       }
                       if (!hasDepartments || row.departmentId === null) {

@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
+import { activeRoleGrantSql } from '#shared/active-role-grant'
 import { currentInstant } from '#shared/current-instant'
 import {
   activeNoticeRecipientWhere,
@@ -411,14 +412,7 @@ export const findNoticeTargetUserIdsRepo = Effect.fnUntraced(function* (
             .from(userRoles)
             .innerJoin(roles, eq(userRoles.roleId, roles.id))
             .innerJoin(users, eq(userRoles.userId, users.id))
-            .where(
-              and(
-                online,
-                inArray(roles.id, [...targetRoleIds]),
-                isNull(roles.deletedAt),
-                eq(roles.status, 'active'),
-              ),
-            ),
+            .where(and(online, inArray(roles.id, [...targetRoleIds]), activeRoleGrantSql())),
         )
         .pipe(Effect.map((rows) => rows.map((row) => row.id)))
     })
@@ -471,8 +465,7 @@ export const getNoticeReachStatsRepo = Effect.fnUntraced(function* () {
       join ${roles} on ${roles.id} = any(p.target_role_ids)
       join ${userRoles} on ${userRoles.roleId} = ${roles.id}
       join ${users} on ${users.id} = ${userRoles.userId}
-      where p.target_scope = 'roles' and ${roles.status} = 'active'
-        and ${roles.deletedAt} is null and ${activeNoticeRecipientWhere}
+      where p.target_scope = 'roles' and ${activeRoleGrantSql()} and ${activeNoticeRecipientWhere}
     ), targeted_counts as (
       select count(*) as expected, count(${noticeReads.userId}) as actual
       from targeted t

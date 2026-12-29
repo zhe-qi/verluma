@@ -15,25 +15,25 @@ export function buildChildAncestors(parent: Pick<Department, 'id' | 'ancestors'>
   return parent.ancestors === '/' ? `/${parent.id}` : `${parent.ancestors}/${parent.id}`
 }
 
-/** 部门本体行（不含联表推导的 `leaderUserName`） */
-type DepartmentRow = WithInstant<Omit<Department, 'leaderUserName'>, 'createdAt' | 'updatedAt'>
+/** 部门本体行（不含联表推导的 `leaders`） */
+type DepartmentRow = WithInstant<Omit<Department, 'leaders'>, 'createdAt' | 'updatedAt'>
 
-/** 部门行 + 联表推导的负责人姓名 */
+/** 部门行 + 按用户 ID 排序的负责人列表 */
 export interface DepartmentWithLeader {
   readonly department: DepartmentRow
-  readonly leaderUserName: string | null
+  readonly leaders: Department['leaders']
 }
 
-const mapDepartmentBase = createRowMapper(DepartmentSchema.omit({ leaderUserName: true }), [
+const mapDepartmentBase = createRowMapper(DepartmentSchema.omit({ leaders: true }), [
   'createdAt',
   'updatedAt',
 ])
 
-/** 纯函数核心：部门行 + 负责人姓名 → 契约 DTO（时间统一转 ISO 8601 字符串） */
+/** 纯函数核心：部门行 + 负责人列表 → 契约 DTO（时间统一转 ISO 8601 字符串） */
 export function toDepartment(entry: DepartmentWithLeader): Department {
   return {
     ...mapDepartmentBase(entry.department),
-    leaderUserName: entry.leaderUserName,
+    leaders: entry.leaders,
   }
 }
 

@@ -52,7 +52,7 @@ import {
 import type { AuthContribution } from './auth.layer.ts'
 import { AuthzService } from './authz.layer.ts'
 import { CaptchaService } from './captcha.layer.ts'
-import { DbService } from './db.layer.ts'
+import { DbService, type DbServiceShape } from './db.layer.ts'
 import type { LogDrainServiceShape } from './log-drain.layer.ts'
 import { RedisService } from './redis.layer.ts'
 import { toAuditSecurityLogEvent, toLoginSecurityLogEvent } from './security-log-event.ts'
@@ -68,6 +68,14 @@ export interface AuthRequestState {
   login?: { settings: LockoutSettings; subject: string }
   sessionUserId?: string
   deviceBound?: boolean
+  managedEnrollment?: boolean
+  enterpriseLogin?: {
+    twoFactorEnabled: boolean
+    verify: (
+      tx: Pick<DbServiceShape['adapterDb'], 'execute' | 'select'>,
+      userId: string,
+    ) => Promise<boolean>
+  }
   loginVersion?: { userId: string; epoch: number; passkeyId?: string }
   twoFactorReadSecrets?: Map<string, string>
   credential?: {
@@ -327,6 +335,8 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
           .select({
             id: users.id,
             sessionEpoch: users.sessionEpoch,
+            enterpriseManaged: users.enterpriseManaged,
+            twoFactorEnabled: users.twoFactorEnabled,
             username: users.username,
             name: users.name,
             departmentId: userDepartmentId,
@@ -611,7 +621,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     ) {
       const cookie = ctx.context.createAuthCookie('two_factor')
       const identifier = await ctx.getSignedCookie(cookie.name, ctx.context.secret)
-      if (identifier) {
+      if (identifier && !identifier.startsWith('2fa-enterprise-')) {
         // 先记录挑战所属账号和密码版本。SDK 核销挑战后、会话插入前仍要在锁内复核。
         const [version] = await runHook(
           ctx.request,
@@ -656,8 +666,25 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         const error = appError('PASSWORD_CHANGE_REQUIRED')
         throw new APIError('FORBIDDEN', { code: error.code, message: error.message })
       }
+      // 只允许无密码托管账号用刚签发的浏览器会话完成首次绑定。后续不得覆盖、关闭或导出密钥。
+      if (user.enterpriseManaged && ctx.path.startsWith('/two-factor/')) {
+        state.managedEnrollment = true
+        const session = await getSessionFromCtx(ctx)
+        const now = await runHook(ctx.request, Clock.currentTimeMillis)
+        if (
+          !session ||
+          ctx.headers?.has('authorization') ||
+          ctx.body?.trustDevice === true ||
+          ctx.headers?.get('origin') !== new URL(ctx.context.baseURL).origin ||
+          user.twoFactorEnabled ||
+          (ctx.path !== '/two-factor/enable' && ctx.path !== '/two-factor/verify-totp') ||
+          now - session.session.createdAt.getTime() >= MANAGEMENT_FRESH_MS
+        ) {
+          throw new APIError('FORBIDDEN', { message: '请使用新的企业登录会话首次绑定验证器' })
+        }
+      }
       if (
-        hasMandatoryEnrollment(policy) &&
+        (user.enterpriseManaged || hasMandatoryEnrollment(policy)) &&
         (browser || passkeyWrite || ctx.path === '/two-factor/disable')
       ) {
         const principal = await runHook(
@@ -873,7 +900,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
         return ctx.json({ ...result, totpURI: uri.toString() })
       }
     }
-    if (!field && !verify) {
+    if (!field && !verify && ctx.path !== '/enterprise/complete') {
       return
     }
     if (
@@ -887,12 +914,17 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     const stateSnapshot = authRequestContext.getStore()
     // 已登录态校验或轮换凭据不代表再次登录。
     if (verify && stateSnapshot?.sessionUserId) {
+      if (stateSnapshot.managedEnrollment && !failed) {
+        return ctx.json({ ok: true })
+      }
       return
     }
     if (!failed && !ctx.context.newSession) {
       return
     }
-    const identifier = field ? identifierFrom(ctx.body, field) : (principal?.id ?? 'two-factor')
+    const identifier = field
+      ? identifierFrom(ctx.body, field)
+      : (principal?.id ?? (verify ? 'two-factor' : 'enterprise'))
     const user = principal
       ? await runHook(ctx.request, findUser(principal.id, 'id'))
       : field
@@ -911,9 +943,13 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
       if (ctx.path === '/two-factor/verify-totp') {
         await invalidatePrincipal(ctx.request, principal.id)
       }
+      if (stateSnapshot?.enterpriseLogin) {
+        return ctx.json({ ok: true })
+      }
       return
     }
-    let failureReason = '两步验证码校验失败'
+    let failureReason =
+      ctx.path === '/enterprise/complete' ? '企业身份或登录资格复核失败' : '两步验证码校验失败'
     if (field && failed && result.statusCode === 409) {
       return
     }

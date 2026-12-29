@@ -87,12 +87,12 @@ describe('notifications 纯函数核心（property-based）', () => {
     await fc.assert(
       fc.property(
         fc.uuid(),
-        fc.option(fc.uuid(), { nil: null }),
+        fc.uniqueArray(fc.uuid(), { maxLength: 5 }),
         fc.array(fc.constantFrom('role-a', 'role-b', 'role-c', 'role-d'), { maxLength: 12 }),
-        (id, departmentId, roleIds) => {
+        (id, departmentIds, roleIds) => {
           const ctx = extractNoticeVisibilityContext({
             id,
-            departmentId,
+            departmentIds,
             roles: roleIds.map((roleId) => ({
               id: roleId,
               code: roleId,
@@ -104,15 +104,15 @@ describe('notifications 纯函数核心（property-based）', () => {
           })
           expect(ctx).toEqual({
             userId: id,
-            departmentId,
+            departmentIds,
             roleIds: roleIds.filter((role, index) => roleIds.indexOf(role) === index),
           })
         },
       ),
       {
         examples: [
-          ['user-1', 'dept-1', ['role-a', 'role-b', 'role-a']],
-          ['user-2', null, []],
+          ['user-1', ['dept-1'], ['role-a', 'role-b', 'role-a']],
+          ['user-2', [], []],
         ],
       },
     )

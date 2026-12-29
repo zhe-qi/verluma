@@ -189,7 +189,10 @@ export const RoleMemberSchema = AdminUserSchema.pick({
   departmentName: true,
   status: true,
 }).extend({
-  assignedAt: IsoDateTimeSchema.meta({ description: '角色分配时间（UTC）' }),
+  assignedAt: IsoDateTimeSchema.meta({ description: '可见授权中最早的分配时间（UTC）' }),
+  hasManualGlobalGrant: z
+    .boolean()
+    .meta({ description: '存在可由角色成员管理移除的账号级手动授权' }),
 })
 export type RoleMember = z.infer<typeof RoleMemberSchema>
 

@@ -18,6 +18,7 @@ const mapAdminUserBase = createRowMapper(
     departmentCode: true,
     departmentName: true,
     roleIds: true,
+    roleBindings: true,
     roleBindingsHidden: true,
     roleCodes: true,
   }),
@@ -25,9 +26,8 @@ const mapAdminUserBase = createRowMapper(
 )
 
 /** 用户角色绑定：单点定义，供入站端口与分组函数共用。 */
-export interface UserRoleBinding {
-  readonly roleId: string
-  readonly roleCode: string
+export type UserRoleBinding = Omit<AdminUser['roleBindings'][number], 'createdAt'> & {
+  readonly createdAt: Temporal.Instant
 }
 
 /**
@@ -41,6 +41,12 @@ export interface AdminUserSource {
   readonly roleBindings: readonly UserRoleBinding[]
 }
 
+/** 保留每份授权依据，角色索引按角色去重。 */
+export function summarizeRoles(bindings: AdminUser['roleBindings']) {
+  const roles = new Map(bindings.map(({ roleId, roleCode }) => [roleId, roleCode]))
+  return { roleBindings: bindings, roleIds: [...roles.keys()], roleCodes: [...roles.values()] }
+}
+
 /**
  * 纯函数核心：把 repo 行 + 部门名 + 角色绑定投影为契约 `AdminUser`。
  * 时间列统一在此转 ISO 8601 字符串，壳层不再重复手写映射。
@@ -50,8 +56,18 @@ export function toAdminUser(source: AdminUserSource): AdminUser {
     ...mapAdminUserBase(source.user),
     departmentCode: source.departmentCode,
     departmentName: source.departmentName,
-    roleIds: source.roleBindings.map((binding) => binding.roleId),
-    roleCodes: source.roleBindings.map((binding) => binding.roleCode),
+    ...summarizeRoles(
+      source.roleBindings.map(
+        ({ roleId, roleCode, departmentId, source, sourceId, createdAt }) => ({
+          roleId,
+          roleCode,
+          departmentId,
+          source,
+          sourceId,
+          createdAt: createdAt.toString(),
+        }),
+      ),
+    ),
   }
 }
 
@@ -65,7 +81,7 @@ export function groupRoleBindingsByUser(
   const grouped = new Map<string, Array<UserRoleBinding>>()
   for (const binding of bindings) {
     const roles = grouped.get(binding.userId) ?? []
-    roles.push({ roleId: binding.roleId, roleCode: binding.roleCode })
+    roles.push(binding)
     grouped.set(binding.userId, roles)
   }
   return grouped
@@ -187,11 +203,23 @@ export function evaluateSuperAdminDisableGuard(
  * 邮箱虽不直接参与数据范围计算，但会写入 WideEvent 与审计快照，且权限主体缓存需同步刷新展示字段。
  */
 export function shouldInvalidateAuthzCacheOnUserUpdate(
-  input: Pick<UpdateUserInput, 'status' | 'departmentId' | 'name' | 'email'>,
+  input: Pick<
+    UpdateUserInput,
+    | 'status'
+    | 'departmentId'
+    | 'addDepartmentIds'
+    | 'removeDepartmentIds'
+    | 'name'
+    | 'email'
+    | 'username'
+  >,
 ): boolean {
   return (
     input.status !== undefined ||
     input.departmentId !== undefined ||
+    input.addDepartmentIds !== undefined ||
+    input.removeDepartmentIds !== undefined ||
+    input.username !== undefined ||
     input.name !== undefined ||
     input.email !== undefined
   )

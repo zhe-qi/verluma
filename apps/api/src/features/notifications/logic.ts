@@ -29,11 +29,11 @@ export function toInboxNoticeItem(row: InboxNoticeRow): InboxNoticeItem {
 
 /** 从已认证主体提取公告可见性上下文，角色 ID 去重后保持首次出现顺序 */
 export function extractNoticeVisibilityContext(
-  actor: Pick<AuthenticatedUser, 'id' | 'departmentId' | 'roles'>,
+  actor: Pick<AuthenticatedUser, 'id' | 'departmentIds' | 'roles'>,
 ): NoticeVisibilityContext {
   return {
     userId: actor.id,
-    departmentId: actor.departmentId,
+    departmentIds: actor.departmentIds ?? [],
     roleIds: [...new Set(actor.roles.map((role) => role.id))],
   }
 }

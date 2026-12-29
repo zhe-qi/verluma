@@ -228,7 +228,7 @@ pnpm --filter @verluma/api dev:worker
 | 公告发布 `notice.publish` | 在公告草稿详情提交审批 | 申请人权限、草稿版本与受众 |
 | 全量用户导出 `export.users.full` | 需安装导出模块。全量范围且无筛选时，从已冻结的任务详情提交审批，可按 `rowCount` 分流 | 用户读权限、导出创建权限、全量范围和快照摘要。通过后按申请时的 CSV 或 XLSX 格式发布 |
 
-发起需 `approval:start`。审批人须同时具备 `approval:read` 和 `approval:vote`，且投票时仍满足指派条件。首节点人数不足会拒绝发起，后续节点不足则自动驳回并记录原因。
+发起需 `approval:start`。按组织负责人指派时，取申请人[主部门](/docs/auth-and-permissions#多部门任职与授权)的全部有效负责人。审批人须同时具备 `approval:read` 和 `approval:vote`，且投票时仍满足指派条件。首节点人数不足会拒绝发起，后续节点不足则自动驳回并记录原因。
 
 **为什么已通过却没发布？** 审批结论和业务执行结果分别记录。先查申请详情里的时间线和执行错误。
 
@@ -252,7 +252,7 @@ pnpm --filter @verluma/api dev:worker
 | `publishNotice(audience, …)`  | 按部门或角色筛选收件人，投递定向公告           |
 | `publishScope(scope, …)`      | 租户等作用域广播（多租户下才有意义）        |
 
-- **系统公告**在事务提交后推送 `notice.published`。定向公告由各实例在本机在线用户中筛选。收件箱列表、详情、已读和未读汇总按当前部门和角色核对受众。归属变化时不能直接复用旧受众的未读缓存。
+- **系统公告**在事务提交后推送 `notice.published`。定向公告由各实例在本机在线用户中筛选。收件箱列表、详情、已读和未读汇总按全部有效任职部门和角色核对受众。归属变化时不能直接复用旧受众的未读缓存。
 - **个人站内信**通过 `InboxService.deliver` 写入 `user_notifications`，提交后刷新未读缓存并发送 `notification.created`。离线时仍可在下次打开收件箱时查询。
 - **通知偏好**在当前浏览器按账号保存。公告、导入和导出可分别选择弹出提示或仅在收件箱查看。关闭弹窗不会取消消息入库。
 

@@ -273,6 +273,9 @@ for (const mode of ['card', 'page'] as const) {
       departmentName: null,
       isSuperAdmin: false,
       roleIds: [],
+      departmentIds: [],
+      memberships: [],
+      roleBindings: [],
       roleCodes: [],
       updatedAt: ADMIN_PROFILE.user.createdAt,
     }))
@@ -950,6 +953,9 @@ test('跨页选择仅包含可操作用户，切换筛选清空选择，确认�
     name: `用户${index}`,
     isSuperAdmin: index === 23,
     roleIds: [],
+    departmentIds: [],
+    memberships: [],
+    roleBindings: [],
     roleCodes: [],
     updatedAt: ADMIN_PROFILE.user.createdAt,
   }))
@@ -998,6 +1004,17 @@ test('分配角色仅发送勾选变化，改回原值后不允许空提交', as
     id: crypto.randomUUID(),
     name: '测试成员',
     isSuperAdmin: false,
+    departmentIds: [ADMIN_PROFILE.department.id],
+    departmentId: ADMIN_PROFILE.department.id,
+    memberships: [ADMIN_PROFILE.department],
+    roleBindings: ids.slice(0, 2).map((roleId, i) => ({
+      roleId,
+      roleCode: ['a', 'b'][i],
+      departmentId: null,
+      source: 'manual',
+      sourceId: 'manual',
+      createdAt: ADMIN_PROFILE.user.createdAt,
+    })),
     roleIds: ids.slice(0, 2),
     roleCodes: ['a', 'b'],
   }
@@ -1057,6 +1074,9 @@ test('用户权限诊断按目标和操作刷新，展示多份授权和拒绝�
     ...user,
     isSuperAdmin: false,
     roleIds: [],
+    departmentIds: [],
+    memberships: [],
+    roleBindings: [],
     roleCodes: [],
   }))
   await page.route('**/api/rpc/admin/users/list', (route) =>
@@ -1072,6 +1092,9 @@ test('用户权限诊断按目标和操作刷新，展示多份授权和拒绝�
     calls.push(input)
     const read = input.operation === 'read'
     const source = {
+      departmentId: null,
+      source: 'manual',
+      sourceId: 'manual',
       roleCode: 'auditor',
       permission: 'user:read',
       dataScope: 'ALL',
@@ -1088,6 +1111,7 @@ test('用户权限诊断按目标和操作刷新，展示多份授权和拒绝�
             ? [source, { ...source, roleCode: 'viewer', overridden: false }]
             : [
                 {
+                  ...source,
                   roleCode: 'editor',
                   permission: 'user:write',
                   dataScope: 'SELF_ONLY',
@@ -1168,4 +1192,93 @@ test('仅编辑基本资料时不提交调岗或状态变更，也不查询无�
   expect(updates[0]).toMatchObject({ name: '资料更新' })
   expect(updates[0]).not.toHaveProperty('departmentId')
   expect(updates[0]).not.toHaveProperty('status')
+})
+
+test('多部门用户只提交兼职差量，按选定部门管理手动授权并保留外部依据', async ({ page }) => {
+  test.skip(!withDepartments || Boolean(process.env.E2E_BASE_URL), '使用多部门模拟数据')
+  await mockPermissions(page, ['user:read', 'user:write', 'role:read', 'department:read'])
+  const department = { id: crypto.randomUUID(), code: 'PRODUCT', name: '产品部' }
+  const other = { id: crypto.randomUUID(), code: 'DESIGN', name: '设计部' }
+  const departments = [ADMIN_PROFILE.department, department, other]
+  const role = {
+    id: crypto.randomUUID(),
+    code: 'product_reader',
+    name: '产品只读',
+    permissions: ['user:read'],
+    dataScope: 'DEPT_ONLY',
+    scopeOverrides: [],
+    customDepartmentIds: [],
+    status: 'active',
+    isSystem: false,
+  }
+  const user = {
+    ...ADMIN_PROFILE.user,
+    id: crypto.randomUUID(),
+    username: 'multi_user',
+    name: '跨部门成员',
+    isSuperAdmin: false,
+    departmentId: ADMIN_PROFILE.department.id,
+    departmentName: ADMIN_PROFILE.department.name,
+    departmentCode: ADMIN_PROFILE.department.code,
+    departmentIds: [ADMIN_PROFILE.department.id, department.id],
+    memberships: [ADMIN_PROFILE.department, department],
+    roleIds: [role.id],
+    roleCodes: [role.code],
+    roleBindings: [
+      {
+        roleId: role.id,
+        roleCode: role.code,
+        departmentId: department.id,
+        source: 'dingtalk',
+        sourceId: 'rule-1',
+        createdAt: ADMIN_PROFILE.user.createdAt,
+      },
+    ],
+  }
+  await page.route('**/api/rpc/admin/{users,departments,roles}/list', (route) => {
+    const url = route.request().url()
+    const items = url.endsWith('users/list')
+      ? [user]
+      : url.endsWith('roles/list')
+        ? [role]
+        : departments
+    return route.fulfill({
+      json: {
+        json: { items, pagination: { page: 1, pageSize: 20, total: items.length, totalPages: 1 } },
+      },
+    })
+  })
+  const changes: unknown[] = []
+  await page.route('**/api/rpc/admin/users/{assignRoles,update}', (route) => {
+    changes.push(route.request().postDataJSON().json)
+    return route.fulfill({ json: { json: user } })
+  })
+  await page.goto('/system/users')
+  const row = page.getByRole('row', { name: /跨部门成员/ })
+  await expect(row).toContainText('兼职 · 产品部')
+  await row.getByRole('button', { name: /查看授权依据/ }).click()
+  await expect(page.getByText('dingtalk · rule-1')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await row.getByRole('button', { name: '编辑', exact: true }).click()
+  const edit = page.getByRole('dialog', { name: '编辑用户' })
+  await edit.getByRole('button', { name: '解除在产品部的任职' }).click()
+  await edit.getByRole('combobox', { name: '兼职部门' }).click()
+  await page.getByRole('option', { name: /设计部/ }).click()
+  await edit.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(edit).toBeHidden()
+  await row.getByRole('button', { name: '更多操作' }).click()
+  await page.getByRole('menuitem', { name: '分配角色' }).click()
+  const roles = page.getByRole('dialog', { name: /分配角色/ })
+  const select = roles.getByRole('checkbox', { name: '选择角色 产品只读' })
+  await expect(select).toBeDisabled()
+  await roles.getByRole('combobox', { name: '授权适用范围' }).click()
+  await page.getByRole('option', { name: /产品部/ }).click()
+  await expect(select).not.toBeChecked()
+  await select.click()
+  await roles.getByRole('button', { name: '保存授权' }).click()
+  await expect(roles).toBeHidden()
+  expect(changes).toEqual([
+    { id: user.id, addDepartmentIds: [other.id], removeDepartmentIds: [department.id] },
+    { id: user.id, departmentId: department.id, addRoleIds: [role.id], removeRoleIds: [] },
+  ])
 })

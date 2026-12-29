@@ -133,6 +133,27 @@ const verify = Effect.fnUntraced(function* (
     assert.equal(existsSync(join(cwd, 'libs', pkg)), selected.includes('exports'), pkg)
   }
   const printing = selected.includes('printing')
+  const enterprise = selected.includes('enterprise-identity')
+  for (const path of [
+    'apps/admin/src/features/auth/enterprise-identity/index.tsx',
+    'apps/admin/src/features/system/enterprise-identity',
+    'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
+    'apps/api/src/http/plugins/enterprise-events.plugin.ts',
+    'apps/api/src/infra/enterprise-dingtalk-stream.ts',
+    'apps/api/src/infra/enterprise-feishu-stream.ts',
+    'apps/api/src/infra/enterprise-login.ts',
+    'apps/api/src/infra/enterprise-login-provider.ts',
+  ]) {
+    assert.equal(existsSync(join(cwd, path)), enterprise, path)
+  }
+  const enterpriseBinding = yield* tryAsync(() =>
+    readFile(join(cwd, 'apps/admin/src/config/enterprise-identity.gen.ts'), 'utf8'),
+  )
+  assert.ok(
+    enterpriseBinding.includes(
+      enterprise ? 'enterprise-identity.installed' : 'enterprise-identity.absent',
+    ),
+  )
   assert.equal(existsSync(join(cwd, 'libs/typst')), printing)
   assert.equal(existsSync(join(cwd, 'apps/admin/src/features/printing')), printing)
   assert.equal(existsSync(join(cwd, 'apps/api/src/http/plugins/printing.plugin.ts')), printing)
@@ -145,6 +166,8 @@ const verify = Effect.fnUntraced(function* (
       readFile(join(cwd, 'apps/admin/messages', locale + '.json'), 'utf8'),
     )
     assert.equal(messages.includes('"printing_preview"'), printing)
+    assert.equal(messages.includes('"nav_enterprise_identity"'), enterprise)
+    assert.equal(messages.includes('"enterprise_identity_login_managed"'), enterprise)
   }
   if (printing) {
     yield* pnpm('build:printing')
@@ -195,11 +218,60 @@ const verify = Effect.fnUntraced(function* (
           '--input-type=module',
           '-e',
           `
+      import assert from 'node:assert/strict'
+      import { randomUUID } from 'node:crypto'
+      import { Effect, Layer } from 'effect'
       import { moduleRegistry } from './apps/api/src/composition/modules.gen.ts'
       import { createAppHatchetTasks } from './apps/api/src/composition/tasks.ts'
       import { ACTIONS, adminContract } from './libs/contract/src/index.ts'
+      const installed = moduleRegistry.installedModuleIds
+      const hasEnterprise = installed.includes('enterprise-identity')
+      assert.equal(Object.hasOwn(adminContract, 'enterpriseIdentity'), hasEnterprise)
+      const enterpriseEnv = {
+        ADMIN_ORIGIN: 'https://admin.example.test',
+        BETTER_AUTH_URL: 'https://admin.example.test',
+        ENTERPRISE_SYNC_CONFIG_FILE: 'unavailable.json',
+        ENTERPRISE_GRANT_TTL_SECONDS: 600,
+        ENTERPRISE_EXPANSION_THRESHOLD: 10,
+      }
+      assert.equal(moduleRegistry.auth(enterpriseEnv)?.route('/enterprise/start'),
+        hasEnterprise && installed.includes('departments') ? 'login' : undefined)
+      if (!hasEnterprise) {
+        const { enterpriseIdentityNavItems, EnterpriseLogin } = await import('./apps/admin/src/config/enterprise-identity.gen.ts')
+        assert.deepEqual(enterpriseIdentityNavItems(), [])
+        assert.equal(EnterpriseLogin({ disabled: false }), null)
+      } else if (!installed.includes('departments')) {
+        // 不提供数据库、锁或凭据。缺少部门模块时应当在读取通讯录和产生副作用之前拒绝同步。
+        const { enterpriseStatus, syncEnterprise } = await import('./apps/api/src/features/enterprise-identity/service.ts')
+        const { CurrentActor, CurrentRequestContext } = await import('./apps/api/src/shared/request-context.ts')
+        const admin = { id: randomUUID(), isSuperAdmin: true, enterpriseManaged: false }
+        const denied = await Effect.runPromise(enterpriseStatus().pipe(
+          Effect.provideService(CurrentActor, admin),
+          Effect.provideService(CurrentRequestContext, {
+            user: admin, sessionId: randomUUID(), cookieOnly: true, authMode: 'cookie',
+          }),
+          Effect.flip,
+        ))
+        assert.equal(denied.code, 'FORBIDDEN')
+        const rejected = await Effect.runPromise(Effect.flip(syncEnterprise(
+          randomUUID(), { mode: 'reconcile', trigger: 'timer' }, { active: '', keys: {} },
+          () => assert.fail('裁剪部门后不得读取外部通讯录'),
+        )))
+        assert.equal(rejected.code, 'VALIDATION_ERROR')
+        assert.match(rejected.why, /未安装部门模块/)
+        const { moduleManifest } = await import('./apps/api/src/features/enterprise-identity/module.ts')
+        for (const plugin of moduleManifest.contributes.httpPlugins) {
+          await plugin({ route: () => assert.fail('裁剪部门后不得注册企业回调') }, { env: enterpriseEnv })
+        }
+        const worker = Layer.mergeAll(...moduleManifest.contributes.layers.map(build => build({
+          ...enterpriseEnv,
+          APP_ROLE: 'worker',
+        })))
+        const failure = await Effect.runPromise(Effect.flip(Effect.scoped(Layer.build(worker))))
+        assert.match(failure.message, /缺少部门模块/)
+      }
       console.log(JSON.stringify({
-        installed: moduleRegistry.installedModuleIds,
+        installed,
         active: moduleRegistry.activeModuleIds,
         approvals: Object.hasOwn(adminContract, 'approvals'),
         approvalActions: Object.keys(ACTIONS).filter(name => name.startsWith('approval:')),
@@ -262,6 +334,7 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm(
     'test',
     'apps/admin/src/config/module-fallbacks.test.ts',
+    ...(enterprise ? ['apps/admin/src/features/system/enterprise-identity/access.test.ts'] : []),
     'apps/api/src/features/dashboard/core.test.ts',
     ...(selected.includes('external') ? ['apps/api/src/http/plugins/external.plugin.test.ts'] : []),
     ...(selected.includes('ai')

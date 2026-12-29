@@ -88,6 +88,7 @@ export function assertDataScopeAccess(
   target: {
     readonly resourceLabel: string
     readonly departmentId?: string | null
+    readonly departmentIds?: readonly string[]
     readonly ownerId?: string | null
   },
 ): Effect.Effect<void, AppError> {

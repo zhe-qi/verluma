@@ -84,7 +84,8 @@ const manager: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
   email: 'admin@verluma.dev',
   name: '研发主管',
-  roles: [{ ...owner.roles[0]!, dataScope: 'DEPT_ONLY' }],
+  departmentIds: [SEED_IDS.deptRd],
+  roles: [{ ...owner.roles[0]!, departmentId: SEED_IDS.deptRd, dataScope: 'DEPT_ONLY' }],
 }
 
 const downloadAdmin = { ...manager, isSuperAdmin: true }

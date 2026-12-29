@@ -15,7 +15,7 @@ import { currentInstant } from '#shared/current-instant'
 import { toAuthzPrincipalSlice } from '#shared/data-scope'
 import { appError, type AppError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
-import { digest } from '#shared/proposal-digest'
+import { authorityDigest, digest } from '#shared/proposal-digest'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -58,6 +58,7 @@ function binding(
     | 'retryKey'
     | 'actorId'
     | 'departmentId'
+    | 'authorityHash'
     | 'source'
     | 'client'
     | 'callId'
@@ -72,6 +73,7 @@ function binding(
     row.retryKey,
     row.actorId,
     row.departmentId,
+    row.authorityHash,
     row.source,
     row.client,
     row.callId,
@@ -83,7 +85,7 @@ function binding(
   ])
 }
 
-const revision = 1
+const revision = 2
 const missing = () => appError('NOT_FOUND', { resource: '受控操作' })
 // 仅当前访问者的身份失效可触发管理台登出。原委托或另一方不可用时不披露账号状态。
 function participantError(error: AppError) {
@@ -264,7 +266,7 @@ export const propose = Effect.fn('proposals.create')(function* (
       if (existing) {
         if (
           existing.revision !== revision ||
-          existing.departmentId !== actor.departmentId ||
+          existing.authorityHash !== authorityDigest(actor) ||
           digest(existing.change) !== digest(change) ||
           existing.digest !== binding(existing)
         ) {
@@ -289,6 +291,7 @@ export const propose = Effect.fn('proposals.create')(function* (
       const data = {
         actorId,
         departmentId: actor.departmentId,
+        authorityHash: authorityDigest(actor),
         source: origin.source,
         client,
         callId: origin.callId,
@@ -493,7 +496,7 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
       const actor = yield* checkActor(row.actorId, row.change.kind, row.source).pipe(
         Effect.mapError((error) => (viewer === row.actorId ? error : participantError(error))),
       )
-      if (actor.departmentId !== row.departmentId) {
+      if (authorityDigest(actor) !== row.authorityHash) {
         return yield* missing()
       }
       const reviewer =
@@ -573,7 +576,7 @@ export const lockSelectionActor = Effect.fnUntraced(function* (ids: string[] = [
     yield* lockDisableParticipants([viewer.id, ...ids])
   }
   const actor = yield* checkActor(viewer.id, 'disable', 'embedded')
-  if (actor.departmentId !== viewer.departmentId) {
+  if (authorityDigest(actor) !== authorityDigest(viewer)) {
     return yield* conflict()
   }
   return actor
@@ -590,7 +593,7 @@ export const readSelectionProposal = Effect.fnUntraced(function* (
   }
   if (
     row.actorId !== actor.id ||
-    row.departmentId !== actor.departmentId ||
+    row.authorityHash !== authorityDigest(actor) ||
     row.change.kind !== 'disable' ||
     row.digest !== binding(row) ||
     (request &&
@@ -625,6 +628,7 @@ export const submitSelectionReview = Effect.fn('proposals.submitSelectionReview'
   const data = {
     actorId: actor.id,
     departmentId: actor.departmentId,
+    authorityHash: authorityDigest(actor),
     source: 'embedded' as const,
     client: 'admin',
     callId: input.runId,

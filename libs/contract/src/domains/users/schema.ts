@@ -4,6 +4,7 @@ import { createOffsetPageSchema, createOffsetQuerySchema } from '#core/paginatio
 import {
   CodeKeySchema,
   EmailSchema,
+  IsoDateTimeSchema,
   NonEmptyStringSchema,
   PasswordSchema,
   UsernameSchema,
@@ -21,9 +22,17 @@ const userFields = {
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
   email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
   username: UsernameSchema.meta({ description: '登录用户名（全局唯一，必填）' }),
-  departmentId: UuidSchema.meta({ description: '所属部门 ID，未安装部门模块时无归属' }),
+  departmentId: UuidSchema.meta({ description: '主部门 ID，未安装部门模块时无归属' }),
   status: RecordStatusSchema.meta({ description: '账号启停状态' }),
 } as const
+
+const grantFields = {
+  departmentId: UuidSchema.nullable().meta({ description: '授权适用部门，空值表示账号级授权' }),
+  source: z.string().meta({ description: '授权来源' }),
+  sourceId: z.string().meta({ description: '来源记录 ID' }),
+} as const
+
+const departmentIds = z.array(UuidSchema).max(100)
 
 export const AdminUserSchema = z.object({
   ...entityBaseFields,
@@ -31,13 +40,27 @@ export const AdminUserSchema = z.object({
   email: userFields.email,
   username: userFields.username,
   departmentId: nullableField(userFields.departmentId),
-  departmentCode: CodeKeySchema.nullable().meta({ description: '所属部门编码' }),
-  departmentName: z.string().max(100).nullable().meta({ description: '所属部门名称' }),
+  departmentIds: z.array(UuidSchema).meta({ description: '可见的有效任职部门 ID' }),
+  memberships: z
+    .array(z.object({ id: UuidSchema, name: z.string(), code: CodeKeySchema }))
+    .meta({ description: '可见任职，管理时保留已停用的部门' }),
+  departmentCode: CodeKeySchema.nullable().meta({ description: '主部门编码' }),
+  departmentName: z.string().max(100).nullable().meta({ description: '主部门名称' }),
   status: userFields.status,
   isSuperAdmin: z.boolean().meta({ description: '是否为超级管理员' }),
   mustChangePassword: z.boolean().meta({ description: '是否要求下次登录强制修改密码' }),
   twoFactorEnabled: z.boolean().meta({ description: '是否已开启两步验证（2FA）' }),
-  roleIds: z.array(UuidSchema).meta({ description: '已分配角色 ID 列表' }),
+  roleIds: z.array(UuidSchema).meta({ description: '去重后的已分配角色 ID 列表' }),
+  roleBindings: z
+    .array(
+      z.object({
+        ...grantFields,
+        roleId: UuidSchema,
+        roleCode: CodeKeySchema,
+        createdAt: IsoDateTimeSchema,
+      }),
+    )
+    .meta({ description: '有权查看的角色授权明细，含适用部门和来源' }),
   roleBindingsHidden: z
     .literal(true)
     .optional()
@@ -58,7 +81,7 @@ export const ListUsersInputSchema = createOffsetQuerySchema(USER_SORT_BY, {
   sortBy: 'createdAt',
   sortOrder: 'desc',
 }).extend({
-  departmentId: UuidSchema.optional().meta({ description: '按所属部门 ID 筛选' }),
+  departmentId: UuidSchema.optional().meta({ description: '按任职部门 ID 筛选（含兼职）' }),
   excludeDepartmentId: UuidSchema.optional().meta({
     description: '只查询有归属部门且不属于指定部门的账号',
   }),
@@ -99,6 +122,7 @@ export const DiagnoseAccessOutputSchema = z.object({
   sources: z
     .array(
       z.object({
+        ...grantFields,
         roleCode: CodeKeySchema.meta({ description: '提供该权限点的角色编码' }),
         permission: PermissionSchema,
         dataScope: DataScopeTypeSchema.meta({ description: '角色在该权限点上的数据范围' }),
@@ -119,16 +143,24 @@ export const CreateUserInputSchema = z.object({
   username: UsernameSchema.meta({ description: '登录用户名（创建时必填，全局唯一）' }),
   password: PasswordSchema.meta({ description: '初始登录密码（8~128 位）' }),
   mustChangePassword: z.boolean().default(true).meta({ description: '首次登录是否强制修改密码' }),
-  departmentId: nullableField(userFields.departmentId).optional(),
+  departmentId: nullableField(userFields.departmentId)
+    .optional()
+    .meta({ description: '主部门，省略时默认操作者主部门，传空可创建无部门账号' }),
+  departmentIds: departmentIds.optional().meta({ description: '其他任职部门，与主部门合并去重' }),
+  departmentRoleIds: userRoleIds
+    .optional()
+    .meta({ description: '初始授予主部门的角色，必须明确主部门' }),
   status: userFields.status.default('active'),
-  roleIds: userRoleIds.default([]).meta({ description: '初始分配的角色 ID 列表（最多 100 个）' }),
+  roleIds: userRoleIds
+    .default([])
+    .meta({ description: '账号级角色，含部门角色在内去重后最多 100 个' }),
 })
 export type CreateUserInput = z.infer<typeof CreateUserInputSchema>
 
 /**
  * 用户 PATCH 可更新字段白名单（唯一真理源）：契约的“至少一个有效字段”校验与 repo 的局部更新载荷共用。
  */
-export const USER_PATCH_FIELDS = ['name', 'email', 'username', 'departmentId', 'status'] as const
+export const USER_PATCH_FIELDS = ['name', 'email', 'username', 'status'] as const
 
 export const UpdateUserInputSchema = z
   .object({
@@ -138,17 +170,41 @@ export const UpdateUserInputSchema = z
     username: patchField(
       UsernameSchema.meta({ description: '登录用户名（更新时非空，全局唯一）' }),
     ),
-    departmentId: nullablePatchField(userFields.departmentId),
+    departmentId: nullablePatchField(userFields.departmentId).meta({
+      description: '替换主部门，保留原主部门为兼职时同时提交新增任职',
+    }),
+    addDepartmentIds: departmentIds.min(1).optional().meta({ description: '增量添加兼职任职' }),
+    removeDepartmentIds: departmentIds
+      .min(1)
+      .optional()
+      .meta({ description: '解除任职并撤销对应部门的授权' }),
     status: patchField(userFields.status),
   })
-  .refine((data) => hasProvidedField(data, USER_PATCH_FIELDS), {
-    message: '更新请求至少需要提供一个有效字段',
-  })
+  .refine(
+    ({ addDepartmentIds, removeDepartmentIds }) =>
+      !addDepartmentIds?.some((id) => removeDepartmentIds?.includes(id)),
+    '同一部门不能同时增加和解除任职',
+  )
+  .refine(
+    (data) =>
+      hasProvidedField(data, [
+        ...USER_PATCH_FIELDS,
+        'departmentId',
+        'addDepartmentIds',
+        'removeDepartmentIds',
+      ]),
+    {
+      message: '更新请求至少需要提供一个有效字段',
+    },
+  )
 export type UpdateUserInput = z.infer<typeof UpdateUserInputSchema>
 
 export const AssignUserRolesInputSchema = z
   .object({
     id: UuidSchema.meta({ description: '用户 ID' }),
+    departmentId: UuidSchema.optional().meta({
+      description: '只变更该任职部门的手动授权，省略时只变更账号级手动授权',
+    }),
     addRoleIds: userRoleIds.meta({ description: '新增角色 ID 列表' }),
     removeRoleIds: userRoleIds.meta({ description: '移除角色 ID 列表' }),
   })

@@ -24,6 +24,7 @@ import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { type AppError } from '#shared/errors'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
   CurrentRequestContext,
@@ -41,6 +42,7 @@ import {
   noticeReads,
   notices,
   roles,
+  userDepartments,
   userNotifications,
   userRoles,
   users,
@@ -77,6 +79,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       email: 'admin@verluma.dev',
       name: '系统超管',
       departmentId: SEED_IDS.deptHq,
+      departmentIds: [SEED_IDS.deptHq],
       isSuperAdmin: true,
       isDisabled: false,
       roles: [
@@ -98,6 +101,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
       email: 'member@verluma.dev',
       name: '研发成员',
       departmentId: SEED_IDS.deptRd,
+      departmentIds: [SEED_IDS.deptRd],
       isSuperAdmin: false,
       isDisabled: false,
       roles: [
@@ -717,6 +721,78 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
     }),
   )
 
+  it.effect('兼职部门投递和主部门同源，同一人命中两个部门仅计一次，部门停用后收回访问', () => {
+    const admin = makeSuperAdmin()
+    return harness
+      .runInRollbackTx(({ flushAfterCommit }) =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const hub = yield* SseHubService
+          const { userMember, deptRd, deptOps } = SEED_IDS
+          const delivered: SseEventMessage[] = []
+          hub.subscribe(userMember, (message) => delivered.push(message))
+          yield* db.use((d) =>
+            d
+              .insert(userDepartments)
+              .values({ userId: userMember, departmentId: deptOps, isPrimary: false }),
+          )
+          const { noticeReach } = moduleManifest.contributes.dashboardMetrics
+          const before = yield* noticeReach()
+          const publish = (targetDepartmentIds: string[]) =>
+            createNotice(
+              CreateNoticeInputSchema.parse({
+                title: '兼职公告',
+                content: '正文',
+                targetScope: 'departments',
+                targetDepartmentIds,
+                publishNow: true,
+              }),
+            )
+          const second = yield* publish([deptOps])
+          const both = yield* publish([deptRd, deptOps])
+          yield* flushAfterCommit
+          assert.deepEqual(
+            delivered.map(({ data }) => data.noticeId),
+            [second.id, both.id],
+          )
+          const member = (yield* loadPrincipalFromDb(userMember))!
+          assert.deepEqual(
+            yield* getMyVisibleNotice(second.id).pipe(Effect.provideService(CurrentActor, member)),
+            { content: '正文' },
+          )
+          yield* markMyNoticeRead(both.id).pipe(Effect.provideService(CurrentActor, member))
+          assert.deepEqual(yield* noticeReach(), {
+            publishedCount: before.publishedCount + 2,
+            expectedReads: before.expectedReads + 2,
+            actualReads: before.actualReads + 1,
+          })
+          yield* db.use((d) =>
+            d.update(departments).set({ status: 'disabled' }).where(eq(departments.id, deptOps)),
+          )
+          const current = (yield* loadPrincipalFromDb(userMember))!
+          assert.strictEqual(
+            (yield* Effect.flip(
+              getMyVisibleNotice(second.id).pipe(Effect.provideService(CurrentActor, current)),
+            )).code,
+            'NOT_FOUND',
+          )
+          assert.isEmpty(
+            yield* findNoticeTargetUserIdsRepo('departments', [deptOps], [], [userMember]),
+          )
+          assert.deepEqual(yield* noticeReach(), {
+            publishedCount: before.publishedCount + 2,
+            expectedReads: before.expectedReads + 1,
+            actualReads: before.actualReads + 1,
+          })
+        }),
+      )
+      .pipe(
+        Effect.provideService(CurrentRequestContext, makeContext(admin)),
+        Effect.provideService(CurrentActor, admin),
+        Effect.provide(buildTestLayer()),
+      )
+  })
+
   it.effect('收件箱、SSE 和看板均排除停用及软删除账号', () => {
     const admin = makeSuperAdmin()
     const member = makeMember()
@@ -825,7 +901,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
               yield* recentNotices(
                 {
                   userId: actor.id,
-                  departmentId: actor.departmentId,
+                  departmentIds: actor.departmentIds ?? [],
                   roleIds: actor.roles.map(({ id }) => id),
                 },
                 10,

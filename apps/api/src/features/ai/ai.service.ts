@@ -22,6 +22,7 @@ import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { authorityDigest } from '#shared/proposal-digest'
 import {
   CurrentActor,
   type AuthenticatedUser,
@@ -40,7 +41,6 @@ import { CurrentWideEvent } from '@verluma/runtime'
 import {
   estimateAiTokens,
   measuredAiTokens,
-  aiAuthority,
   AI_FILTER_PROMPT,
   AI_SYSTEM_PROMPT,
   AI_TEXT_PROMPT,
@@ -228,7 +228,7 @@ export function withCurrentAiAuthority<A, E, R>(
     // 已经交给模型的上下文绑定本轮权限。权限变化后终止本轮，防止再次传输旧数据。
     if (
       initial.departmentId !== current.departmentId ||
-      aiAuthority(initial) !== aiAuthority(current)
+      authorityDigest(initial) !== authorityDigest(current)
     ) {
       return yield* appError(
         'FORBIDDEN',
@@ -328,7 +328,7 @@ const predictLatest = Effect.fnUntraced(function* (input: PredictAiMessageInput)
   const key = digestAiModelProjection([
     actor.id,
     actor.departmentId,
-    aiAuthority(actor),
+    authorityDigest(actor),
     conversation.id,
     latest.id,
     model.id,

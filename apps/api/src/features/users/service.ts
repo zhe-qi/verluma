@@ -35,6 +35,7 @@ import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,
   MAX_ROLES_PER_USER,
+  USER_PATCH_FIELDS,
   type AdminUser,
   type AssignUserRolesInput,
   type BatchRemoveUsersInput,
@@ -56,6 +57,7 @@ import {
   evaluateUserSelfMutation,
   groupRoleBindingsByUser,
   shouldInvalidateAuthzCacheOnUserUpdate,
+  summarizeRoles,
   toAdminUser,
 } from './logic.ts'
 import { prepareUserProvisioning } from './provisioning.ts'
@@ -74,6 +76,7 @@ import {
   listUsersRepo,
   lockTargetUsersRepo,
   changeUserRolesRepo,
+  changeUserMembershipsRepo,
   softDeleteUserRepo,
   softDeleteUsersRepo,
   updateUserMustChangePasswordRepo,
@@ -100,27 +103,41 @@ const assertGrantableRoleIds = Effect.fnUntraced(function* (
   }
 })
 
-/** 加载目标用户并统一完成 404、双向防越级与行级数据范围守卫 */
-const loadManageableUser = Effect.fnUntraced(function* (actor: AuthenticatedUser, userId: string) {
+type UserDetails = Effect.Success<ReturnType<typeof findUserDetailsByIdsRepo>>[number]
+
+/** 账号级变更覆盖全部有效任职。未任职账号仍按无部门记录或本人判断。 */
+const assertAccountAccess = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  detail: UserDetails,
+) {
+  const { user, authorityRoles } = detail
+  yield* assertCanManageTargetUser(actor, { ...user, roles: authorityRoles }, 'user:write')
+  for (const departmentId of user.departmentIds.length ? user.departmentIds : [null]) {
+    yield* assertDataScopeAccess(actor, 'user:write', {
+      resourceLabel: '用户',
+      departmentId,
+      ownerId: user.id,
+    })
+  }
+})
+
+/** 兼职或单部门授权仅检查本次变化，不能借此修改超管或本人的授权。 */
+const loadManageableUser = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  userId: string,
+  local = false,
+) {
   const [detail] = yield* findUserDetailsByIdsRepo([userId])
   if (!detail) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }
-  yield* assertCanManageTargetUser(
-    actor,
-    {
-      id: detail.user.id,
-      isSuperAdmin: detail.user.isSuperAdmin,
-      departmentId: detail.user.departmentId,
-      roles: detail.authorityRoles,
-    },
-    'user:write',
-  )
-  yield* assertDataScopeAccess(actor, 'user:write', {
-    resourceLabel: '用户',
-    departmentId: detail.user.departmentId,
-    ownerId: detail.user.id,
-  })
+  if (local) {
+    if (!actor.isSuperAdmin && (detail.user.isSuperAdmin || actor.id === detail.user.id)) {
+      return yield* appError('FORBIDDEN', { action: 'user:write' })
+    }
+  } else {
+    yield* assertAccountAccess(actor, detail)
+  }
   return detail
 })
 
@@ -138,13 +155,23 @@ const assertSuperAdminSurvivorGuard = Effect.fnUntraced(function* (
     .exhaustive()
 })
 
+// 外部托管账号的凭据和恢复权限归身份来源管理，超管也不能从本地入口绕过。
+function assertLocallyManaged(user: UserDetails['user']) {
+  return user.enterpriseManaged
+    ? appError(
+        'FORBIDDEN',
+        { action: 'user:write' },
+        { why: '企业托管账号不允许本地重置密码或启用' },
+      )
+    : Effect.void
+}
+
 /** 校验目标部门（含清空为无部门）是否在操作者可管辖的数据范围内 */
-const assertTargetDepartmentAccessible = Effect.fnUntraced(function* (
+const assertTargetDepartments = Effect.fnUntraced(function* (
   actor: AuthenticatedUser,
-  departmentId: string | null | undefined,
-  resourceLabel: string,
+  ids: readonly string[],
 ) {
-  if (!departmentId) {
+  if (!ids.length) {
     if (
       !canManageUnassignedDepartmentUser({
         isSuperAdmin: actor.isSuperAdmin,
@@ -155,11 +182,72 @@ const assertTargetDepartmentAccessible = Effect.fnUntraced(function* (
     }
     return
   }
-  const [dept] = yield* lockReferencedDepartments([departmentId])
-  if (!dept) {
-    return yield* appError('NOT_FOUND', { resource: '组织部门' })
+  for (const departmentId of ids) {
+    yield* assertDataScopeAccess(actor, 'user:write', {
+      resourceLabel: '用户目标部门',
+      departmentId,
+    })
   }
-  yield* assertDataScopeAccess(actor, 'user:write', { resourceLabel, departmentId })
+  const found = yield* lockReferencedDepartments(ids, true)
+  if (found.length !== ids.length) {
+    return yield* appError('NOT_FOUND', { resource: '启用状态的部门' })
+  }
+})
+
+const changeMemberships = Effect.fnUntraced(function* (
+  actor: AuthenticatedUser,
+  before: UserDetails,
+  input: UpdateUserInput,
+) {
+  if (input.departmentId === undefined && !input.addDepartmentIds && !input.removeDepartmentIds) {
+    return
+  }
+  const { user } = before
+  const current = new Set(user.memberships.map(({ id }) => id))
+  const primary = input.departmentId === undefined ? user.departmentId : input.departmentId
+  const remove = new Set(input.removeDepartmentIds)
+  const add = new Set(input.addDepartmentIds)
+  if (user.departmentId && user.departmentId !== primary && !add.has(user.departmentId)) {
+    remove.add(user.departmentId)
+  }
+  if (input.departmentId) {
+    add.add(input.departmentId)
+  }
+  const next = current.difference(remove).union(add)
+  // 先校验本次操作的部门，再检查主部门约束，避免用错误类型反查不可见的任职。
+  for (const departmentId of remove) {
+    yield* assertDataScopeAccess(actor, 'user:write', {
+      resourceLabel: '用户任职部门',
+      departmentId,
+    })
+  }
+  if (!next.size || add.size) {
+    yield* assertTargetDepartments(actor, [...add])
+  }
+  if (primary && remove.has(primary)) {
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: '解除主部门任职前请先指定新主部门或清空全部任职',
+    })
+  }
+  if (!primary && next.size) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '有任职的用户必须指定主部门' })
+  }
+  for (const grant of before.authorityRoles) {
+    if (!grant.departmentId) {
+      continue
+    }
+    if (remove.has(grant.departmentId)) {
+      yield* assertCanGrantRole(actor, grant, 'user:write')
+    }
+    if (add.has(grant.departmentId) && !current.has(grant.departmentId)) {
+      return yield* appError(
+        'CONFLICT',
+        { resource: '部门授权' },
+        { why: '新增任职前需先核对遗留部门授权' },
+      )
+    }
+  }
+  yield* changeUserMembershipsRepo(user.id, primary, [...next], [...current.intersection(remove)])
 })
 
 /** 同事务写入后回读最新用户详情；若同事务内回读缺失则属于内部不变式异常而非 404 */
@@ -188,11 +276,26 @@ const roleBindingProjection = Effect.fnUntraced(function* (
   if (filtering && !allowed) {
     return yield* appError('FORBIDDEN', { action: 'role:read' })
   }
-  const inScope = createRowAccessCheck(actor, 'role:read')
-  return (dto: AdminUser): AdminUser =>
-    allowed && inScope({ ownerId: dto.id, departmentId: dto.departmentId })
-      ? dto
-      : { ...dto, roleIds: [], roleCodes: [], roleBindingsHidden: true }
+  const mayRead = createRowAccessCheck(actor, 'user:read')
+  const mayReadGrant = createRowAccessCheck(actor, ['user:read', 'role:read'])
+  return (dto: AdminUser): AdminUser => {
+    const ownerId = dto.id
+    const primaryVisible = mayRead({ ownerId, departmentId: dto.departmentId })
+    const canSeeRoles = allowed && mayReadGrant({ ownerId, departmentIds: dto.departmentIds })
+    const grants = canSeeRoles
+      ? dto.roleBindings.filter((grant) =>
+          mayReadGrant({ ownerId, departmentId: grant.departmentId ?? dto.departmentId }),
+        )
+      : []
+    return {
+      ...dto,
+      ...(!primaryVisible && { departmentId: null, departmentName: null, departmentCode: null }),
+      departmentIds: dto.departmentIds.filter((departmentId) => mayRead({ ownerId, departmentId })),
+      memberships: dto.memberships.filter(({ id }) => mayRead({ ownerId, departmentId: id })),
+      ...summarizeRoles(grants),
+      ...(!canSeeRoles && { roleBindingsHidden: true as const }),
+    }
+  }
 })
 
 export const listUsers = Effect.fn('users.list')(function* (input: ListUsersInput) {
@@ -229,7 +332,7 @@ export const getUserById = Effect.fn('users.getById')(function* (id: string) {
   }
   yield* assertDataScopeAccess(actor, 'user:read', {
     resourceLabel: '用户',
-    departmentId: found.user.departmentId,
+    departmentIds: found.user.departmentIds,
     ownerId: found.user.id,
   })
   return (yield* roleBindingProjection(actor, false))(toAdminUser(found))
@@ -237,7 +340,7 @@ export const getUserById = Effect.fn('users.getById')(function* (id: string) {
 
 // 写和读可来自不同角色。用写入后的归属检查响应，避免调岗后继续返回完整详情。
 const userWriteResult = Effect.fnUntraced(function* (actor: AuthenticatedUser, dto: AdminUser) {
-  if (canAccessRow(actor, 'user:read', { ownerId: dto.id, departmentId: dto.departmentId })) {
+  if (canAccessRow(actor, 'user:read', { ownerId: dto.id, departmentIds: dto.departmentIds })) {
     const authz = yield* AuthzService
     const decision = yield* authz.evaluate({
       principal: toAuthzPrincipalSlice(actor),
@@ -263,9 +366,31 @@ export const createUser = Effect.fn('users.create')(function* (input: CreateUser
     Effect.gen(function* () {
       yield* lockTargetUsersRepo([requestActor.id])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
-      yield* assertTargetDepartmentAccessible(actor, input.departmentId, '用户所属部门')
-      yield* assertGrantableRoleIds(actor, input.roleIds, input.departmentId ?? null)
-      const createdId = yield* createUserRepo(input, provisioning)
+      const departmentId =
+        input.departmentId === undefined ? actor.departmentId : input.departmentId
+      const departmentIds = [
+        ...new Set([...(departmentId ? [departmentId] : []), ...(input.departmentIds ?? [])]),
+      ]
+      if (
+        (!departmentId && departmentIds.length) ||
+        (!input.departmentId && input.departmentRoleIds?.length)
+      ) {
+        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '任职与部门授权须先指定主部门' })
+      }
+      if (
+        new Set([...input.roleIds, ...(input.departmentRoleIds ?? [])]).size > MAX_ROLES_PER_USER
+      ) {
+        return yield* appError('UNPROCESSABLE_ENTITY', {
+          reason: `每个用户最多分配 ${MAX_ROLES_PER_USER} 个角色`,
+        })
+      }
+      yield* assertTargetDepartments(actor, departmentIds)
+      yield* assertGrantableRoleIds(actor, input.roleIds, null)
+      yield* assertGrantableRoleIds(actor, input.departmentRoleIds ?? [], departmentId)
+      const createdId = yield* createUserRepo(
+        { ...input, departmentId, departmentIds },
+        provisioning,
+      )
       const detail = yield* requireUserDetailById(createdId)
       const dto = toAdminUser(detail)
       yield* audit
@@ -325,20 +450,15 @@ export const updateUser = Effect.fn('users.update')(function* (input: UpdateUser
         input.status === 'disabled',
       )
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
-      const beforeDetail = yield* loadManageableUser(actor, input.id)
-      if (input.departmentId !== undefined) {
-        yield* assertTargetDepartmentAccessible(actor, input.departmentId, '用户目标部门')
-        // 调岗会重新解释每项部门授权。包括本人、停用角色及单项覆盖，按新归属逐一复核。
-        if (input.departmentId !== beforeDetail.user.departmentId) {
-          for (const role of beforeDetail.authorityRoles) {
-            yield* assertCanGrantRole(
-              actor,
-              { ...role, targetDepartmentId: input.departmentId },
-              'user:write',
-            )
-          }
-        }
+      const local =
+        Boolean(input.addDepartmentIds?.length || input.removeDepartmentIds?.length) &&
+        input.departmentId === undefined &&
+        USER_PATCH_FIELDS.every((field) => input[field] === undefined)
+      const beforeDetail = yield* loadManageableUser(actor, input.id, local)
+      if (input.status === 'active') {
+        yield* assertLocallyManaged(beforeDetail.user)
       }
+      yield* changeMemberships(actor, beforeDetail, input)
       // 禁用启用超管前，先在事务内锁定全部启用超管并校验剩余数量，防止并发互禁把启用超管清零
       if (input.status === 'disabled' && beforeDetail.user.isSuperAdmin) {
         yield* assertSuperAdminSurvivorGuard([beforeDetail.user.id], activeSuperAdminIds)
@@ -392,27 +512,63 @@ export const assignUserRoles = Effect.fn('users.assignRoles')(function* (
           appError('FORBIDDEN', { action: 'user:write' }, { why }),
         )
         .exhaustive()
-      const before = yield* loadManageableUser(actor, input.id)
-      yield* assertGrantableRoleIds(actor, input.addRoleIds, before.user.departmentId)
-      // 以锁定后的管理态绑定计算变化，保留停用角色及其他管理员新增的角色。
-      const current = new Set(before.authorityRoles.map((role) => role.roleId))
-      const added = [...new Set(input.addRoleIds)].filter((id) => !current.has(id))
-      const removed = [...new Set(input.removeRoleIds)].filter((id) => current.has(id))
-      const next = current.difference(new Set(removed)).union(new Set(added))
+      const departmentId = input.departmentId ?? null
+      const before = yield* loadManageableUser(actor, input.id, departmentId !== null)
+      if (departmentId) {
+        yield* assertDataScopeAccess(actor, 'user:write', {
+          resourceLabel: '用户任职部门',
+          departmentId,
+        })
+        if (input.addRoleIds.length) {
+          yield* assertTargetDepartments(actor, [departmentId])
+          if (!before.user.departmentIds.includes(departmentId)) {
+            return yield* appError('UNPROCESSABLE_ENTITY', { reason: '只能向有效任职部门授权' })
+          }
+        }
+      }
+      yield* assertGrantableRoleIds(actor, input.addRoleIds, departmentId)
+      // 同一角色可由多条独立依据授予。增删只动本部门手动授权，上限按去重后的完整角色集合计算。
+      const manual = (role: UserDetails['authorityRoles'][number]) =>
+        role.departmentId === departmentId && role.source === 'manual' && role.sourceId === 'manual'
+      const bindings = before.authorityRoles
+      const editable = new Set(bindings.filter(manual).map((role) => role.roleId))
+      const added = [...new Set(input.addRoleIds)].filter((id) => !editable.has(id))
+      const removed = [...new Set(input.removeRoleIds)].filter((id) => editable.has(id))
+      const current = new Set(bindings.map(({ roleId }) => roleId))
+      const next = new Set(added)
+      for (const role of bindings) {
+        if (manual(role) && removed.includes(role.roleId)) {
+          if (departmentId) {
+            yield* assertCanGrantRole(actor, role, 'user:write')
+          }
+        } else {
+          next.add(role.roleId)
+        }
+      }
       if (added.length > 0 && next.size > MAX_ROLES_PER_USER) {
         return yield* appError('UNPROCESSABLE_ENTITY', {
           reason: `每个用户最多分配 ${MAX_ROLES_PER_USER} 个角色`,
         })
       }
-      yield* changeUserRolesRepo(input.id, added, removed)
+      yield* changeUserRolesRepo(input.id, added, removed, departmentId)
       const after = yield* requireUserDetailById(input.id)
       const nextDto = toAdminUser(after)
       yield* audit
         .record('user', {
           action: 'user:assign-roles',
           resourceId: nextDto.id,
-          beforeSnapshot: { roleIds: [...current] },
-          afterSnapshot: { roleIds: [...next] },
+          beforeSnapshot: {
+            roleIds: [...current],
+            departmentId,
+            source: 'manual',
+            manualRoleIds: [...editable],
+          },
+          afterSnapshot: {
+            roleIds: [...next],
+            departmentId,
+            source: 'manual',
+            manualRoleIds: [...editable.difference(new Set(removed)), ...added],
+          },
         })
         .pipe(withAuditActor(actor))
       yield* db.onAfterCommit(authz.invalidateUserCache(nextDto.id))
@@ -444,6 +600,7 @@ export const resetUserPassword = Effect.fn('users.resetPassword')(function* (
       yield* lockTargetUsersRepo([requestActor.id, input.id])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'user:write')
       const detail = yield* loadManageableUser(actor, input.id)
+      yield* assertLocallyManaged(detail.user)
       yield* updateUserPasswordRepo(input.id, passwordHash)
       const updated = yield* updateUserMustChangePasswordRepo(input.id, input.mustChangePassword)
       if (!updated) {
@@ -568,21 +725,10 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
       for (const detail of details) {
-        yield* assertCanManageTargetUser(
-          actor,
-          {
-            id: detail.user.id,
-            isSuperAdmin: detail.user.isSuperAdmin,
-            departmentId: detail.user.departmentId,
-            roles: detail.authorityRoles,
-          },
-          'user:write',
-        )
-        yield* assertDataScopeAccess(actor, 'user:write', {
-          resourceLabel: '用户',
-          departmentId: detail.user.departmentId,
-          ownerId: detail.user.id,
-        })
+        yield* assertAccountAccess(actor, detail)
+        if (input.status === 'active') {
+          yield* assertLocallyManaged(detail.user)
+        }
       }
 
       // 批量禁用包含启用超管时，先锁定全部启用超管并校验剩余数量，防止并发互禁把启用超管清零
@@ -648,21 +794,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
       for (const detail of details) {
-        yield* assertCanManageTargetUser(
-          actor,
-          {
-            id: detail.user.id,
-            isSuperAdmin: detail.user.isSuperAdmin,
-            departmentId: detail.user.departmentId,
-            roles: detail.authorityRoles,
-          },
-          'user:write',
-        )
-        yield* assertDataScopeAccess(actor, 'user:write', {
-          resourceLabel: '用户',
-          departmentId: detail.user.departmentId,
-          ownerId: detail.user.id,
-        })
+        yield* assertAccountAccess(actor, detail)
         if (detail.user.isSuperAdmin) {
           return yield* appError(
             'FORBIDDEN',
@@ -702,11 +834,13 @@ export const listUserSessions = Effect.fn('users.listSessions')(function* (userI
   if (!found) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }
-  yield* assertDataScopeAccess(actor, 'user:read', {
-    resourceLabel: '用户',
-    departmentId: found.departmentId,
-    ownerId: found.id,
-  })
+  for (const departmentId of found.departmentIds.length ? found.departmentIds : [null]) {
+    yield* assertDataScopeAccess(actor, 'user:read', {
+      resourceLabel: '用户',
+      departmentId,
+      ownerId: found.id,
+    })
+  }
   const records = yield* sessionStore.listUserSessions(found.id)
   return {
     items: records.map(({ session }) => toOnlineSession(session, reqCtx?.sessionId ?? null)),
@@ -879,13 +1013,13 @@ export const diagnoseAccess = Effect.fn('users.diagnoseAccess')(function* (
       if (!subject || !record) {
         return yield* appError('NOT_FOUND', { resource: '用户' })
       }
-      const target = { ownerId: record.user.id, departmentId: record.user.departmentId }
+      const target = { ownerId: record.user.id, departmentIds: record.user.departmentIds }
       for (const actor of [caller, operator]) {
         if (
-          !canAccessRow(actor, diagnosisPermissions, {
-            ownerId: subject.user.id,
-            departmentId: subject.user.departmentId,
-          }) ||
+          !(subject.user.departmentIds.length ? subject.user.departmentIds : [null]).every(
+            (departmentId) =>
+              canAccessRow(actor, diagnosisPermissions, { ownerId: subject.user.id, departmentId }),
+          ) ||
           !canAccessRow(actor, 'user:read', target) ||
           !evaluateTargetUserAuthority(
             prepareGrantActor(actor),
@@ -949,7 +1083,14 @@ export const diagnoseAccess = Effect.fn('users.diagnoseAccess')(function* (
           return result('higher_authority')
         }
       }
-      return result(canAccessRow(principal, action, target) ? 'allowed' : 'out_of_scope')
+      const covered =
+        input.operation === 'read'
+          ? canAccessRow(principal, action, target)
+          : (record.user.departmentIds.length ? record.user.departmentIds : [null]).every(
+              (departmentId) =>
+                canAccessRow(principal, action, { ownerId: record.user.id, departmentId }),
+            )
+      return result(covered ? 'allowed' : 'out_of_scope')
     }),
   )
 })

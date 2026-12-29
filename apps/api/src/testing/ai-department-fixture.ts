@@ -12,5 +12,5 @@ export async function setTestDepartmentAsync<R extends AnyRelations>(
   }
   await db.execute(sql`insert into user_departments (user_id,department_id)
     values (${userId},${departmentId})
-    on conflict(user_id) do update set department_id=excluded.department_id`)
+    on conflict(user_id) where is_primary do update set department_id=excluded.department_id`)
 }

@@ -112,6 +112,9 @@ export function createOrpcRequestContextFromBase(
       userAgent:
         typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : null,
       authMode,
+      ...(authMode === 'cookie' &&
+        request.headers.cookie &&
+        request.headers.authorization === undefined && { cookieOnly: true }),
       ...(typeof request.headers['x-verluma-step-up'] === 'string' && {
         stepUpProof: request.headers['x-verluma-step-up'],
       }),

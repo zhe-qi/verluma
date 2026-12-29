@@ -15,12 +15,15 @@ const CREATED_AT = Temporal.Instant.from('2026-11-25T08:30:00Z')
 const MEMBER_ROLE_ID = '0195b4e2-0000-7000-8000-000000000301'
 const AUDITOR_ROLE_ID = '0195b4e2-0000-7000-8000-000000000302'
 
+const grant = { departmentId: null, source: 'manual', sourceId: 'manual', createdAt: CREATED_AT }
 const BASE_USER: AdminUserSource['user'] = {
   id: '0195b4e2-0000-7000-8000-000000000202',
   name: '研发成员',
   email: 'member@verluma.dev',
   username: 'member',
   departmentId: '0195b4e2-0000-7000-8000-000000000002',
+  departmentIds: ['0195b4e2-0000-7000-8000-000000000002'],
+  memberships: [],
   status: 'active',
   isSuperAdmin: false,
   mustChangePassword: false,
@@ -35,8 +38,8 @@ function source(overrides: Partial<AdminUserSource> = {}): AdminUserSource {
     departmentCode: 'RD',
     departmentName: '研发中心',
     roleBindings: [
-      { roleId: MEMBER_ROLE_ID, roleCode: 'member' },
-      { roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
+      { ...grant, roleId: MEMBER_ROLE_ID, roleCode: 'member' },
+      { ...grant, roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
     ],
     ...overrides,
   }
@@ -50,6 +53,12 @@ describe('users 纯函数核心', () => {
       email: 'member@verluma.dev',
       username: 'member',
       departmentId: BASE_USER.departmentId,
+      departmentIds: BASE_USER.departmentIds,
+      memberships: [],
+      roleBindings: source().roleBindings.map((binding) => ({
+        ...binding,
+        createdAt: CREATED_AT.toString(),
+      })),
       departmentCode: 'RD',
       departmentName: '研发中心',
       status: 'active',
@@ -83,16 +92,18 @@ describe('users 纯函数核心', () => {
 
   it('groupRoleBindingsByUser 按用户分组且保持 SQL 返回顺序', () => {
     const grouped = groupRoleBindingsByUser([
-      { userId: 'user-a', roleId: MEMBER_ROLE_ID, roleCode: 'member' },
-      { userId: 'user-b', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
-      { userId: 'user-a', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
+      { ...grant, userId: 'user-a', roleId: MEMBER_ROLE_ID, roleCode: 'member' },
+      { ...grant, userId: 'user-b', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
+      { ...grant, userId: 'user-a', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
     ])
 
     expect(grouped.get('user-a')).toEqual([
-      { roleId: MEMBER_ROLE_ID, roleCode: 'member' },
-      { roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
+      { ...grant, userId: 'user-a', roleId: MEMBER_ROLE_ID, roleCode: 'member' },
+      { ...grant, userId: 'user-a', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
     ])
-    expect(grouped.get('user-b')).toEqual([{ roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' }])
+    expect(grouped.get('user-b')).toEqual([
+      { ...grant, userId: 'user-b', roleId: AUDITOR_ROLE_ID, roleCode: 'auditor' },
+    ])
     expect(grouped.get('user-c')).toBeUndefined()
     expect(groupRoleBindingsByUser([]).size).toBe(0)
   })

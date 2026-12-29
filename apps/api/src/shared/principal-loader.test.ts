@@ -10,7 +10,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { buildPrincipalCacheKey, RedisService } from '#infra/redis.layer'
-import { setUserDepartment } from '#shared/scope-strategy'
+import { setUserDepartment, setUserDepartments } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
@@ -400,6 +400,163 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
     }).pipe(Effect.provide(AuthzService.layer))
   })
 
+  it.effect('外部授权不写入主体缓存，缺少有效期或过期时只保留本地授权', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const redis = yield* RedisService
+      const roleId = randomUUID()
+      const userId = randomUUID()
+      const departmentId = SEED_IDS.deptRd
+      yield* Effect.acquireRelease(
+        db.withTransaction(
+          Effect.gen(function* () {
+            yield* insertTestUsers({
+              id: userId,
+              username: userId.replaceAll('-', ''),
+              name: '托管测试账号',
+              departmentId,
+              enterpriseManaged: true,
+            })
+            yield* db.use((d) =>
+              d.insert(roles).values({
+                id: roleId,
+                code: roleId,
+                name: '授权有效期测试',
+                dataScope: 'DEPT_ONLY',
+                permissions: ['user:read'],
+              }),
+            )
+            const grant = { userId, roleId, departmentId, source: 'dingtalk' }
+            yield* db.use((d) =>
+              d.insert(userRoles).values([
+                { userId, roleId, departmentId },
+                { ...grant, sourceId: 'live', expiresAt: sql`now()+interval '1 hour'` },
+                { ...grant, sourceId: 'expired', expiresAt: sql`now()-interval '1 second'` },
+                { ...grant, sourceId: 'missing' },
+              ]),
+            )
+          }),
+        ),
+        () =>
+          db
+            .withTransaction(
+              Effect.gen(function* () {
+                yield* db.use((d) => d.delete(users).where(eq(users.id, userId)))
+                yield* db.use((d) => d.delete(roles).where(eq(roles.id, roleId)))
+              }),
+            )
+            .pipe(Effect.orDie),
+      )
+      const principal = yield* loadPrincipalFromDb(userId)
+      assert.isNotNull(principal)
+      assert.isTrue(principal.enterpriseManaged)
+      assert.sameMembers(
+        principal.roles.map(({ sourceId }) => sourceId),
+        ['manual', 'live'],
+      )
+      const cached = yield* redis.getPrincipalCache(userId)
+      assert.isNull(cached.raw)
+      // 即使旧进程写入了包含企业授权的缓存，也必须回源重查。
+      yield* redis.set(cached.key, JSON.stringify(principal), 60)
+      yield* db.use((d) =>
+        d
+          .update(userRoles)
+          .set({ expiresAt: sql`now()` })
+          .where(eq(userRoles.sourceId, 'live')),
+      )
+      const after = yield* loadPrincipalFromDb(userId)
+      assert.isNotNull(after)
+      assert.deepEqual(
+        after.roles.map(({ sourceId }) => sourceId),
+        ['manual'],
+      )
+      const { enterpriseManaged: _managed, ...legacy } = after
+      yield* redis.set(cached.key, JSON.stringify({ ...legacy, name: '旧缓存' }), 60)
+      assert.isTrue((yield* loadPrincipalFromDb(userId))?.enterpriseManaged)
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(harness.dbLayer, redisLayerStub()))),
+  )
+
+  it.effect('同一角色跨部门、多来源独立生效，撤销来源及退出兼职时逐条失效', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const userId = MEMBER_USER_ID
+          const roleId = randomUUID()
+          const { deptRd, deptOps } = SEED_IDS
+          yield* setUserDepartments(userId, deptRd, [deptRd, deptOps])
+          yield* db.use((d) =>
+            d.insert(roles).values({
+              id: roleId,
+              code: 'multidept',
+              name: '兼职查看',
+              dataScope: 'DEPT_ONLY',
+              permissions: ['user:read', 'user:write'],
+              scopeOverrides: [
+                { permission: 'user:write', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+              ],
+            }),
+          )
+          const external = randomUUID()
+          yield* db.use((d) =>
+            d.insert(userRoles).values([
+              { userId, roleId, departmentId: deptRd },
+              { userId, roleId, departmentId: deptOps },
+              {
+                userId,
+                roleId,
+                departmentId: deptOps,
+                source: 'dingtalk',
+                sourceId: external,
+                expiresAt: sql`now()+interval '1 hour'`,
+              },
+              { userId, roleId },
+            ]),
+          )
+          const loaded = yield* loadPrincipalFromDb(userId)
+          assert.isNotNull(loaded)
+          assert.sameMembers([...(loaded.departmentIds ?? [])], [deptOps, deptRd])
+          assert.equal(loaded.departmentId, deptRd)
+          assert.sameMembers(
+            [...resolveActionAuthority(loaded, 'user:read').visible],
+            [deptRd, deptOps],
+          )
+          assert.deepEqual(resolveDataScope(loaded, 'user:write'), {
+            kind: 'SELF',
+            ownerId: userId,
+          })
+          const matched = explainScopeGrants(loaded, 'user:read', { departmentId: deptOps }).filter(
+            (row) => row.matched,
+          )
+          assert.sameMembers(
+            matched.map((row) => row.sourceId),
+            ['manual', external],
+          )
+          yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.sourceId, external)))
+          const manual = yield* loadPrincipalFromDb(userId)
+          assert.isNotNull(manual)
+          assert.sameMembers(
+            [...resolveActionAuthority(manual, 'user:read').visible],
+            [deptRd, deptOps],
+          )
+          // 模拟历史绑定仍在，加载和强制复验不可仅凭角色行恢复权限。
+          yield* setUserDepartment(userId, deptRd)
+          const after = yield* loadPrincipalFromDb(userId)
+          assert.isNotNull(after)
+          assert.deepEqual(resolveDataScope(after, 'user:read'), {
+            kind: 'DEPT',
+            ownerId: userId,
+            departmentId: deptRd,
+          })
+          assert.lengthOf(
+            after.roles.filter((role) => role.id === roleId),
+            1,
+          )
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
   it.effect(
     'DEPT_AND_CHILDREN + CUSTOM 合并时严格区分 visibleDepartmentIds 与 subtreeDepartmentIds',
     () => {
@@ -514,7 +671,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
 
             yield* db.use((d) =>
               d.insert(userRoles).values([
-                { userId: MIXED_USER_ID, roleId: ROLE_TREE_ID },
+                { userId: MIXED_USER_ID, roleId: ROLE_TREE_ID, departmentId: DEPT_A_ID },
                 { userId: MIXED_USER_ID, roleId: ROLE_CUSTOM_ID },
                 { userId: UNASSIGNED_MIXED_USER_ID, roleId: ROLE_TREE_ID },
                 { userId: UNASSIGNED_MIXED_USER_ID, roleId: ROLE_CUSTOM_ID },
@@ -534,7 +691,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
             )
             // subtreeDepartmentIds 绝不得混入 CUSTOM 扁平部门 DEPT_X_ID，也不包含 DEPT_X1_ID
             assert.deepStrictEqual(
-              [...(mixed.subtreeDepartmentIds ?? [])].sort(),
+              [...resolveActionAuthority(mixed, 'user:read').subtreeDepartmentIds].sort(),
               [DEPT_A_ID, DEPT_A1_ID].sort(),
             )
 
@@ -546,7 +703,10 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
               resolveActionAuthority(unassigned, 'user:read').visibleDepartmentIds,
               [DEPT_X_ID],
             )
-            assert.deepStrictEqual(unassigned.subtreeDepartmentIds, [])
+            assert.deepStrictEqual(
+              resolveActionAuthority(unassigned, 'user:read').subtreeDepartmentIds,
+              [],
+            )
           }),
         )
         .pipe(Effect.provide(testLayer))
@@ -554,7 +714,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
   )
 
   it.effect(
-    '归属部门为空或已软删除时，DEPT_ONLY 与 DEPT_AND_CHILDREN 均退化为 SELF_ONLY 且禁止维护独立本部门角色',
+    '适用部门为空或已软删除时，DEPT_ONLY 与 DEPT_AND_CHILDREN 都不生效，不能维护独立的同范围角色',
     () => {
       const DELETED_DEPT_ID = '0195b4e2-0000-7000-8000-000000000731'
       const ROLE_DEPT_ONLY_ID = '0195b4e2-0000-7000-8000-000000000732'
@@ -590,7 +750,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
                   code: 'pl_degrade_dept_only',
                   name: '本部门角色',
                   dataScope: 'DEPT_ONLY',
-                  permissions: ['role:write'],
+                  permissions: ['user:write'],
                   isSystem: false,
                   status: 'active',
                 },
@@ -599,7 +759,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
                   code: 'pl_degrade_tree',
                   name: '部门子树角色',
                   dataScope: 'DEPT_AND_CHILDREN',
-                  permissions: ['role:write'],
+                  permissions: ['user:write'],
                   isSystem: false,
                   status: 'active',
                 },
@@ -649,8 +809,16 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
               d.insert(userRoles).values([
                 { userId: USER_NULL_DEPT_ONLY_ID, roleId: ROLE_DEPT_ONLY_ID },
                 { userId: USER_NULL_TREE_ID, roleId: ROLE_TREE_ID },
-                { userId: USER_DELETED_DEPT_ONLY_ID, roleId: ROLE_DEPT_ONLY_ID },
-                { userId: USER_DELETED_TREE_ID, roleId: ROLE_TREE_ID },
+                {
+                  userId: USER_DELETED_DEPT_ONLY_ID,
+                  roleId: ROLE_DEPT_ONLY_ID,
+                  departmentId: DELETED_DEPT_ID,
+                },
+                {
+                  userId: USER_DELETED_TREE_ID,
+                  roleId: ROLE_TREE_ID,
+                  departmentId: DELETED_DEPT_ID,
+                },
               ]),
             )
 
@@ -662,28 +830,24 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
             ]) {
               const loaded = yield* loadPrincipalFromDb(userId)
               assert.isNotNull(loaded)
-              assert.strictEqual(
-                resolveActionAuthority(loaded, 'role:write').dataScope,
-                'SELF_ONLY',
-              )
+              assert.strictEqual(resolveActionAuthority(loaded, 'user:write').dataScope, 'NONE')
               assert.deepStrictEqual(
-                resolveActionAuthority(loaded, 'role:write').visibleDepartmentIds,
+                resolveActionAuthority(loaded, 'user:write').visibleDepartmentIds,
                 [],
               )
-              assert.deepStrictEqual(loaded.subtreeDepartmentIds, [])
-              assert.deepStrictEqual(resolveDataScope(loaded, 'role:write'), {
-                kind: 'SELF',
-                ownerId: userId,
+              assert.deepStrictEqual(loaded.roles, [])
+              assert.deepStrictEqual(resolveDataScope(loaded, 'user:write'), {
+                kind: 'NONE',
               })
               assert.isFalse(
                 evaluateGrantAuthority(
                   prepareGrantActor(loaded),
                   {
                     dataScope: 'DEPT_ONLY',
-                    permissions: ['role:write'],
+                    permissions: ['user:write'],
                     scopeOverrides: [],
                   },
-                  'role:write',
+                  'user:write',
                 ).allowed,
               )
               assert.isFalse(
@@ -691,10 +855,10 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
                   prepareGrantActor(loaded),
                   {
                     dataScope: 'DEPT_AND_CHILDREN',
-                    permissions: ['role:write'],
+                    permissions: ['user:write'],
                     scopeOverrides: [],
                   },
-                  'role:write',
+                  'user:write',
                 ).allowed,
               )
             }
@@ -744,10 +908,10 @@ describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
                 code: roleId,
                 name: '快照测试角色',
                 dataScope: 'DEPT_AND_CHILDREN',
-                permissions: ['dict:read'],
+                permissions: ['user:read'],
               }),
             )
-            yield* db.use((d) => d.insert(userRoles).values({ userId, roleId }))
+            yield* db.use((d) => d.insert(userRoles).values({ userId, roleId, departmentId }))
           }),
         ),
         () =>
@@ -792,12 +956,15 @@ describe.skipIf(!pgUrl)('PostgreSQL 主体快照', () => {
             const initial = yield* Fiber.join(loading)
             assert.deepEqual(
               initial?.roles.map((role) => role.permissions),
-              [['dict:read']],
+              [['user:read']],
             )
-            assert.sameMembers([...(initial?.subtreeDepartmentIds ?? [])], [departmentId, childId])
+            assert.sameMembers(
+              [...(initial?.roles[0]?.subtreeDepartmentIds ?? [])],
+              [departmentId, childId],
+            )
             const fresh = yield* loadPrincipalFromDb(userId)
             assert.deepEqual(fresh?.roles, [])
-            assert.equal(resolveDataScope(fresh!, 'dict:read').kind, 'NONE')
+            assert.equal(resolveDataScope(fresh!, 'user:read').kind, 'NONE')
           }),
         () =>
           db

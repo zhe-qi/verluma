@@ -207,7 +207,7 @@ it.effect('同一人绑定多个角色仍只计一次，本人、无归属及部
         d.insert(userRoles).values([
           { roleId: input.roleId, userId: peer!.id },
           { roleId: input.roleId, userId: outsider!.id },
-          { roleId: SEED_IDS.roleDeptManager, userId: peer!.id },
+          { roleId: SEED_IDS.roleDeptManager, userId: peer!.id, departmentId: SEED_IDS.deptRd },
         ]),
       )
       for (const mode of ['runtime', 'management'] as const) {
@@ -231,10 +231,10 @@ it.effect('同一人绑定多个角色仍只计一次，本人、无归属及部
           )
           assert.equal(limited.pagination.total, 1)
         }
-        for (const dataScope of ['SELF_ONLY', 'DEPT_ONLY'] as const) {
+        {
           const asSelf = Effect.provideService(CurrentActor, {
             ...actor,
-            roles: [{ ...actor.roles[0]!, dataScope }],
+            roles: [{ ...actor.roles[0]!, dataScope: 'SELF_ONLY' }],
             departmentId: null,
           })
           const self = yield* members.pipe(asSelf)
@@ -259,7 +259,16 @@ it.effect('同一人绑定多个角色仍只计一次，本人、无归属及部
           const result = yield* queryRoleMembers({ ...input, mode, page, pageSize: 1 }).pipe(
             Effect.provideService(CurrentActor, {
               ...actor,
-              roles: [{ ...actor.roles[0]!, dataScope: 'DEPT_ONLY' }],
+              departmentIds: [SEED_IDS.deptRd],
+              roles: [
+                {
+                  ...actor.roles[0]!,
+                  permissions: ['user:read'],
+                  departmentId: SEED_IDS.deptRd,
+                  dataScope: 'DEPT_ONLY',
+                },
+                { ...actor.roles[0]!, id: SEED_IDS.roleMember, permissions: ['role:read'] },
+              ],
             }),
           )
           assert.deepEqual(result.pagination, { page, pageSize: 1, total: 2, totalPages: 2 })

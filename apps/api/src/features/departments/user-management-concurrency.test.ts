@@ -27,7 +27,15 @@ import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
 import { AdminUserSchema } from '@verluma/contract'
-import { accounts, auditLogs, departments, roles, userRoles, users } from '@verluma/db/schema'
+import {
+  accounts,
+  auditLogs,
+  departmentLeaders,
+  departments,
+  roles,
+  userRoles,
+  users,
+} from '@verluma/db/schema'
 
 import { removeDepartment, updateDepartment } from './service.ts'
 
@@ -100,7 +108,9 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
               }),
             )
             yield* db.use((d) =>
-              d.insert(userRoles).values({ userId: limitedActorId, roleId: writerRoleId }),
+              d
+                .insert(userRoles)
+                .values({ userId: limitedActorId, roleId: writerRoleId, departmentId: deptId }),
             )
           }),
         ),
@@ -239,16 +249,13 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接用户与角色管理', () => {
 
             const deletedLeader = yield* whileWriterHoldsLock(
               batchRemoveUsers({ ids: [userId] }),
-              Effect.flip(updateDepartment({ id: deptId, leaderUserId: userId })),
+              Effect.flip(updateDepartment({ id: deptId, leaderUserIds: [userId] })),
             )
             assert.equal(deletedLeader.code, 'NOT_FOUND')
-            const [department] = yield* db.use((d) =>
-              d
-                .select({ leader: departments.leaderUserId })
-                .from(departments)
-                .where(eq(departments.id, deptId)),
+            const leaders = yield* db.use((d) =>
+              d.select().from(departmentLeaders).where(eq(departmentLeaders.departmentId, deptId)),
             )
-            assert.isNull(department?.leader)
+            assert.isEmpty(leaders)
           }).pipe(Effect.provideService(CurrentActor, actor)),
         () =>
           db
@@ -320,6 +327,48 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
       SessionStoreService.layer.pipe(Layer.provideMerge(postgresAuditLayer(pgUrl!))),
     )
 
+  it.effect('同一成员并发增加部门授权和扩大角色范围，两种提交顺序都不能生效', () =>
+    Effect.gen(function* () {
+      const { db, id: departmentId, leaderId: userId } = yield* setupDepartment()
+      const roleId = randomUUID()
+      yield* Effect.acquireRelease(
+        db.use((d) =>
+          d.insert(roles).values({
+            id: roleId,
+            code: roleId,
+            name: '跨来源授权',
+            permissions: ['user:read'],
+          }),
+        ),
+        () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
+      )
+      yield* assignUserRoles({ id: userId, addRoleIds: [roleId], removeRoleIds: [] })
+      const add = assignUserRoles({
+        id: userId,
+        departmentId,
+        addRoleIds: [roleId],
+        removeRoleIds: [],
+      })
+      const expand = updateRole({ id: roleId, dataScope: 'ALL' })
+      const deniedEdit = yield* whileWriterHoldsLock(add, Effect.flip(expand))
+      assert.equal(deniedEdit.code, 'UNPROCESSABLE_ENTITY')
+      const bindings = db.use((d) =>
+        d
+          .select({ departmentId: userRoles.departmentId })
+          .from(userRoles)
+          .where(eq(userRoles.roleId, roleId)),
+      )
+      assert.sameMembers(
+        (yield* bindings).map((row) => row.departmentId),
+        [null, departmentId],
+      )
+      yield* assignUserRoles({ id: userId, departmentId, addRoleIds: [], removeRoleIds: [roleId] })
+      const deniedGrant = yield* whileWriterHoldsLock(expand, Effect.flip(add))
+      assert.equal(deniedGrant.code, 'FORBIDDEN')
+      assert.deepEqual(yield* bindings, [{ departmentId: null }])
+    }).pipe(Effect.scoped, Effect.provide(testLayer())),
+  )
+
   it.effect('等待操作者调岗的用户和角色写入按锁后归属记录审计，保留原请求标识', () =>
     Effect.gen(function* () {
       const { db, actor, id, leaderId } = yield* setupDepartment()
@@ -374,21 +423,27 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
         d.update(users).set({ name: '锁后操作者' }).where(eq(users.id, actor.id)),
       )
       const next = yield* whileWriterHoldsLock(
-        updateDepartment({ id, name: 'v1', leaderUserId: leaderId }),
+        updateDepartment({ id, name: 'v1', leaderUserIds: [leaderId] }),
         updateDepartment({ id, name: 'v2' }),
       )
-      assert.include(next, { name: 'v2', leaderUserId: leaderId, leaderUserName: '候选人' })
-      assert.include((yield* current)[0], { name: 'v2', leaderUserId: leaderId })
-      const cleared = yield* whileWriterHoldsLock(
-        updateDepartment({ id, name: 'v3', leaderUserId: actor.id }),
-        updateDepartment({ id, name: 'v4', leaderUserId: null }),
+      assert.deepInclude(next, { name: 'v2', leaders: [{ id: leaderId, name: '候选人' }] })
+      assert.include((yield* current)[0], { name: 'v2' })
+      assert.deepEqual(
+        yield* db.use((d) =>
+          d.select().from(departmentLeaders).where(eq(departmentLeaders.departmentId, id)),
+        ),
+        [{ departmentId: id, userId: leaderId }],
       )
-      assert.include(cleared, { name: 'v4', leaderUserId: null, leaderUserName: null })
+      const cleared = yield* whileWriterHoldsLock(
+        updateDepartment({ id, name: 'v3', leaderUserIds: [actor.id, leaderId] }),
+        updateDepartment({ id, name: 'v4', leaderUserIds: [] }),
+      )
+      assert.deepInclude(cleared, { name: 'v4', leaders: [] })
       const assigned = yield* whileWriterHoldsLock(
         updateDepartment({ id, name: 'v5' }),
-        updateDepartment({ id, name: 'v6', leaderUserId: leaderId }),
+        updateDepartment({ id, name: 'v6', leaderUserIds: [leaderId] }),
       )
-      assert.include(assigned, { name: 'v6', leaderUserId: leaderId, leaderUserName: '候选人' })
+      assert.deepInclude(assigned, { name: 'v6', leaders: [{ id: leaderId, name: '候选人' }] })
       const audits = yield* logs
       assert.lengthOf(audits, 6)
       const atVersion = (version: number) =>
@@ -430,10 +485,10 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
         ),
         () => db.use((d) => d.delete(roles).where(eq(roles.id, roleId))).pipe(Effect.orDie),
       )
-      yield* db.use((d) => d.insert(userRoles).values({ userId, roleId }))
+      yield* db.use((d) => d.insert(userRoles).values({ userId, roleId, departmentId: id }))
       const restricted = yield* loadPrincipalFromDb(userId)
       assert.isOk(restricted)
-      const assign = updateDepartment({ id, leaderUserId: leaderId })
+      const assign = updateDepartment({ id, leaderUserIds: [leaderId] })
       const moved = yield* whileWriterHoldsLock(
         updateUser({ id: leaderId, departmentId: null }),
         Effect.flip(assign.pipe(Effect.provideService(CurrentActor, restricted))),
@@ -463,13 +518,18 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
       const hidden = yield* whileWriterHoldsLock(
         db.use((d) => d.update(roles).set({ dataScope: 'SELF_ONLY' }).where(eq(roles.id, roleId))),
         Effect.flip(
-          updateDepartment({ id, leaderUserId: randomUUID() }).pipe(
+          updateDepartment({ id, leaderUserIds: [randomUUID()] }).pipe(
             Effect.provideService(CurrentActor, restricted),
           ),
         ),
       )
       assert.include(hidden, { status: 403, code: 'DATA_SCOPE_DENIED' })
-      assert.include((yield* current)[0], { name: 'v0', leaderUserId: null })
+      assert.include((yield* current)[0], { name: 'v0' })
+      assert.isEmpty(
+        yield* db.use((d) =>
+          d.select().from(departmentLeaders).where(eq(departmentLeaders.departmentId, id)),
+        ),
+      )
       assert.isEmpty(yield* logs)
     }).pipe(Effect.scoped, Effect.provide(testLayer())),
   )
@@ -482,7 +542,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
           db.use((d) =>
             d.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update'),
           ),
-          updateDepartment({ id, leaderUserId: userId === actor.id ? null : leaderId }),
+          updateDepartment({ id, leaderUserIds: userId === actor.id ? [] : [leaderId] }),
           // 若等待方已先拿到部门锁，这一步会立即失败，无需等 PG 检测死锁。
           db.use((d) =>
             d
@@ -492,7 +552,10 @@ describe.skipIf(!pgUrl)('PostgreSQL 并发更新部门', () => {
               .for('update', { noWait: true }),
           ),
         )
-        assert.equal(result.leaderUserId, userId === actor.id ? null : leaderId)
+        assert.deepEqual(
+          result.leaders.map(({ id }) => id),
+          userId === actor.id ? [] : [leaderId],
+        )
       }
       yield* updateUser({ id: leaderId, departmentId: null })
       const removed = yield* whileWriterHoldsLock(

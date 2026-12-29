@@ -14,6 +14,10 @@ icon: CircleQuestionMark
 
 轻量模式把数据和文件放在本机，Docker 环境使用另一套数据库和对象存储。停掉当前服务，在原项目目录里重新运行 `pnpm dev:lite`。如果之前指定过 `VERLUMA_DEV_LITE_DIR`，要沿用[原来的数据目录](/docs/quickstart#轻量启动)。**不要加 `--reset`，它会清空轻量数据。**
 
+### 企业身份页面提示「服务端尚未配置企业同步」，在哪里配置？
+
+本地开发时，在仓库根目录的 `.env` 里设置 `ENTERPRISE_SYNC_CONFIG_FILE`、`ENTERPRISE_GRANT_TTL_SECONDS` 和 `ENTERPRISE_EXPANSION_THRESHOLD`。按[企业身份配置示例](/docs/enterprise-identity#首次配置)准备 JSON 文件，把密钥环和应用凭证放在服务端。重启 API 后，进入「组织与权限 → 企业身份」点击「刷新状态」，再从预置应用建立连接。
+
 ### 导出一直在等待，需要再点一次吗？
 
 先检查原环境的任务详情。全量用户导出停在 `approval` 时，先看是否已有审批单。还没有时，由有 `approval:start` 权限的发起人在任务详情提交审批。已有审批单时再去审批中心核对进度。`pnpm dev:lite` 不执行导出，请在完整环境重新创建任务。切换到 Docker 会换用另一套数据库和对象存储，无法接手轻量库的任务。

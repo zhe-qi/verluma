@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 
 import { Effect } from 'effect'
 
-import { aiAuthority } from '#features/ai/logic'
 import { workbench } from '#features/dashboard/service'
 import { AiService } from '#infra/ai.layer'
 import { DbService } from '#infra/db.layer'
@@ -12,7 +11,7 @@ import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
-import { digest } from '#shared/proposal-digest'
+import { authorityDigest, digest } from '#shared/proposal-digest'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { AiClarificationPointerSchema, UuidSchema, workbenchEntries } from '@verluma/contract'
 
@@ -50,8 +49,8 @@ const lockContext = Effect.fnUntraced(function* (binding: ClarificationBinding) 
     return yield* changed()
   }
   const current = yield* lockApprovalBusinessActor(actor.id, 'ai:use')
-  const authority = aiAuthority(current)
-  if (actor.departmentId !== current.departmentId || aiAuthority(actor) !== authority) {
+  const authority = authorityDigest(current)
+  if (actor.departmentId !== current.departmentId || authorityDigest(actor) !== authority) {
     return yield* changed()
   }
   const sessions = yield* SessionStoreService

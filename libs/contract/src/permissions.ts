@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import type { DataScopeType } from '#enums'
+
 import { domainPermissions } from './permissions.gen.ts'
 
 export interface ActionMetadata {
@@ -31,4 +33,42 @@ export const PermissionSchema = z.enum(ALL_PERMISSIONS as [Permission, ...Permis
 
 export function isPermission(value: string): value is Permission {
   return Object.hasOwn(ACTIONS, value)
+}
+
+/** 只有按归属部门逐行校验的操作可通过任职授予。新增权限默认不在此列。 */
+export const DEPARTMENT_PERMISSIONS: readonly Permission[] = [
+  'user:read',
+  'user:write',
+  'department:read',
+  'department:write',
+  'resource:read',
+  'resource:write',
+  'audit:read',
+  'import:read',
+  'import:create',
+  'export:read',
+  'export:create',
+].filter(isPermission)
+
+interface RoleScopes {
+  readonly dataScope: DataScopeType
+  readonly scopeOverrides: readonly { readonly dataScope: DataScopeType }[]
+}
+
+export function requiresDepartment(role: RoleScopes) {
+  return [role, ...role.scopeOverrides].some(
+    ({ dataScope }) => dataScope === 'DEPT_ONLY' || dataScope === 'DEPT_AND_CHILDREN',
+  )
+}
+
+export function isDepartmentRoleAllowed(
+  role: RoleScopes & { readonly permissions: readonly Permission[]; readonly code?: string },
+) {
+  return (
+    role.code !== 'super_admin' &&
+    role.permissions.every((permission) => DEPARTMENT_PERMISSIONS.includes(permission)) &&
+    [role, ...role.scopeOverrides].every(
+      ({ dataScope }) => dataScope !== 'ALL' && dataScope !== 'CUSTOM',
+    )
+  )
 }

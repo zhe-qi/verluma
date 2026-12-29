@@ -35,7 +35,7 @@ import {
 import {
   createDepartmentRepo,
   findDepartmentForShareRepo,
-  findLeaderDepartmentIdRepo,
+  findLeaderCandidatesRepo,
   listDepartmentLevelRepo,
   listDepartmentsRepo,
   lockDepartmentByIdRepo,
@@ -49,9 +49,8 @@ import {
 const lockAccessibleDepartment = Effect.fnUntraced(function* (
   user: AuthenticatedUser,
   departmentId: string,
-  candidateId?: string | null,
 ) {
-  const dept = yield* lockDepartmentByIdRepo(departmentId, candidateId)
+  const dept = yield* lockDepartmentByIdRepo(departmentId)
   if (!dept) {
     return yield* appError('NOT_FOUND', { resource: '组织部门' })
   }
@@ -62,25 +61,28 @@ const lockAccessibleDepartment = Effect.fnUntraced(function* (
   return dept
 })
 
-/** 校验部门负责人候选用户存在、启用且未软删除，并强制其归属部门落在操作者数据范围内 */
-const assertLeaderAccessible = Effect.fnUntraced(function* (
+// 批量读取后逐人验证。候选人必须启用，并以其主部门核验管理范围。
+const accessibleLeaders = Effect.fnUntraced(function* (
   actor: AuthenticatedUser,
-  candidateId: string | null,
-  departmentId: string | null,
+  ids: readonly string[] = [],
 ) {
-  if (!candidateId) {
+  const candidates = yield* findLeaderCandidatesRepo(ids)
+  if (candidates.length !== ids.length) {
     return yield* appError('NOT_FOUND', { resource: '部门负责人' })
   }
-  yield* assertDataScopeAccess(actor, 'department:write', {
-    resourceLabel: '部门负责人',
-    departmentId,
-    ownerId: candidateId,
-  })
+  for (const { id, departmentId } of candidates) {
+    yield* assertDataScopeAccess(actor, 'department:write', {
+      resourceLabel: '部门负责人',
+      departmentId,
+      ownerId: id,
+    })
+  }
+  return candidates.map(({ id, name }) => ({ id, name }))
 })
 
 /** 组织树可跨范围浏览。写入回执和列表都只按部门读取范围展示负责人。 */
 function projectDepartment(dto: ReturnType<typeof toDepartment>, canViewLeader: boolean) {
-  return canViewLeader ? dto : { ...dto, leaderUserId: null, leaderUserName: null }
+  return canViewLeader ? dto : { ...dto, leaders: [] }
 }
 
 function createDepartmentListMapper(actor: AuthenticatedUser) {
@@ -113,17 +115,17 @@ export const listDepartmentLevel = Effect.fn('departments.listLevel')(function* 
 })
 
 const withDepartmentWriter = Effect.fnUntraced(function* <A, E, R>(
-  leaderUserId: string | null | undefined,
-  write: (actor: AuthenticatedUser, candidateId: string | null) => Effect.Effect<A, E, R>,
+  leaderUserIds: readonly string[] | undefined,
+  write: (actor: AuthenticatedUser) => Effect.Effect<A, E, R>,
 ) {
   const requestActor = yield* CurrentActor
   const db = yield* DbService
   return yield* db.withTransaction(
     Effect.gen(function* () {
-      const candidateId = yield* lockDepartmentUsersRepo(requestActor.id, leaderUserId)
+      yield* lockDepartmentUsersRepo(requestActor.id, leaderUserIds ?? [])
       const actor = yield* reauthorizeLockedActor(requestActor.id, 'department:write')
       // 审计从请求上下文读取姓名和部门，保留请求元数据并刷新主体。
-      return yield* write(actor, candidateId).pipe(withAuditActor(actor))
+      return yield* write(actor).pipe(withAuditActor(actor))
     }),
   )
 })
@@ -135,12 +137,8 @@ export const createDepartment = Effect.fn('departments.create')(function* (
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* withDepartmentWriter(input.leaderUserId, (user, candidateId) =>
+  return yield* withDepartmentWriter(input.leaderUserIds, (user) =>
     Effect.gen(function* () {
-      if (input.leaderUserId) {
-        const departmentId = candidateId ? yield* findLeaderDepartmentIdRepo(candidateId) : null
-        yield* assertLeaderAccessible(user, candidateId, departmentId)
-      }
       // 父部门校验必须在事务内加 `FOR SHARE` 行锁，与并发软删除父部门串行化，杜绝孤儿部门
       const parent = input.parentId ? yield* findDepartmentForShareRepo(input.parentId) : null
       if (input.parentId && !parent) {
@@ -169,7 +167,8 @@ export const createDepartment = Effect.fn('departments.create')(function* (
       if (ancestors.length > 1000) {
         return yield* appError('UNPROCESSABLE_ENTITY', { reason: '部门层级超过路径长度上限' })
       }
-      const created = yield* createDepartmentRepo(input, ancestors, user.id)
+      const candidates = yield* accessibleLeaders(user, input.leaderUserIds)
+      const created = yield* createDepartmentRepo(input, ancestors, user.id, candidates)
       const dto = toDepartment(created)
       yield* audit.record('department', {
         action: 'department:create',
@@ -196,14 +195,12 @@ export const updateDepartment = Effect.fn('departments.update')(function* (
   const authz = yield* AuthzService
   const audit = yield* AuditService
 
-  return yield* withDepartmentWriter(input.leaderUserId, (user, candidateId) =>
+  return yield* withDepartmentWriter(input.leaderUserIds, (user) =>
     Effect.gen(function* () {
       // 先校验目标部门，避免向无权操作的主体暴露候选人是否存在。
-      const before = yield* lockAccessibleDepartment(user, input.id, candidateId)
-      if (input.leaderUserId) {
-        yield* assertLeaderAccessible(user, candidateId, before.candidateDepartmentId)
-      }
-      const updated = yield* updateDepartmentRepo(input, user.id)
+      const before = yield* lockAccessibleDepartment(user, input.id)
+      const candidates = yield* accessibleLeaders(user, input.leaderUserIds)
+      const updated = yield* updateDepartmentRepo(input, user.id, before.leaders, candidates)
       if (!updated) {
         return yield* appError('NOT_FOUND', { resource: '组织部门' })
       }

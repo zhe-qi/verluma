@@ -52,12 +52,14 @@ type DbRead<A> = Effect.Effect<A, AppError, DbService>
 /** 归属查询、锁和写入均复用调用方事务。SQL 表达式可直接参与分页与行级过滤。 */
 export interface ScopeStrategy {
   readonly principalScopeSql: (userId: SQL) => {
-    readonly subtreeDeptIds: SQL<readonly string[]>
+    readonly subtreeDeptIds: SQL<Record<string, string[]>>
     readonly customDeptIds: SQL<Record<string, string[]>>
     readonly overrideDeptIds: SQL<string[]>
   }
   readonly membership: (userId: SQL) => {
     userDepartmentId: SQL<string | null>
+    userDepartmentIds: SQL<string[]>
+    userMemberships: SQL<{ id: string; code: string; name: string }[]>
     userDepartment: SQL<{ id: string; code: string; name: string } | null>
   }
   /** 返回指定 uuid[] 对应的单列用户 ID 集合，供范围过滤与受众关联复用。 */
@@ -69,14 +71,18 @@ export interface ScopeStrategy {
   readonly lockDepartments: (
     ids: readonly string[],
     activeOnly?: boolean,
-  ) => DbRead<{ id: string }[]>
+  ) => DbRead<{ id: string; name?: string }[]>
   readonly findActiveDepartmentsByCodes: (
     codes: readonly string[],
   ) => DbRead<{ id: string; code: string }[]>
   readonly lockDepartmentByCode: (code: string) => DbRead<{ id: string } | null>
   readonly loadRoleDepartments: (ids: readonly string[]) => DbRead<Map<string, string[]>>
   readonly setRoleDepartments: (roleId: string, ids: readonly string[]) => DbRead<void>
-  readonly setUserDepartment: (id: string, departmentId: string | null) => DbRead<void>
+  readonly setUserDepartments: (
+    id: string,
+    primaryId: string | null,
+    departmentIds: readonly string[],
+  ) => DbRead<void>
   readonly removeUsers: (ids: readonly string[]) => DbRead<void>
   readonly findVisibleDepartmentCandidates: (
     keyword: string,
@@ -120,7 +126,7 @@ interface DashboardMetrics {
     actualReads: number
   }>
   readonly recentNotices?: (
-    viewer: { userId: string; departmentId: string | null; roleIds: readonly string[] },
+    viewer: { userId: string; departmentIds: readonly string[]; roleIds: readonly string[] },
     limit: number,
   ) => DbRead<
     readonly {
@@ -209,6 +215,54 @@ export function moduleTasks<S = never>(manifest: ModuleManifest<S>) {
   return manifest.contributes?.tasks?.() ?? []
 }
 
+// 装配时拒绝模型、插件和协议入口冲突。动态路径有多个所有者时一律封闭。
+export function combineAuthContributions(
+  entries: readonly AuthContribution[],
+): AuthContribution | undefined {
+  if (!entries.length) {
+    return undefined
+  }
+  const plugins = entries.flatMap((entry) => entry.plugins)
+  const schemas = entries.flatMap((entry) => Object.entries(entry.schema))
+  const discoveryPaths = entries.flatMap((entry) => entry.discoveryPaths)
+  const protocolPaths = entries.flatMap((entry) => entry.protocolPaths)
+  const verifiers = entries.flatMap((entry) => (entry.verifier ? [entry.verifier] : []))
+  for (const keys of [
+    plugins.map((plugin) => plugin.id),
+    schemas.map(([key]) => key),
+    [...discoveryPaths, ...protocolPaths],
+  ]) {
+    if (new Set(keys).size !== keys.length) {
+      throw new Error('认证插件、模型或协议路径重复注册')
+    }
+  }
+  if (verifiers.length > 1) {
+    throw new Error('外部访问令牌验证器重复注册')
+  }
+  return {
+    plugins,
+    schema: Object.fromEntries(schemas),
+    discoveryPaths,
+    protocolPaths,
+    disabledPaths: [...new Set(entries.flatMap((entry) => entry.disabledPaths))],
+    route(path) {
+      let owner: ReturnType<AuthContribution['route']>
+      for (const entry of entries) {
+        const mode = entry.route(path)
+        if (mode) {
+          if (owner) {
+            return 'blocked'
+          }
+          owner = mode
+        }
+      }
+      return owner
+    },
+    adapt: (base, db) => entries.reduce((adapter, entry) => entry.adapt(adapter, db), base),
+    ...(verifiers[0] && { verifier: verifiers[0] }),
+  }
+}
+
 /** 同一用途或受众只能由一个模块负责，重复注册属于启动错误。 */
 export function createModuleRegistry(
   manifests: readonly {
@@ -221,9 +275,6 @@ export function createModuleRegistry(
 ) {
   const contributions = manifests.map((m) => m.contributes)
   const auth = contributions.flatMap((c) => (c?.auth ? [c.auth] : []))
-  if (auth.length > 1) {
-    throw new Error('认证扩展重复注册')
-  }
   const downloaders = new Map<ResourcePurpose, ResourceDownloader['download']>()
   for (const manifest of manifests) {
     for (const entry of manifest.contributes?.resourceDownloaders ?? []) {
@@ -266,7 +317,13 @@ export function createModuleRegistry(
     throw new Error('审批组织负责人重复注册')
   }
   return {
-    auth: auth[0],
+    auth: (env: AppEnv) =>
+      combineAuthContributions(
+        auth.flatMap((factory) => {
+          const extension = factory(env)
+          return extension ? [extension] : []
+        }),
+      ),
     approvalBusinessAdapters,
     approvalRequirement: approvalRequirements[0],
     approvalOrganization: approvalOrganizations[0],

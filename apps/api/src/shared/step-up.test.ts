@@ -73,3 +73,29 @@ it.effect('强验证不允许未绑定账号使用密码，挑战与单次凭证
     assert.strictEqual((yield* Effect.flip(readChallenge(ctx, challenge))).code, 'STEP_UP_INVALID')
   }).pipe(Effect.provide(testLayer)),
 )
+
+it.effect('无密码托管账号使用通行密钥或动态码，复验挑战不能跨托管状态使用', () =>
+  Effect.gen(function* () {
+    for (const enrolled of [false, true]) {
+      const managed = {
+        ...ctx,
+        user: { ...ctx.user!, enterpriseManaged: true, twoFactorEnabled: enrolled },
+      }
+      const error = yield* Effect.flip(
+        guardStepUp(managed, 'required', ['admin', 'users', 'assignRoles'], {}),
+      )
+      assert.strictEqual(error.stepUp?.method, enrolled ? 'totp' : 'passkey')
+      const challenge = error.stepUp!.challenge
+      assert.isTrue((yield* readChallenge(managed, challenge)).ticket.managed)
+      assert.strictEqual(
+        (yield* Effect.flip(
+          readChallenge(
+            { ...managed, user: { ...managed.user, enterpriseManaged: false } },
+            challenge,
+          ),
+        )).code,
+        'STEP_UP_INVALID',
+      )
+    }
+  }).pipe(Effect.provide(testLayer)),
+)

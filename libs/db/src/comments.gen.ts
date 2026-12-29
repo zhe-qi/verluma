@@ -8,6 +8,7 @@ import { authComments } from './schema/auth.comments.ts'
 import { dashboardComments } from './schema/dashboard.comments.ts'
 import { departmentsComments } from './schema/departments.comments.ts'
 import { dictsComments } from './schema/dicts.comments.ts'
+import { enterpriseIdentityComments } from './schema/enterprise-identity.comments.ts'
 import { enumComments } from './schema/enums.comments.ts'
 import { exportsComments } from './schema/exports.comments.ts'
 import { externalComments } from './schema/external.comments.ts'
@@ -34,6 +35,7 @@ export const commentDescriptors = [
   ...dashboardComments,
   ...departmentsComments,
   ...dictsComments,
+  ...enterpriseIdentityComments,
   ...enumComments,
   ...exportsComments,
   ...externalComments,

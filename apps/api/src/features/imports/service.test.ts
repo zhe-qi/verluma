@@ -647,7 +647,7 @@ describe('imports 服务失败路径与内容校验回归', () => {
             name: '续行测试',
             status: 'active',
             departmentId: null,
-            roleIds: [],
+            grants: [],
           })
           yield* commitImportRowRepo(lost!, record!, null)
         }),
@@ -1912,7 +1912,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接导入', () => {
         name: '导入测试',
         status: 'active',
         departmentId: null,
-        roleIds: [],
+        grants: [],
       })
       const error = yield* whileWriterHoldsLock(
         db.use((d) => d.insert(users).values({ id, username: id, name: '抢先写入', email })),

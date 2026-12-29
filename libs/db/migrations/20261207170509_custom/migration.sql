@@ -4,6 +4,11 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm;--> statement-breakpoint
 CREATE INDEX "user_live_search_idx" ON "user" USING gin ("name" gin_trgm_ops,"username" gin_trgm_ops,"email" gin_trgm_ops) WHERE "deleted_at" IS NULL;--> statement-breakpoint
 -- 强制 Opt-in RLS 表即使在表所有者角色下也受行级策略约束（Fail-Closed）。
 ALTER TABLE "rls_opt_in_records" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+-- module:enterprise-identity
+ALTER TABLE "enterprise_connectors" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "enterprise_identities" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "enterprise_sync_runs" FORCE ROW LEVEL SECURITY;--> statement-breakpoint
+-- endmodule
 CREATE OR REPLACE FUNCTION set_updated_at() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$
 BEGIN

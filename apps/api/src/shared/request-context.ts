@@ -8,20 +8,27 @@ interface AuthenticatedPrincipal {
   readonly email: string | null
   readonly name: string
   readonly username?: string | null
+  /** 默认写入归属。任职本身不产生操作权限。 */
   readonly departmentId: string | null
+  readonly departmentIds?: readonly string[]
   readonly departmentName?: string | null
   readonly isSuperAdmin: boolean
   readonly isDisabled: boolean
+  /** 由企业身份来源托管的账号不得使用本地口令通道。 */
+  readonly enterpriseManaged?: boolean
   /** 首次登录或管理员重置密码后强制修改密码；缺省视为无需强制修改 */
   readonly mustChangePassword?: boolean
   /** Better Auth 两步验证是否已开启；缺省视为未开启 */
   readonly twoFactorEnabled?: boolean
-  /** 只存一份归属部门子树。仅授予对应操作且范围为本部门及下级的角色可使用。 */
-  readonly subtreeDepartmentIds?: readonly string[]
   readonly roles: ReadonlyArray<{
     /** 角色不可变主键（UUIDv7），Cedar 实体 uid 唯一允许使用的标识符 */
     readonly id: string
     readonly code: string
+    /** 同一角色可有多条独立授权。子树只属于这条授权，不与其他任职共享。 */
+    readonly departmentId?: string | null
+    readonly source?: string
+    readonly sourceId?: string
+    readonly subtreeDepartmentIds?: readonly string[]
     readonly permissions: readonly Permission[]
     readonly dataScope: DataScopeType
     readonly customDepartmentIds: readonly string[]
@@ -39,6 +46,8 @@ export interface RequestContext {
   readonly userAgent: string | null
   readonly authMode: 'cookie' | 'bearer' | 'public'
   readonly sessionId: string | null
+  /** 管理端请求携带 Cookie，且没有可覆盖会话的 Authorization 头。 */
+  readonly cookieOnly?: boolean
   readonly stepUpProof?: string
   readonly user: AuthenticatedPrincipal | null
 }

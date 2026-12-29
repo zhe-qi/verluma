@@ -1,9 +1,14 @@
 import { Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 
+import type { AuthContribution } from '#infra/auth.layer'
 import { resolveActiveModules } from '@verluma/registry-plugin'
 
-import { createModuleRegistry, type ModuleManifest } from './module-manifest.ts'
+import {
+  combineAuthContributions,
+  createModuleRegistry,
+  type ModuleManifest,
+} from './module-manifest.ts'
 
 describe('模块扩展点', () => {
   const modules = [
@@ -11,6 +16,30 @@ describe('模块扩展点', () => {
     { id: 'a2a', deps: ['exports', 'dicts'] },
     { id: 'exports' },
   ]
+  it('认证扩展共存并隔离路由，重叠路径封闭，禁用的扩展不贡献模型和端点', () => {
+    const extension = (id: string): AuthContribution => ({
+      plugins: [{ id }],
+      schema: {},
+      disabledPaths: [],
+      discoveryPaths: [],
+      protocolPaths: [],
+      adapt: (base) => base,
+      route: (path) => (path === '/' + id || path === '/shared' ? 'public' : undefined),
+    })
+    const oauth = { ...extension('oauth2'), verifier: () => async () => null }
+    const identity = extension('enterprise')
+    const combined = combineAuthContributions([oauth, identity])!
+    expect(combined.route('/enterprise')).toBe('public')
+    expect(combined.route('/oauth2')).toBe('public')
+    expect(combined.route('/shared')).toBe('blocked')
+    expect(combined.route('/sign-in/username')).toBeUndefined()
+    expect(combined.verifier).toBe(oauth.verifier)
+    expect(combineAuthContributions([])).toBeUndefined()
+    expect(() => combineAuthContributions([identity, identity])).toThrow('重复注册')
+    expect(() =>
+      combineAuthContributions([oauth, { ...identity, verifier: oauth.verifier }]),
+    ).toThrow('验证器重复注册')
+  })
   it('按依赖顺序激活，普通切片可由其目录满足依赖', () => {
     expect(
       resolveActiveModules(modules, new Set(['gateway', 'a2a', 'exports', 'dicts'])).map(

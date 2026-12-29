@@ -49,7 +49,7 @@ describe('resolveDataScope 纯函数核心', () => {
     ).toEqual({ kind: 'DEPT_SET', departmentIds: visibleDepartmentIds, ownerId: MEMBER_ID })
   })
 
-  it('DEPT_ONLY 携带归属部门，缺少归属部门时退化为仅本人', () => {
+  it('DEPT_ONLY 使用明确授权，缺少适用部门时不生效', () => {
     expect(resolveDataScope(readActor(principal({ dataScope: 'DEPT_ONLY' })), 'user:read')).toEqual(
       {
         kind: 'DEPT',
@@ -62,10 +62,7 @@ describe('resolveDataScope 纯函数核心', () => {
         readActor(principal({ dataScope: 'DEPT_ONLY', departmentId: null })),
         'user:read',
       ),
-    ).toEqual({
-      kind: 'SELF',
-      ownerId: MEMBER_ID,
-    })
+    ).toEqual({ kind: 'NONE' })
   })
 
   it('SELF_ONLY 统一落到仅本人分支', () => {
@@ -282,7 +279,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
           id: MEMBER_ID,
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
-          permissions: ['user:read', 'user:write', 'role:write'],
+          permissions: ['user:read', 'user:write'],
         },
         { id: 'user-empty', isSuperAdmin: false, roles: [] },
       ),
@@ -294,7 +291,7 @@ describe('evaluateTargetUserAuthority 双向防越级纯函数', () => {
           id: MEMBER_ID,
           isSuperAdmin: false,
           dataScope: 'DEPT_AND_CHILDREN',
-          permissions: ['user:read', 'user:write', 'role:write'],
+          permissions: ['user:read', 'user:write'],
         },
         {
           id: 'user-junior',
@@ -656,7 +653,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
     id: MEMBER_ID,
     isSuperAdmin: false,
     dataScope: 'DEPT_AND_CHILDREN' as const,
-    permissions: ['user:read', 'user:write', 'role:write', 'role:read'] as const,
+    permissions: ['user:read', 'user:write'] as const,
     visibleDepartmentIds: [DEPT_A, DEPT_A1, DEPT_X, DEPT_LEAF_X],
     subtreeDepartmentIds: [DEPT_A, DEPT_A1],
   }
@@ -732,7 +729,7 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
     ).toBe(false)
   })
 
-  it('向 CUSTOM 可见部门用户授予 DEPT_ONLY / SELF_ONLY / 范围内 CUSTOM 放行，超范围拒绝', () => {
+  it('可转授可见部门的 DEPT_ONLY / SELF_ONLY，CUSTOM 必须作为独立授权', () => {
     expect(
       checkGrant(mixedActor, {
         dataScope: 'DEPT_ONLY',
@@ -760,6 +757,14 @@ describe('DEPT_AND_CHILDREN + CUSTOM 组合防提权与双向防越级边界', (
         permissions: ['user:read'],
         customDepartmentIds: [DEPT_X],
         targetDepartmentId: DEPT_X,
+      }).allowed,
+    ).toBe(false)
+    expect(
+      checkGrant(mixedActor, {
+        dataScope: 'CUSTOM',
+        permissions: ['user:read'],
+        customDepartmentIds: [DEPT_X],
+        targetDepartmentId: null,
       }),
     ).toEqual({ allowed: true })
     expect(

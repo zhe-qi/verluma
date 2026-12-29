@@ -27,6 +27,7 @@ import {
   assignRoleMembers,
   createRole,
   getRoleById,
+  listRoleMembers,
   removeRole,
   removeRoleMembers,
   updateRole,
@@ -103,6 +104,94 @@ describe('内置角色的授权配置保护（PGlite）', () => {
             assert.deepStrictEqual(yield* getRoleById(id), before)
           }
         }
+      }),
+    ),
+  )
+
+  it.effect('角色反向管理去重并只移除独立手动授权，已绑定角色不能事后扩大部门授权', () =>
+    runAs(
+      superAdmin,
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const id = randomUUID()
+        const userId = SEED_IDS.userMember
+        const departmentId = SEED_IDS.deptRd
+        yield* db.use((d) =>
+          d.insert(roles).values({
+            id,
+            code: 'local_reader',
+            name: '多来源部门角色',
+            permissions: ['user:read'],
+          }),
+        )
+        yield* db.use((d) =>
+          d.insert(userRoles).values([
+            { userId, roleId: id },
+            { userId, roleId: id, departmentId },
+            {
+              userId,
+              roleId: id,
+              departmentId,
+              source: 'dingtalk',
+              sourceId: 'rule-a',
+              expiresAt: sql`now()+interval '1 hour'`,
+            },
+          ]),
+        )
+        const principal = (yield* loadPrincipalFromDb(userId))!
+        const grants = principal.roles.filter((role) => role.id === id)
+        if (!hasDepartmentScope) {
+          // 裁剪后数据库即使保留了手动和外部部门授权，主体也只能使用独立的账号授权。
+          assert.deepEqual(principal.departmentIds, [])
+          assert.deepEqual(
+            grants.map((grant) => grant.departmentId),
+            [null],
+          )
+          return
+        }
+        assert.equal(grants.length, 3)
+        const list = listRoleMembers({
+          id,
+          page: 1,
+          pageSize: 1,
+          sortBy: 'assignedAt',
+          sortOrder: 'asc',
+        })
+        assert.equal((yield* list).pagination.total, 1)
+        assert.isTrue((yield* list).items[0]?.hasManualGlobalGrant)
+        assert.equal(yield* lockRoleMembersRepo(id, superAdmin.id), `{${userId}}`)
+        assert.equal(
+          (yield* Effect.flip(updateRole({ id, dataScope: 'DEPT_ONLY' }))).code,
+          'UNPROCESSABLE_ENTITY',
+        )
+        assert.equal((yield* removeRoleMembers({ id, userIds: [userId] })).removedCount, 1)
+        assert.equal((yield* list).pagination.total, 1)
+        assert.isFalse((yield* list).items[0]?.hasManualGlobalGrant)
+        assert.equal(yield* db.use((d) => d.$count(userRoles, eq(userRoles.roleId, id))), 2)
+        const previous = yield* updateRole({ id, dataScope: 'DEPT_ONLY' })
+        for (const patch of [
+          { dataScope: 'ALL' },
+          { dataScope: 'CUSTOM', customDepartmentIds: [departmentId] },
+          { permissions: ['user:read', 'role:write'] },
+          {
+            scopeOverrides: [
+              { permission: 'user:read', dataScope: 'ALL', customDepartmentIds: [] },
+            ],
+          },
+          {
+            scopeOverrides: [
+              { permission: 'user:read', dataScope: 'CUSTOM', customDepartmentIds: [departmentId] },
+            ],
+          },
+        ] satisfies Omit<UpdateRoleInput, 'id'>[]) {
+          const error = yield* Effect.flip(updateRole({ id, ...patch }))
+          assert.equal(error.code, 'UNPROCESSABLE_ENTITY')
+          assert.deepEqual(yield* getRoleById(id), previous)
+        }
+        assert.equal(
+          (yield* Effect.flip(assignRoleMembers({ id, userIds: [userId] }))).code,
+          'FORBIDDEN',
+        )
       }),
     ),
   )

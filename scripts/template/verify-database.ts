@@ -23,10 +23,17 @@ const verify = Effect.gen(function* () {
       "select tablename from pg_tables where schemaname = 'public' order by tablename",
     )
     assert.deepEqual(rows.map((row) => row.tablename).sort(), JSON.parse(process.argv[2] ?? 'null'))
-    const rls = await pg.query(
-      "select relrowsecurity, relforcerowsecurity from pg_class where oid = 'public.rls_opt_in_records'::regclass",
+    const tenantTables = [
+      'rls_opt_in_records',
+      ...rows.map(({ tablename }) => tablename).filter((name) => name.startsWith('enterprise_')),
+    ]
+    const rls = await pg.query<{ relname: string }>(
+      `select relname from pg_class
+       where relnamespace = 'public'::regnamespace and relname = any($1::text[])
+       and relrowsecurity and relforcerowsecurity`,
+      [tenantTables],
     )
-    assert.deepEqual(rls.rows, [{ relrowsecurity: true, relforcerowsecurity: true }])
+    assert.deepEqual(new Set(rls.rows.map(({ relname }) => relname)), new Set(tenantTables))
     const missing = await pg.query(
       `
     select c.table_name from information_schema.columns c

@@ -113,6 +113,16 @@ const EnvObjectSchema = z.object({
   // Better Auth
   BETTER_AUTH_SECRET: z.string().min(32, 'BETTER_AUTH_SECRET 长度不得少于 32 位'),
   BETTER_AUTH_URL: z.url(),
+  // 未配置时允许仅使用本地认证。企业同步必须同时配置两项。
+  ENTERPRISE_SYNC_CONFIG_FILE: z.string().trim().min(1).optional(),
+  ENTERPRISE_GRANT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .max(86400 * 30)
+    .optional(),
+  ENTERPRISE_SYNC_BATCH_SIZE: z.coerce.number().int().positive().max(500).default(100),
+  ENTERPRISE_EXPANSION_THRESHOLD: z.coerce.number().int().positive().optional(),
   AUTH_2FA_POLICY: z.enum(['optional', 'super-admin', 'all']).default('optional'),
   AUTH_2FA_ROLES: z
     .string()

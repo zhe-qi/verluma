@@ -15,6 +15,7 @@ import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope'
 import { appError } from '#shared/errors'
+import { authorityDigest } from '#shared/proposal-digest'
 import { CurrentRequestContext } from '#shared/request-context'
 import type { VerifyUserSelectionInputSchema } from '@verluma/contract'
 
@@ -80,6 +81,7 @@ export const startUserSelection = Effect.fn('ai.startUserSelection')(
       return yield* changed()
     }
     const state: SelectionState = {
+      authorityHash: authorityDigest(actor),
       activeLimitMs: env.AI_STREAM_TIMEOUT_MS,
       type: 'disabledUsers',
       departmentId,
@@ -130,6 +132,7 @@ export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(
         const state = selectionStateSchema.safeParse(row.state).data
         if (
           !state ||
+          state.authorityHash !== authorityDigest(actor) ||
           state.departmentId !== input.departmentId ||
           Temporal.Instant.compare(row.expiresAt, yield* currentInstant) <= 0 ||
           digestAiModelProjection(sortedIds) !== state.digest

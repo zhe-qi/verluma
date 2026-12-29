@@ -7,6 +7,7 @@ import { adminContract } from '@verluma/contract'
 import * as ai from './ai.absent'
 import * as approvals from './approvals.absent'
 import * as departments from './departments.absent'
+import * as enterpriseIdentity from './enterprise-identity.absent'
 import * as exportsModule from './exports.absent'
 import { exportListKeys } from './exports.gen'
 import * as externalNotices from './external-notices.absent'
@@ -63,6 +64,20 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
   expect(departments.installed).toBe(false)
   expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
+  expect(enterpriseIdentity.enterpriseIdentityNavItems()).toEqual([])
+  expect(enterpriseIdentity.enterpriseStepUpLabels).toEqual([])
+  const completeLogin = vi.fn<() => Promise<void>>()
+  expect(
+    enterpriseIdentity.EnterpriseLogin({
+      disabled: false,
+      onPending: apply,
+      onComplete: completeLogin,
+    }),
+  ).toBeNull()
+  expect(completeLogin).not.toHaveBeenCalled()
+  expect(apply).not.toHaveBeenCalled()
+  expect(enterpriseIdentity.managedSignInLabel()).toBe('')
+  expect(enterpriseIdentity.managedEnrollHint()).toBe('')
   expect(exportsModule.taskCenterPermissions).toEqual([])
   expect(exportsModule.resolveTaskCenterTab).toThrow('轻量模式')
   expect(exportsModule.UserExportButton({ onClick: apply })).toBeNull()
@@ -109,6 +124,7 @@ it('只为已安装的管理台页面注册可预加载的标签路由', () => {
     ['approvals', '/approval-flow'],
     ['approvals', '/approvals'],
     ['departments', '/system/departments'],
+    ['enterpriseIdentity', '/system/enterprise-identity'],
     ['ai', '/ai-agent'],
     ['ai', '/audit/ai'],
     ['ops', '/system/webhooks'],

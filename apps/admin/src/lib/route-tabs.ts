@@ -10,6 +10,8 @@ declare module '@tanstack/react-router' {
   }
 
   interface StaticDataRouteOption {
+    /** 含未保存草稿或一次性凭据的页面，仅在该标签激活时挂载。 */
+    activeOnly?: boolean
     standalonePage?: {
       parentPath: string
       title: () => string

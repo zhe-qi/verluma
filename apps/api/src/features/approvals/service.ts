@@ -255,7 +255,7 @@ const recipients = Effect.fnUntraced(function* (
   const repo = yield* repository
   const assignment = config.assignment
   if (assignment.kind === 'role') {
-    return (yield* repo.rolePeople(config.role, only)).map((row) => row.id)
+    return [...new Set((yield* repo.rolePeople(config.role, only)).map((row) => row.id))]
   }
   const ids =
     assignment.kind === 'people'

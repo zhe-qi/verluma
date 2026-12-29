@@ -61,6 +61,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       for (const key of Object.keys(messages)) {
         if (
           (!selected.has('printing') && key.startsWith('printing_')) ||
+          (!selected.has('enterprise-identity') &&
+            (key === 'nav_enterprise_identity' || key.startsWith('enterprise_identity_'))) ||
           (!selected.has('external') && key.startsWith('oauth_'))
         ) {
           delete messages[key]
@@ -85,6 +87,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'scripts/deploy/bundle.mjs':
     case 'scripts/deploy/verify.mjs':
     case 'scripts/docker/smoke-api.ts':
+    case 'scripts/template/initial-guards.sql':
     case 'scripts/verify/test-impact.ts':
     case 'scripts/verify/verify.ts':
       return Buffer.from(
@@ -92,7 +95,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
           .toString('utf8')
           .replaceAll('\r\n', '\n')
           .replace(
-            /^[ \t]*(?:#|\/\/) module:([a-z-]+)\n([\s\S]*?)^[ \t]*(?:#|\/\/) endmodule\n?/gm,
+            /^[ \t]*(?:#|\/\/|--) module:([a-z-]+)\n([\s\S]*?)^[ \t]*(?:#|\/\/|--) endmodule\n?/gm,
             (_match, id, body) => (selected.has(id) ? body : ''),
           ),
       )

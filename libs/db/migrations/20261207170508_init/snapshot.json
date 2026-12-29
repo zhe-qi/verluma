@@ -826,7 +826,8 @@
         "e|tbl|public.user_roles",
         "n|rel|public.user_roles",
         "n|type|public.user_roles",
-        "n|rel|public.user_roles_pk"
+        "n|rel|public.user_roles_pkey",
+        "n|rel|public.user_roles_grant_uq"
       ],
       "reads": [
         "n|sch|public"
@@ -916,6 +917,25 @@
       "statementTarget": [
         "table",
         "public",
+        "department_leaders"
+      ],
+      "writes": [
+        "s|tbl|public.department_leaders",
+        "n|tbl|public.department_leaders",
+        "e|tbl|public.department_leaders",
+        "n|rel|public.department_leaders",
+        "n|type|public.department_leaders",
+        "n|rel|public.department_leaders_pk"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
         "departments"
       ],
       "writes": [
@@ -963,7 +983,7 @@
         "e|tbl|public.user_departments",
         "n|rel|public.user_departments",
         "n|type|public.user_departments",
-        "n|rel|public.user_departments_pkey"
+        "n|rel|public.user_departments_pk"
       ],
       "reads": [
         "n|sch|public"
@@ -1007,6 +1027,68 @@
       "reads": [
         "n|sch|public",
         "n|enum|public.record_status"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_connectors"
+      ],
+      "writes": [
+        "s|tbl|public.enterprise_connectors",
+        "n|tbl|public.enterprise_connectors",
+        "e|tbl|public.enterprise_connectors",
+        "n|rel|public.enterprise_connectors",
+        "n|type|public.enterprise_connectors",
+        "n|rel|public.enterprise_connectors_pkey",
+        "n|rel|public.enterprise_connectors_tenant_id_uq",
+        "n|rel|public.enterprise_connectors_app_uq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_identities"
+      ],
+      "writes": [
+        "s|tbl|public.enterprise_identities",
+        "n|tbl|public.enterprise_identities",
+        "e|tbl|public.enterprise_identities",
+        "n|rel|public.enterprise_identities",
+        "n|type|public.enterprise_identities",
+        "n|rel|public.enterprise_identities_pkey",
+        "n|rel|public.enterprise_identities_subject_uq",
+        "n|rel|public.enterprise_identities_account_uq"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_sync_runs"
+      ],
+      "writes": [
+        "s|tbl|public.enterprise_sync_runs",
+        "n|tbl|public.enterprise_sync_runs",
+        "e|tbl|public.enterprise_sync_runs",
+        "n|rel|public.enterprise_sync_runs",
+        "n|type|public.enterprise_sync_runs",
+        "n|rel|public.enterprise_sync_runs_pkey",
+        "n|rel|public.enterprise_sync_runs_version_uq"
+      ],
+      "reads": [
+        "n|sch|public"
       ]
     },
     {
@@ -2547,6 +2629,26 @@
         "index",
         "public",
         "user_roles",
+        "user_roles_department_idx"
+      ],
+      "writes": [
+        "s|idx|public.user_roles_department_idx",
+        "n|idx|public.user_roles_department_idx",
+        "e|idx|public.user_roles_department_idx",
+        "n|rel|public.user_roles_department_idx"
+      ],
+      "reads": [
+        "n|tbl|public.user_roles",
+        "n|sch|public",
+        "n|col|public.user_roles.department_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "user_roles",
         "user_roles_role_id_idx"
       ],
       "writes": [
@@ -2729,6 +2831,26 @@
       "statementTarget": [
         "index",
         "public",
+        "department_leaders",
+        "department_leaders_user_id_idx"
+      ],
+      "writes": [
+        "s|idx|public.department_leaders_user_id_idx",
+        "n|idx|public.department_leaders_user_id_idx",
+        "e|idx|public.department_leaders_user_id_idx",
+        "n|rel|public.department_leaders_user_id_idx"
+      ],
+      "reads": [
+        "n|tbl|public.department_leaders",
+        "n|sch|public",
+        "n|col|public.department_leaders.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
         "departments",
         "departments_code_active_uq"
       ],
@@ -2762,26 +2884,6 @@
         "n|tbl|public.departments",
         "n|sch|public",
         "n|col|public.departments.parent_id"
-      ]
-    },
-    {
-      "statementType": "create_index",
-      "statementTarget": [
-        "index",
-        "public",
-        "departments",
-        "departments_leader_user_id_idx"
-      ],
-      "writes": [
-        "s|idx|public.departments_leader_user_id_idx",
-        "n|idx|public.departments_leader_user_id_idx",
-        "e|idx|public.departments_leader_user_id_idx",
-        "n|rel|public.departments_leader_user_id_idx"
-      ],
-      "reads": [
-        "n|tbl|public.departments",
-        "n|sch|public",
-        "n|col|public.departments.leader_user_id"
       ]
     },
     {
@@ -2865,6 +2967,26 @@
         "n|tbl|public.role_departments",
         "n|sch|public",
         "n|col|public.role_departments.department_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "user_departments",
+        "user_departments_primary_uq"
+      ],
+      "writes": [
+        "s|idx|public.user_departments_primary_uq",
+        "n|idx|public.user_departments_primary_uq",
+        "e|idx|public.user_departments_primary_uq",
+        "n|rel|public.user_departments_primary_uq"
+      ],
+      "reads": [
+        "n|tbl|public.user_departments",
+        "n|sch|public",
+        "n|col|public.user_departments.user_id"
       ]
     },
     {
@@ -2968,6 +3090,46 @@
         "n|sch|public",
         "n|col|public.dict_types.status",
         "n|col|public.dict_types.sort_order"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "enterprise_identities",
+        "enterprise_identities_user_idx"
+      ],
+      "writes": [
+        "s|idx|public.enterprise_identities_user_idx",
+        "n|idx|public.enterprise_identities_user_idx",
+        "e|idx|public.enterprise_identities_user_idx",
+        "n|rel|public.enterprise_identities_user_idx"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_identities",
+        "n|sch|public",
+        "n|col|public.enterprise_identities.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "enterprise_sync_runs",
+        "enterprise_sync_runs_actor_idx"
+      ],
+      "writes": [
+        "s|idx|public.enterprise_sync_runs_actor_idx",
+        "n|idx|public.enterprise_sync_runs_actor_idx",
+        "e|idx|public.enterprise_sync_runs_actor_idx",
+        "n|rel|public.enterprise_sync_runs_actor_idx"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_sync_runs",
+        "n|sch|public",
+        "n|col|public.enterprise_sync_runs.actor_id"
       ]
     },
     {
@@ -5430,6 +5592,52 @@
       "statementTarget": [
         "table",
         "public",
+        "department_leaders"
+      ],
+      "writes": [
+        "s|fk|public.department_leaders.department_leaders_department_id_departments_id_fkey",
+        "n|fk|public.department_leaders.department_leaders_department_id_departments_id_fkey",
+        "e|fk|public.department_leaders.department_leaders_department_id_departments_id_fkey",
+        "n|con|public.department_leaders.department_leaders_department_id_departments_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.department_leaders",
+        "n|sch|public",
+        "n|tbl|public.departments",
+        "n|sch|public",
+        "n|col|public.department_leaders.department_id",
+        "n|col|public.departments.id",
+        "e|uniqueness|public.departments.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "department_leaders"
+      ],
+      "writes": [
+        "s|fk|public.department_leaders.department_leaders_user_id_user_id_fkey",
+        "n|fk|public.department_leaders.department_leaders_user_id_user_id_fkey",
+        "e|fk|public.department_leaders.department_leaders_user_id_user_id_fkey",
+        "n|con|public.department_leaders.department_leaders_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.department_leaders",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.department_leaders.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "departments"
       ],
       "writes": [
@@ -5561,6 +5769,102 @@
         "n|col|public.dict_items.dict_type_id",
         "n|col|public.dict_types.id",
         "e|uniqueness|public.dict_types.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_identities"
+      ],
+      "writes": [
+        "s|fk|public.enterprise_identities.enterprise_identities_user_id_user_id_fkey",
+        "n|fk|public.enterprise_identities.enterprise_identities_user_id_user_id_fkey",
+        "e|fk|public.enterprise_identities.enterprise_identities_user_id_user_id_fkey",
+        "n|con|public.enterprise_identities.enterprise_identities_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_identities",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.enterprise_identities.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_identities"
+      ],
+      "writes": [
+        "s|fk|public.enterprise_identities.enterprise_identities_05ouLov0ZUvz_fkey",
+        "n|fk|public.enterprise_identities.enterprise_identities_05ouLov0ZUvz_fkey",
+        "e|fk|public.enterprise_identities.enterprise_identities_05ouLov0ZUvz_fkey",
+        "n|con|public.enterprise_identities.enterprise_identities_05ouLov0ZUvz_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_identities",
+        "n|sch|public",
+        "n|tbl|public.enterprise_connectors",
+        "n|sch|public",
+        "n|col|public.enterprise_identities.tenant_id",
+        "n|col|public.enterprise_identities.connector_id",
+        "n|col|public.enterprise_connectors.tenant_id",
+        "n|col|public.enterprise_connectors.id",
+        "e|uniqueness|public.enterprise_connectors.id.tenant_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_sync_runs"
+      ],
+      "writes": [
+        "s|fk|public.enterprise_sync_runs.enterprise_sync_runs_actor_id_user_id_fkey",
+        "n|fk|public.enterprise_sync_runs.enterprise_sync_runs_actor_id_user_id_fkey",
+        "e|fk|public.enterprise_sync_runs.enterprise_sync_runs_actor_id_user_id_fkey",
+        "n|con|public.enterprise_sync_runs.enterprise_sync_runs_actor_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_sync_runs",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.enterprise_sync_runs.actor_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_sync_runs"
+      ],
+      "writes": [
+        "s|fk|public.enterprise_sync_runs.enterprise_sync_runs_cplviylCBPll_fkey",
+        "n|fk|public.enterprise_sync_runs.enterprise_sync_runs_cplviylCBPll_fkey",
+        "e|fk|public.enterprise_sync_runs.enterprise_sync_runs_cplviylCBPll_fkey",
+        "n|con|public.enterprise_sync_runs.enterprise_sync_runs_cplviylCBPll_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_sync_runs",
+        "n|sch|public",
+        "n|tbl|public.enterprise_connectors",
+        "n|sch|public",
+        "n|col|public.enterprise_sync_runs.tenant_id",
+        "n|col|public.enterprise_sync_runs.connector_id",
+        "n|col|public.enterprise_connectors.tenant_id",
+        "n|col|public.enterprise_connectors.id",
+        "e|uniqueness|public.enterprise_connectors.id.tenant_id"
       ]
     },
     {
@@ -6258,6 +6562,60 @@
       "statementTarget": [
         "table",
         "public",
+        "enterprise_connectors"
+      ],
+      "writes": [
+        "s|pol|public.enterprise_connectors.enterprise_connectors_tenant_isolation",
+        "n|pol|public.enterprise_connectors.enterprise_connectors_tenant_isolation",
+        "e|pol|public.enterprise_connectors.enterprise_connectors_tenant_isolation"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_connectors",
+        "n|sch|public",
+        "e|rls|public.enterprise_connectors"
+      ]
+    },
+    {
+      "statementType": "create_policy",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_identities"
+      ],
+      "writes": [
+        "s|pol|public.enterprise_identities.enterprise_identities_tenant_isolation",
+        "n|pol|public.enterprise_identities.enterprise_identities_tenant_isolation",
+        "e|pol|public.enterprise_identities.enterprise_identities_tenant_isolation"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_identities",
+        "n|sch|public",
+        "e|rls|public.enterprise_identities"
+      ]
+    },
+    {
+      "statementType": "create_policy",
+      "statementTarget": [
+        "table",
+        "public",
+        "enterprise_sync_runs"
+      ],
+      "writes": [
+        "s|pol|public.enterprise_sync_runs.enterprise_sync_runs_tenant_isolation",
+        "n|pol|public.enterprise_sync_runs.enterprise_sync_runs_tenant_isolation",
+        "e|pol|public.enterprise_sync_runs.enterprise_sync_runs_tenant_isolation"
+      ],
+      "reads": [
+        "n|tbl|public.enterprise_sync_runs",
+        "n|sch|public",
+        "e|rls|public.enterprise_sync_runs"
+      ]
+    },
+    {
+      "statementType": "create_policy",
+      "statementTarget": [
+        "table",
+        "public",
         "rls_opt_in_records"
       ],
       "writes": [
@@ -6431,6 +6789,12 @@
     },
     {
       "schema": "public",
+      "name": "department_leaders",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
       "name": "departments",
       "isRlsEnabled": false,
       "entityType": "tables"
@@ -6457,6 +6821,24 @@
       "schema": "public",
       "name": "dict_types",
       "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "enterprise_connectors",
+      "isRlsEnabled": true,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "enterprise_identities",
+      "isRlsEnabled": true,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "enterprise_sync_runs",
+      "isRlsEnabled": true,
       "entityType": "tables"
     },
     {
@@ -9522,6 +9904,71 @@
     {
       "schema": "public",
       "table": "user_roles",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
+      "name": "expires_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
+      "name": "source",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'manual'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
+      "name": "source_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'manual'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
       "name": "user_id",
       "type": "uuid",
       "typeSchema": null,
@@ -9658,6 +10105,19 @@
       "notNull": true,
       "dimensions": 0,
       "default": "'active'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user",
+      "name": "enterprise_managed",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -10054,6 +10514,32 @@
     },
     {
       "schema": "public",
+      "table": "department_leaders",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "department_leaders",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
       "table": "departments",
       "name": "id",
       "type": "uuid",
@@ -10210,19 +10696,6 @@
     },
     {
       "schema": "public",
-      "table": "departments",
-      "name": "leader_user_id",
-      "type": "uuid",
-      "typeSchema": null,
-      "notNull": false,
-      "dimensions": 0,
-      "default": null,
-      "generated": null,
-      "identity": null,
-      "entityType": "columns"
-    },
-    {
-      "schema": "public",
       "table": "role_departments",
       "name": "role_id",
       "type": "uuid",
@@ -10282,6 +10755,19 @@
       "notNull": true,
       "dimensions": 0,
       "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "user_departments",
+      "name": "is_primary",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "true",
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -10620,6 +11106,331 @@
       "notNull": true,
       "dimensions": 0,
       "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "tenant_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "platform",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "enterprise_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "app_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "credentials",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "version",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "last_success_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "tenant_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "connector_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "subject_type",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "subject_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "department_ids",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "verified_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "tenant_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "connector_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "version",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "actor_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "state",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "report",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -14358,6 +15169,19 @@
     {
       "schema": "public",
       "table": "proposals",
+      "name": "authority_hash",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "proposals",
       "name": "source",
       "type": "text",
       "typeSchema": null,
@@ -16727,6 +17551,26 @@
     {
       "schema": "public",
       "table": "user_roles",
+      "name": "user_roles_department_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "department_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"department_id\" is not null",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "user_roles",
       "name": "user_roles_role_id_idx",
       "nameExplicit": true,
       "columns": [
@@ -16927,6 +17771,26 @@
     },
     {
       "schema": "public",
+      "table": "department_leaders",
+      "name": "department_leaders_user_id_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "departments",
       "name": "departments_code_active_uq",
       "nameExplicit": true,
@@ -16961,26 +17825,6 @@
       ],
       "isUnique": false,
       "where": null,
-      "with": "",
-      "method": "btree",
-      "entityType": "indexes"
-    },
-    {
-      "schema": "public",
-      "table": "departments",
-      "name": "departments_leader_user_id_idx",
-      "nameExplicit": true,
-      "columns": [
-        {
-          "value": "leader_user_id",
-          "isExpression": false,
-          "asc": true,
-          "nullsFirst": false,
-          "opclass": null
-        }
-      ],
-      "isUnique": false,
-      "where": "\"leader_user_id\" IS NOT NULL",
       "with": "",
       "method": "btree",
       "entityType": "indexes"
@@ -17085,6 +17929,26 @@
       ],
       "isUnique": false,
       "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "user_departments",
+      "name": "user_departments_primary_uq",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"is_primary\"",
       "with": "",
       "method": "btree",
       "entityType": "indexes"
@@ -17198,6 +18062,46 @@
         },
         {
           "value": "sort_order",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_user_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_actor_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "actor_id",
           "isExpression": false,
           "asc": true,
           "nullsFirst": false,
@@ -19673,6 +20577,40 @@
     },
     {
       "schema": "public",
+      "table": "department_leaders",
+      "name": "department_leaders_department_id_departments_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "department_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "departments",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "department_leaders",
+      "name": "department_leaders_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "departments",
       "name": "departments_parent_id_departments_id_fkey",
       "nameExplicit": false,
@@ -19771,6 +20709,78 @@
       ],
       "onUpdate": "NO ACTION",
       "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_05ouLov0ZUvz_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id",
+        "connector_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "enterprise_connectors",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_actor_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "actor_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_cplviylCBPll_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "tenant_id",
+        "connector_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "enterprise_connectors",
+      "columnsTo": [
+        "tenant_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
       "entityType": "fks"
     },
     {
@@ -20329,11 +21339,11 @@
     },
     {
       "schema": "public",
-      "table": "user_roles",
-      "name": "user_roles_pk",
+      "table": "department_leaders",
+      "name": "department_leaders_pk",
       "columns": [
-        "user_id",
-        "role_id"
+        "department_id",
+        "user_id"
       ],
       "nameExplicit": true,
       "entityType": "pks"
@@ -20344,6 +21354,17 @@
       "name": "role_departments_pk",
       "columns": [
         "role_id",
+        "department_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "user_departments",
+      "name": "user_departments_pk",
+      "columns": [
+        "user_id",
         "department_id"
       ],
       "nameExplicit": true,
@@ -20555,6 +21576,16 @@
     },
     {
       "schema": "public",
+      "table": "user_roles",
+      "name": "user_roles_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "user",
       "name": "user_pkey",
       "columns": [
@@ -20605,16 +21636,6 @@
     },
     {
       "schema": "public",
-      "table": "user_departments",
-      "name": "user_departments_pkey",
-      "columns": [
-        "user_id"
-      ],
-      "nameExplicit": false,
-      "entityType": "pks"
-    },
-    {
-      "schema": "public",
       "table": "dict_items",
       "name": "dict_items_pkey",
       "columns": [
@@ -20627,6 +21648,36 @@
       "schema": "public",
       "table": "dict_types",
       "name": "dict_types_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "enterprise_connectors_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_pkey",
       "columns": [
         "id"
       ],
@@ -20986,6 +22037,21 @@
     },
     {
       "schema": "public",
+      "table": "user_roles",
+      "name": "user_roles_grant_uq",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "role_id",
+        "department_id",
+        "source",
+        "source_id"
+      ],
+      "nullsNotDistinct": true,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "workbench_versions",
       "name": "workbench_versions_request_uq",
       "nameExplicit": true,
@@ -21004,6 +22070,72 @@
       "columns": [
         "user_id",
         "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "enterprise_connectors_tenant_id_uq",
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "enterprise_connectors_app_uq",
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "platform",
+        "enterprise_id",
+        "app_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_subject_uq",
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "connector_id",
+        "subject_type",
+        "subject_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_account_uq",
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "connector_id",
+        "user_id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_version_uq",
+      "nameExplicit": true,
+      "columns": [
+        "tenant_id",
+        "connector_id",
+        "version"
       ],
       "nullsNotDistinct": false,
       "entityType": "uniques"
@@ -21251,6 +22383,45 @@
       "name": "webhook_events_attempts_non_negative",
       "value": "\"attempts\" >= 0",
       "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_connectors",
+      "name": "enterprise_connectors_tenant_isolation",
+      "as": "PERMISSIVE",
+      "for": "ALL",
+      "roles": [
+        "public"
+      ],
+      "using": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "withCheck": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "entityType": "policies"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_identities",
+      "name": "enterprise_identities_tenant_isolation",
+      "as": "PERMISSIVE",
+      "for": "ALL",
+      "roles": [
+        "public"
+      ],
+      "using": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "withCheck": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "entityType": "policies"
+    },
+    {
+      "schema": "public",
+      "table": "enterprise_sync_runs",
+      "name": "enterprise_sync_runs_tenant_isolation",
+      "as": "PERMISSIVE",
+      "for": "ALL",
+      "roles": [
+        "public"
+      ],
+      "using": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "withCheck": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
+      "entityType": "policies"
     },
     {
       "schema": "public",

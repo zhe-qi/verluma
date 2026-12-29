@@ -3,8 +3,8 @@ import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
 
 import { checkGrant, checkTarget, readActor, type ReadFixture } from '#testing/scope-fixtures'
-import { ALL_PERMISSIONS } from '@verluma/authz/actions'
 import { type DataScopeType } from '@verluma/contract/enums'
+import { DEPARTMENT_PERMISSIONS } from '@verluma/contract/permissions'
 
 import {
   DATA_SCOPE_RANK,
@@ -21,7 +21,7 @@ const DATA_SCOPES = [
   'SELF_ONLY',
 ] as const satisfies readonly DataScopeType[]
 
-const permissionArb = fc.constantFrom(...ALL_PERMISSIONS)
+const permissionArb = fc.constantFrom(...DEPARTMENT_PERMISSIONS)
 const permissionsArb = fc.array(permissionArb, { maxLength: 5 })
 
 const principalArb = fc.record({
@@ -82,11 +82,16 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('任意主体对本人归属行恒可见（列表与单行共享同一真理源）', async () => {
+  it('有有效授权才能命中本人归属行（列表与单行共享同一真理源）', async () => {
     await fc.assert(
       fc.property(principalArb, (principal) => {
+        const authorized =
+          principal.isSuperAdmin ||
+          ((principal.dataScope !== 'DEPT_ONLY' || !!principal.departmentId) &&
+            (principal.dataScope !== 'DEPT_AND_CHILDREN' ||
+              principal.visibleDepartmentIds.length > 0))
         expect(canAccessRow(readActor(principal), 'user:read', { ownerId: principal.id })).toBe(
-          true,
+          authorized,
         )
       }),
     )
@@ -122,7 +127,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
     )
   })
 
-  it('DEPT_ONLY 携带部门时恰放行本部门，缺部门时退化为仅本人', async () => {
+  it('DEPT_ONLY 携带部门时恰放行本部门，缺适用部门时无授权', async () => {
     await fc.assert(
       fc.property(fc.uuid(), fc.uuid(), (id, departmentId) => {
         const withDepartment: ReadFixture = {
@@ -143,7 +148,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
         expect(canAccessRow(readActor(withoutDepartment), 'user:read', { departmentId })).toBe(
           false,
         )
-        expect(canAccessRow(readActor(withoutDepartment), 'user:read', { ownerId: id })).toBe(true)
+        expect(canAccessRow(readActor(withoutDepartment), 'user:read', { ownerId: id })).toBe(false)
       }),
     )
   })
@@ -301,6 +306,7 @@ describe('scope-sql 数据权限纯函数（property-based）', () => {
           scopeOk = input.targetDepartmentId !== null && subtreeSet.has(input.targetDepartmentId)
         } else if (input.targetScope === 'CUSTOM') {
           scopeOk =
+            input.targetDepartmentId === null &&
             input.customTargetDepts.length > 0 &&
             input.customTargetDepts.every((deptId) => visibleSet.has(deptId))
         } else if (input.targetScope === 'DEPT_ONLY') {

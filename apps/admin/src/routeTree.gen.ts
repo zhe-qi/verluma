@@ -29,6 +29,7 @@ import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedSystemAuditLogsRouteImport } from './routes/_authenticated/system/audit-logs'
 import { Route as AuthenticatedSystemDepartmentsRouteImport } from './routes/_authenticated/system/departments'
 import { Route as AuthenticatedSystemDictsRouteImport } from './routes/_authenticated/system/dicts'
+import { Route as AuthenticatedSystemEnterpriseIdentityRouteImport } from './routes/_authenticated/system/enterprise-identity'
 import { Route as AuthenticatedSystemExportsRouteImport } from './routes/_authenticated/system/exports'
 import { Route as AuthenticatedSystemNoticesRouteImport } from './routes/_authenticated/system/notices'
 import { Route as AuthenticatedSystemOpsMonitorRouteImport } from './routes/_authenticated/system/ops-monitor'
@@ -144,6 +145,12 @@ const AuthenticatedSystemDictsRoute =
     path: '/system/dicts',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedSystemEnterpriseIdentityRoute =
+  AuthenticatedSystemEnterpriseIdentityRouteImport.update({
+    id: '/system/enterprise-identity',
+    path: '/system/enterprise-identity',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSystemExportsRoute =
   AuthenticatedSystemExportsRouteImport.update({
     id: '/system/exports',
@@ -218,6 +225,7 @@ export interface FileRoutesByFullPath {
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
+  '/system/enterprise-identity': typeof AuthenticatedSystemEnterpriseIdentityRoute
   '/system/exports': typeof AuthenticatedSystemExportsRoute
   '/system/notices': typeof AuthenticatedSystemNoticesRoute
   '/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
@@ -248,6 +256,7 @@ export interface FileRoutesByTo {
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
+  '/system/enterprise-identity': typeof AuthenticatedSystemEnterpriseIdentityRoute
   '/system/exports': typeof AuthenticatedSystemExportsRoute
   '/system/notices': typeof AuthenticatedSystemNoticesRoute
   '/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
@@ -280,6 +289,7 @@ export interface FileRoutesById {
   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/_authenticated/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/_authenticated/system/dicts': typeof AuthenticatedSystemDictsRoute
+  '/_authenticated/system/enterprise-identity': typeof AuthenticatedSystemEnterpriseIdentityRoute
   '/_authenticated/system/exports': typeof AuthenticatedSystemExportsRoute
   '/_authenticated/system/notices': typeof AuthenticatedSystemNoticesRoute
   '/_authenticated/system/ops-monitor': typeof AuthenticatedSystemOpsMonitorRoute
@@ -312,6 +322,7 @@ export interface FileRouteTypes {
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
+    | '/system/enterprise-identity'
     | '/system/exports'
     | '/system/notices'
     | '/system/ops-monitor'
@@ -342,6 +353,7 @@ export interface FileRouteTypes {
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
+    | '/system/enterprise-identity'
     | '/system/exports'
     | '/system/notices'
     | '/system/ops-monitor'
@@ -373,6 +385,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system/audit-logs'
     | '/_authenticated/system/departments'
     | '/_authenticated/system/dicts'
+    | '/_authenticated/system/enterprise-identity'
     | '/_authenticated/system/exports'
     | '/_authenticated/system/notices'
     | '/_authenticated/system/ops-monitor'
@@ -538,6 +551,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSystemDictsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/system/enterprise-identity': {
+      id: '/_authenticated/system/enterprise-identity'
+      path: '/system/enterprise-identity'
+      fullPath: '/system/enterprise-identity'
+      preLoaderRoute: typeof AuthenticatedSystemEnterpriseIdentityRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/system/exports': {
       id: '/_authenticated/system/exports'
       path: '/system/exports'
@@ -616,6 +636,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemAuditLogsRoute: typeof AuthenticatedSystemAuditLogsRoute
   AuthenticatedSystemDepartmentsRoute: typeof AuthenticatedSystemDepartmentsRoute
   AuthenticatedSystemDictsRoute: typeof AuthenticatedSystemDictsRoute
+  AuthenticatedSystemEnterpriseIdentityRoute: typeof AuthenticatedSystemEnterpriseIdentityRoute
   AuthenticatedSystemExportsRoute: typeof AuthenticatedSystemExportsRoute
   AuthenticatedSystemNoticesRoute: typeof AuthenticatedSystemNoticesRoute
   AuthenticatedSystemOpsMonitorRoute: typeof AuthenticatedSystemOpsMonitorRoute
@@ -640,6 +661,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemAuditLogsRoute: AuthenticatedSystemAuditLogsRoute,
   AuthenticatedSystemDepartmentsRoute: AuthenticatedSystemDepartmentsRoute,
   AuthenticatedSystemDictsRoute: AuthenticatedSystemDictsRoute,
+  AuthenticatedSystemEnterpriseIdentityRoute:
+    AuthenticatedSystemEnterpriseIdentityRoute,
   AuthenticatedSystemExportsRoute: AuthenticatedSystemExportsRoute,
   AuthenticatedSystemNoticesRoute: AuthenticatedSystemNoticesRoute,
   AuthenticatedSystemOpsMonitorRoute: AuthenticatedSystemOpsMonitorRoute,

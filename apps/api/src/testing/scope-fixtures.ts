@@ -16,16 +16,24 @@ export interface ReadFixture {
   readonly visibleDepartmentIds: readonly string[]
 }
 export function readActor(input: ReadFixture): DataScopePrincipal {
+  const boundId =
+    input.dataScope === 'DEPT_ONLY'
+      ? input.departmentId
+      : input.dataScope === 'DEPT_AND_CHILDREN'
+        ? (input.visibleDepartmentIds[0] ?? null)
+        : null
   return {
     id: input.id,
     departmentId: input.departmentId,
     isSuperAdmin: input.isSuperAdmin,
     isDisabled: false,
-    subtreeDepartmentIds: input.visibleDepartmentIds,
+    departmentIds: boundId ? [boundId] : [],
     roles: [
       {
         id: 'reader',
         code: 'reader',
+        departmentId: boundId,
+        subtreeDepartmentIds: input.visibleDepartmentIds,
         dataScope: input.dataScope,
         permissions: ['user:read'],
         customDepartmentIds: input.visibleDepartmentIds,
@@ -62,11 +70,14 @@ function manager(input: ManagerFixture) {
     isSuperAdmin: input.isSuperAdmin,
     isDisabled: false,
     departmentId: ids[0] ?? null,
-    subtreeDepartmentIds: tree,
+    departmentIds: ids,
     roles:
       input.dataScope === 'DEPT_AND_CHILDREN'
-        ? [role, { ...role, id: 'flat', code: 'flat', dataScope: 'CUSTOM' }]
-        : [role],
+        ? [
+            { ...role, departmentId: tree[0], subtreeDepartmentIds: tree },
+            { ...role, id: 'flat', code: 'flat', dataScope: 'CUSTOM' },
+          ]
+        : [{ ...role, departmentId: input.dataScope === 'DEPT_ONLY' ? ids[0] : null }],
   })
   return { ...actor, departmentsInstalled: true }
 }
@@ -83,7 +94,19 @@ export function checkTarget(
 ) {
   return evaluateTargetUserAuthority(
     manager(input),
-    { ...target, roles: target.roles.map((role) => ({ ...role, scopeOverrides: [] })) },
+    {
+      ...target,
+      roles: target.roles.map((role) => ({
+        ...role,
+        targetDepartmentId:
+          role.dataScope === 'DEPT_ONLY' || role.dataScope === 'DEPT_AND_CHILDREN'
+            ? target.departmentId === undefined
+              ? (input.visibleDepartmentIds?.[0] ?? 'home')
+              : target.departmentId
+            : null,
+        scopeOverrides: [],
+      })),
+    },
     input.permissions[0] ?? 'user:write',
   )
 }

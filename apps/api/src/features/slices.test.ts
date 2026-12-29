@@ -567,7 +567,7 @@ describe('管理台跨模块接口集成', () => {
           username: 'arch_user',
           password: 'Password123!',
           departmentId: subDept.data!.id,
-          roleIds: [createdRole.data!.id],
+          departmentRoleIds: [createdRole.data!.id],
         })
         expect(subDeptUser.statusCode).toBe(200)
 
@@ -599,9 +599,11 @@ describe('管理台跨模块接口集成', () => {
           permissions: ['user:read'],
         })
         expect(deptReaderRole.statusCode).toBe(200)
-        const assignedReader = await ctx.rpcCall('admin/roles/assignMembers', {
-          id: deptReaderRole.data!.id,
-          userIds: [MEMBER_USER_ID],
+        const assignedReader = await ctx.rpcCall('admin/users/assignRoles', {
+          id: MEMBER_USER_ID,
+          departmentId: DEPT_ENG_ID,
+          addRoleIds: [deptReaderRole.data!.id],
+          removeRoleIds: [],
         })
         expect(assignedReader.statusCode).toBe(200)
 

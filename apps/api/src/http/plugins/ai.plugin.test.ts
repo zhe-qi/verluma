@@ -88,6 +88,9 @@ import {
   notices,
   params,
   proposals,
+  roleDepartments,
+  userRoles,
+  userDepartments,
   roles,
   users,
 } from '@verluma/db/schema'
@@ -240,17 +243,35 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     permissions: Permission[] = [],
   ) {
     const db = await dbRuntime.runPromise(DbService)
-    await db.adapterDb
-      .update(roles)
-      .set({
-        dataScope,
-        permissions: [
-          ...(aiUse ? (['ai:use'] as const) : []),
-          ...(userRead ? (['user:read'] as const) : []),
-          ...permissions,
-        ],
-      })
-      .where(eq(roles.id, roleMember))
+    // AI 与角色目录入口独立授权，部门范围的用户读权必须绑定实际任职。
+    const local = dataScope === 'DEPT_ONLY'
+    const manager = SEED_IDS.roleDeptManager
+    await db.adapterDb.transaction(async (tx) => {
+      await tx
+        .delete(userRoles)
+        .where(and(eq(userRoles.userId, userMember), eq(userRoles.roleId, manager)))
+      await tx.delete(roleDepartments).where(eq(roleDepartments.roleId, roleMember))
+      if (local && userRead) {
+        await tx
+          .update(roles)
+          .set({ dataScope, permissions: ['user:read'] })
+          .where(eq(roles.id, manager))
+        await tx
+          .insert(userRoles)
+          .values({ userId: userMember, roleId: manager, departmentId: deptRd })
+      }
+      await tx
+        .update(roles)
+        .set({
+          dataScope: local ? 'ALL' : dataScope,
+          permissions: [
+            ...(aiUse ? (['ai:use'] as const) : []),
+            ...(userRead && !local ? (['user:read'] as const) : []),
+            ...permissions,
+          ],
+        })
+        .where(eq(roles.id, roleMember))
+    })
   }
 
   async function setMember(
@@ -1477,6 +1498,19 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(a.statusCode).toBe(200)
       expect(b.json().json).toEqual(a.json().json)
       const current = AiRunSchema.parse(a.json().json)
+      // 只改变兼职，主部门、会话和动作权限均不变，已经消费的回执也不能再次取得结果。
+      await db
+        .insert(userDepartments)
+        .values({ userId: userMember, departmentId: deptOps, isPrimary: false })
+      try {
+        expect((await api.rpc('continueRun', resume)).statusCode).toBe(409)
+      } finally {
+        await db
+          .delete(userDepartments)
+          .where(
+            and(eq(userDepartments.userId, userMember), eq(userDepartments.departmentId, deptOps)),
+          )
+      }
       expect(current).toMatchObject({
         runId: first.runId,
         version: 2,
@@ -4734,8 +4768,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
       // 审计员在同部门拥有 ai:audit:read，但没有 user:read 来源读权
       await db.adapterDb
+        .insert(roleDepartments)
+        .values({ roleId: roleMember, departmentId: deptRd })
+      await db.adapterDb
         .update(roles)
-        .set({ dataScope: 'DEPT_ONLY', permissions: ['ai:audit:read'] })
+        .set({ dataScope: 'CUSTOM', permissions: ['ai:audit:read'] })
         .where(eq(roles.id, roleMember))
       const auditRes = await api.rpc('listAuditMessages', { id: convId })
       expect(auditRes.statusCode).toBe(200)

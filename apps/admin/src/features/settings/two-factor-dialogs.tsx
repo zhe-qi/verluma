@@ -11,12 +11,14 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { managedEnrollHint } from '@/config/enterprise-identity.gen'
 import { useLayout } from '@/context/layout-provider'
 import { CredentialRefreshDialog } from '@/features/auth/credential-refresh-dialog'
 import { authClient } from '@/lib/auth-client'
 import { useRefreshAuthProfile } from '@/lib/auth-profile'
 import { applyServerError } from '@/lib/error-handler'
 import { m } from '@/paraglide/messages.js'
+import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
 import { Check, Copy, Loader2, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
@@ -96,6 +98,7 @@ export function TwoFactorEnableDialog({
   onOpenChange,
   required = false,
 }: TwoFactorEnableDialogProps) {
+  const managed = useAuthStore((state) => state.auth.user?.enterpriseManaged === true)
   const { refreshProfile, needsRetry } = useRefreshAuthProfile(() => onOpenChange(false))
   const { settingsModalStyle } = useLayout()
   const [step, setStep] = useState<'password' | 'verify'>('password')
@@ -196,7 +199,11 @@ export function TwoFactorEnableDialog({
         <DialogHeader>
           <DialogTitle>{required ? m.step_up_enroll() : m.settings_enable_2fa()}</DialogTitle>
           <DialogDescription>
-            {step === 'password' ? m.settings_enable_2fa_identity() : m.settings_enable_2fa_scan()}
+            {step === 'password'
+              ? managed
+                ? managedEnrollHint()
+                : m.settings_enable_2fa_identity()
+              : m.settings_enable_2fa_scan()}
           </DialogDescription>
         </DialogHeader>
 
@@ -204,29 +211,31 @@ export function TwoFactorEnableDialog({
           <form
             onSubmit={(e) => {
               e.preventDefault()
-              void passwordForm.handleSubmit()
+              void (managed ? onPasswordSubmit({ password: '' }) : passwordForm.handleSubmit())
             }}
             className="grid gap-3"
           >
-            <FormField
-              form={passwordForm}
-              name="password"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{m.login_current_password()}</FormLabel>
-                  <FormControl>
-                    <PasswordInput
-                      placeholder={m.login_current_password_prompt()}
-                      autoComplete="current-password"
-                      value={field.state.value}
-                      onChange={(e) => field.handleChange(e.target.value)}
-                      onBlur={field.handleBlur}
-                    />
-                  </FormControl>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
+            {!managed && (
+              <FormField
+                form={passwordForm}
+                name="password"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{m.login_current_password()}</FormLabel>
+                    <FormControl>
+                      <PasswordInput
+                        placeholder={m.login_current_password_prompt()}
+                        autoComplete="current-password"
+                        value={field.state.value}
+                        onChange={(e) => field.handleChange(e.target.value)}
+                        onBlur={field.handleBlur}
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+            )}
             <DialogFooter>
               <Button
                 type="button"

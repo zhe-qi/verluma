@@ -7,7 +7,8 @@ import { z } from 'zod'
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
-import { digest } from '#shared/proposal-digest'
+import { authorityDigest, digest } from '#shared/proposal-digest'
+import type { AuthenticatedUser } from '#shared/request-context'
 import { type DisableViewSchema, UuidSchema } from '@verluma/contract'
 import { aiRuns } from '@verluma/db/schema'
 
@@ -35,7 +36,7 @@ export const staleSelection = () =>
 export const lockDisableViewRepo = Effect.fnUntraced(function* (
   view: z.infer<typeof DisableViewSchema>,
   session: {
-    actor: { id: string; departmentId: string | null }
+    actor: AuthenticatedUser
     sessionId: string
     traceId: string
   },
@@ -43,7 +44,13 @@ export const lockDisableViewRepo = Effect.fnUntraced(function* (
 ) {
   const { actor, sessionId, traceId } = session
   const tabId = view.tabId.toLowerCase()
-  const scope = digest(['disable-selection', sessionId, actor.id, tabId, view.viewVersion])
+  const scope = digest([
+    'disable-selection',
+    sessionId,
+    authorityDigest(actor),
+    tabId,
+    view.viewVersion,
+  ])
   // UUIDv8 用作视图互斥键。完整摘要也存入状态，防止键冲突或错读其他类型的任务。
   const id = [
     scope.slice(0, 8),

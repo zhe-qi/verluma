@@ -73,7 +73,7 @@ export const contract = {
         contractRoute({
           method: 'POST',
           path: '/users',
-          summary: '新增后台用户并分配所属部门与角色',
+          summary: '新增后台用户并分配主部门、兼职与角色',
           tags: ['用户管理'],
           successStatus: 201,
         }),
@@ -89,7 +89,7 @@ export const contract = {
         contractRoute({
           method: 'PATCH',
           path: '/users/{id}',
-          summary: '局部更新用户信息与启停状态',
+          summary: '局部更新用户信息、任职与启停状态',
           tags: ['用户管理'],
         }),
       )
@@ -104,7 +104,7 @@ export const contract = {
         contractRoute({
           method: 'PATCH',
           path: '/users/{id}/roles',
-          summary: '增删指定用户角色，保留其他绑定并失效权限缓存',
+          summary: '按适用部门增删手动角色，保留其他授权来源并失效权限缓存',
           tags: ['用户管理'],
         }),
       )

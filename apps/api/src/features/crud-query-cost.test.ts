@@ -102,15 +102,22 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
           status: 'active',
           sortOrder: 0,
         })
-        assert.isNull(department.leaderUserName)
+        assert.isEmpty(department.leaders)
         // 含事务内锁操作者行、角色行与重载主体（+3 SQL），防止并发撤权写入
         checkQueryLimit('无负责人部门创建', 5)
-        const withLeader = yield* updateDepartment({ id: department.id, leaderUserId: actor.id })
-        assert.equal(withLeader.leaderUserName, profile.name)
-        checkQueryLimit('更新部门负责人', 6)
+        const withLeader = yield* updateDepartment({
+          id: department.id,
+          leaderUserIds: [actor.id, SEED_IDS.userMember],
+        })
+        assert.deepEqual(withLeader.leaders, [
+          { id: actor.id, name: profile.name },
+          { id: SEED_IDS.userMember, name: '研发成员' },
+        ])
+        // 锁后读取旧负责人，批量校验候选人并写入关联表，查询次数不随人数增加。
+        checkQueryLimit('更新部门负责人', 9)
         const blocked = yield* Effect.flip(removeDepartment(SEED_IDS.deptHq))
         assert.equal(blocked.code, 'DEPENDENCY_IN_USE')
-        checkQueryLimit('有子部门时拒绝删除', 6)
+        checkQueryLimit('有子部门时拒绝删除', 7)
         const draft = yield* createNotice({
           title: '草稿',
           content: '内容',

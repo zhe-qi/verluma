@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv as parseDotEnv } from 'node:util'
 
 import { simulateReadableStream } from 'ai'
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import { Clock, Context, Effect, Layer, ManagedRuntime } from 'effect'
 import {
   afterAll,
@@ -58,6 +58,7 @@ import {
   type AiChatRequestSchema,
   type Permission,
 } from '@verluma/contract'
+import { DEPARTMENT_PERMISSIONS } from '@verluma/contract/permissions'
 import {
   aiMessages,
   aiToolExecutionAuditLogs,
@@ -273,7 +274,31 @@ async function setScope(
   dataScope: typeof roles.$inferInsert.dataScope,
   permissions = allPermissions,
 ) {
-  await db.update(roles).set({ dataScope, permissions }).where(eq(roles.id, roleMember))
+  // 助手入口与全局读取独立授权，组织数据只由显式的任职授权贡献。
+  await db
+    .delete(userRoles)
+    .where(and(eq(userRoles.userId, userMember), eq(userRoles.roleId, roleDeptManager)))
+  if (dataScope === 'DEPT_ONLY' || dataScope === 'DEPT_AND_CHILDREN') {
+    await db
+      .update(roles)
+      .set({
+        dataScope,
+        permissions: permissions.filter((p) => DEPARTMENT_PERMISSIONS.includes(p)),
+      })
+      .where(eq(roles.id, roleDeptManager))
+    await db
+      .insert(userRoles)
+      .values({ userId: userMember, roleId: roleDeptManager, departmentId: deptRd })
+    await db
+      .update(roles)
+      .set({
+        dataScope: 'ALL',
+        permissions: permissions.filter((p) => !DEPARTMENT_PERMISSIONS.includes(p)),
+      })
+      .where(eq(roles.id, roleMember))
+  } else {
+    await db.update(roles).set({ dataScope, permissions }).where(eq(roles.id, roleMember))
+  }
   await bumpAuthz()
 }
 
@@ -1167,7 +1192,6 @@ describe('语义查询与聚合', () => {
   })
 
   it('按角色、状态与部门汇总使用各自统计单位，全集用户去重', async () => {
-    await addSecondaryRole()
     await setScope('DEPT_ONLY')
     const api = await build()
     const byRole = await read(api, 'queryOrgMetrics', { metric: 'users_by_role' })
@@ -1992,10 +2016,14 @@ describe('Proposal 写审批与 TOCTOU', () => {
       .values({
         code: 'eval_operator',
         name: '操作评估角色',
-        dataScope: 'DEPT_ONLY',
+        dataScope: 'CUSTOM',
         permissions: allPermissions,
       })
       .returning()
+    await db.insert(roleDepartments).values([
+      { roleId: operatorRole!.id, departmentId: deptRd },
+      { roleId: roleMember, departmentId: deptRd },
+    ])
     await db.insert(userRoles).values({ userId: operator.id, roleId: operatorRole!.id })
     const api = await build({ redact: 'username', operatorId: operator.id })
     const card = await propose(
@@ -2011,7 +2039,7 @@ describe('Proposal 写审批与 TOCTOU', () => {
       ListAiAuditToolExecutionsOutputSchema.parse(
         await api.rpc('listAuditToolExecutions', { conversationId: card.conversationId }),
       ).items
-    await setScope('DEPT_ONLY', ['ai:audit:read'])
+    await setScope('CUSTOM', ['ai:audit:read'])
     const [restricted] = await list()
     expect(restricted).toMatchObject({
       id: card.executionId,
@@ -2023,7 +2051,7 @@ describe('Proposal 写审批与 TOCTOU', () => {
       argsJson: null,
       proposal: null,
     })
-    await setScope('DEPT_ONLY', ['ai:audit:read', 'user:read'])
+    await setScope('CUSTOM', ['ai:audit:read', 'user:read'])
     const [allowed] = await list()
     expect(allowed).toMatchObject({
       proposal: {
@@ -2252,20 +2280,21 @@ describe('安全与快照门禁', () => {
     expect(countSql(userPageSql)).toBe(0)
   })
 
-  it('无部门的 DEPT_AND_CHILDREN 和 DEPT_ONLY 均降级为 SELF 仅能读取本人，调岗隐藏原会话中的业务快照', async () => {
+  it('无部门时部门授权失效，独立本人授权仍可读，调岗后必须重新授权', async () => {
     await setTestDepartmentAsync(db, userMember, null)
     const api = await build()
-    await setScope('DEPT_AND_CHILDREN')
-    const emptySet = await read(api, 'queryUsers', {})
-    expect(emptySet.row?.scopeSnapshot).toEqual({ kind: 'SELF' })
-    expect(emptySet.card.result).toMatchObject({
+    for (const scope of ['DEPT_AND_CHILDREN', 'DEPT_ONLY'] as const) {
+      await setScope(scope)
+      const hidden = await api.turn(submit('查看可用工具'), [answer(cleanText)])
+      expect(hidden.calls[0]?.tools?.some(({ name }) => name === 'queryUsers')).toBe(false)
+    }
+    await setScope('SELF_ONLY')
+    const self = await read(api, 'queryUsers', {})
+    expect(self.row?.scopeSnapshot).toEqual({ kind: 'SELF' })
+    expect(self.card.result).toMatchObject({
       items: [{ id: userMember }],
       pagination: { total: 1 },
     })
-    await setScope('DEPT_ONLY')
-    const self = await read(api, 'queryUsers', {})
-    expect(self.row?.scopeSnapshot).toEqual({ kind: 'SELF' })
-    expect(self.card.result).toEqual(emptySet.card.result)
     const assistant = (await storedAnswer(self.id))!
     await setTestDepartmentAsync(db, userMember, deptOps)
     await bumpAuthz(userMember)
@@ -2277,6 +2306,12 @@ describe('安全与快照门禁', () => {
     expect(followUp.statusCode).toBe(409)
     expect(api.calls).toHaveLength(previousCalls)
     expect(countSql(userPageSql)).toBe(0)
+    await setScope('DEPT_ONLY')
+    await db
+      .update(userRoles)
+      .set({ departmentId: deptOps })
+      .where(eq(userRoles.roleId, roleDeptManager))
+    await bumpAuthz(userMember)
     expect((await read(api, 'queryUsers', {})).row?.scopeSnapshot).toMatchObject({
       kind: 'DEPT',
       departmentId: deptOps,

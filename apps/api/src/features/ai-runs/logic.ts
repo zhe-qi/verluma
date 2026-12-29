@@ -38,6 +38,7 @@ export const goalSchema = z.strictObject({
 })
 
 export const runStateSchema = z.strictObject({
+  authorityHash: z.string().length(64),
   conversationId: UuidSchema.optional(),
   modelId: z.string().min(1),
   egressPolicyId: z.string().min(1),
@@ -67,6 +68,7 @@ export const runStateSchema = z.strictObject({
 })
 export const selectionStateSchema = runStateSchema
   .pick({
+    authorityHash: true,
     activeLimitMs: true,
     conversationId: true,
     modelId: true,

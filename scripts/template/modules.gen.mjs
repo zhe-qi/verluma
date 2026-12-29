@@ -57,6 +57,22 @@ export const moduleDeliverables = {
     ],
     guardExempt: [],
   },
+  'enterprise-identity': {
+    files: [
+      'libs/contract/src/domains/enterprise-identity/**',
+      'apps/admin/e2e/enterprise-identity.spec.ts',
+      'apps/admin/src/features/system/enterprise-identity/**',
+      'apps/admin/src/features/auth/enterprise-identity/**',
+      'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
+      'apps/api/src/features/enterprise-identity/**',
+      'apps/api/src/http/plugins/enterprise-events.plugin*.ts',
+      'apps/api/src/infra/enterprise-*.ts',
+      'apps/api/src/testing/enterprise-directory-fixture.ts',
+      'libs/db/src/schema/enterprise-identity*.ts',
+      'apps/admin/src/config/enterprise-identity.installed.ts',
+    ],
+    guardExempt: [],
+  },
   exports: {
     files: [
       'apps/api/src/features/exports/**',
@@ -146,6 +162,7 @@ export const moduleDependencies = {
   approvals: [],
   departments: [],
   dicts: [],
+  'enterprise-identity': [],
   exports: ['resources'],
   external: [],
   'external-dicts': ['external', 'dicts'],
@@ -162,6 +179,10 @@ export const bindingSources = [
   ['apps/admin/src/config/ai.installed.ts', 'apps/api/src/features/ai/module.ts'],
   ['apps/admin/src/config/approvals.installed.ts', 'apps/api/src/features/approvals/module.ts'],
   ['apps/admin/src/config/departments.installed.ts', 'apps/api/src/features/departments/module.ts'],
+  [
+    'apps/admin/src/config/enterprise-identity.installed.ts',
+    'apps/api/src/features/enterprise-identity/module.ts',
+  ],
   ['apps/admin/src/config/exports.installed.ts', 'apps/api/src/features/exports/module.ts'],
   [
     'libs/contract/src/extensions/export-audit.installed.ts',

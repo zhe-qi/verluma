@@ -3,7 +3,6 @@ import { z } from 'zod'
 
 import { type AiPageCapability } from '#shared/ai-capabilities'
 import { isScopeSubsumedBy, redactAiFields } from '#shared/ai-snapshot-projection'
-import type { AuthenticatedUser } from '#shared/request-context'
 import { createRowMapper } from '#shared/row-types'
 import { type DataScopePlan } from '#shared/scope-plan'
 import {
@@ -842,30 +841,4 @@ export function buildRuntimeContextData(input: {
 export function makeAiUserContext(text: string, runtimeContextBlock?: string): AiContextGroup {
   const content = runtimeContextBlock !== undefined ? `${text}\n${runtimeContextBlock}` : text
   return { messages: [{ role: 'user', content }], sourceIds: [] }
-}
-
-export function aiAuthority(user: AuthenticatedUser) {
-  return canonicalProjection({
-    isSuperAdmin: user.isSuperAdmin,
-    subtreeDepartmentIds: [...(user.subtreeDepartmentIds ?? [])].sort(),
-    roles: user.roles
-      .map(({ id, code, permissions, dataScope, customDepartmentIds, scopeOverrides }) =>
-        canonicalProjection({
-          id,
-          code,
-          permissions: [...permissions].sort(),
-          dataScope,
-          customDepartmentIds: [...customDepartmentIds].sort(),
-          scopeOverrides: scopeOverrides
-            .map((entry) =>
-              canonicalProjection({
-                ...entry,
-                customDepartmentIds: [...entry.customDepartmentIds].sort(),
-              }),
-            )
-            .sort(),
-        }),
-      )
-      .sort(),
-  })
 }

@@ -14,9 +14,14 @@ export interface AdminAuthProfile {
   readonly roles: readonly string[]
   readonly permissions: readonly Permission[]
   readonly isSuperAdmin: boolean
+  readonly enterpriseManaged?: boolean
   readonly mustChangePassword: boolean
   readonly twoFactorEnabled: boolean
   readonly twoFactorRequired?: boolean
+}
+
+export function isLocalSuperAdmin(user: AdminAuthProfile | null) {
+  return user?.isSuperAdmin === true && !user.enterpriseManaged
 }
 
 // 对同一账号的普通资料刷新不重置工作台和助手。
@@ -28,6 +33,7 @@ export function authAccessKey(user: AdminAuthProfile | null) {
       user.roles.toSorted(),
       user.permissions.toSorted(),
       user.isSuperAdmin,
+      Boolean(user.enterpriseManaged),
       user.mustChangePassword,
       Boolean(user.twoFactorRequired),
     ],
@@ -53,6 +59,7 @@ function mapAuthMeToProfile(me: AuthMeOutput): AdminAuthProfile {
     roles: me.roles,
     permissions: me.permissions,
     isSuperAdmin: me.isSuperAdmin,
+    enterpriseManaged: me.user.enterpriseManaged,
     mustChangePassword: me.user.mustChangePassword,
     twoFactorEnabled: me.user.twoFactorEnabled,
     twoFactorRequired: me.twoFactorRequired === true,

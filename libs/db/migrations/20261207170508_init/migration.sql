@@ -311,10 +311,15 @@ CREATE TABLE "two_factor" (
 );
 --> statement-breakpoint
 CREATE TABLE "user_roles" (
-	"user_id" uuid,
-	"role_id" uuid,
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"department_id" uuid,
+	"expires_at" timestamp with time zone,
+	"source" text DEFAULT 'manual' NOT NULL,
+	"source_id" text DEFAULT 'manual' NOT NULL,
+	"user_id" uuid NOT NULL,
+	"role_id" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "user_roles_pk" PRIMARY KEY("user_id","role_id")
+	CONSTRAINT "user_roles_grant_uq" UNIQUE NULLS NOT DISTINCT("user_id","role_id","department_id","source","source_id")
 );
 --> statement-breakpoint
 CREATE TABLE "user" (
@@ -326,6 +331,7 @@ CREATE TABLE "user" (
 	"username" text NOT NULL,
 	"display_username" text,
 	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL,
+	"enterprise_managed" boolean DEFAULT false NOT NULL,
 	"is_super_admin" boolean DEFAULT false NOT NULL,
 	"two_factor_enabled" boolean DEFAULT false NOT NULL,
 	"session_epoch" integer DEFAULT 0 NOT NULL,
@@ -372,6 +378,12 @@ CREATE TABLE "workbench_versions" (
 	CONSTRAINT "workbench_versions_size" CHECK (char_length("title") between 1 and 80 and "revision" >= 0)
 );
 --> statement-breakpoint
+CREATE TABLE "department_leaders" (
+	"department_id" uuid,
+	"user_id" uuid,
+	CONSTRAINT "department_leaders_pk" PRIMARY KEY("department_id","user_id")
+);
+--> statement-breakpoint
 CREATE TABLE "departments" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -384,8 +396,7 @@ CREATE TABLE "departments" (
 	"name" text NOT NULL,
 	"ancestors" text DEFAULT '/' NOT NULL,
 	"sort_order" integer DEFAULT 0 NOT NULL,
-	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL,
-	"leader_user_id" uuid
+	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "role_departments" (
@@ -396,8 +407,10 @@ CREATE TABLE "role_departments" (
 );
 --> statement-breakpoint
 CREATE TABLE "user_departments" (
-	"user_id" uuid PRIMARY KEY,
-	"department_id" uuid NOT NULL
+	"user_id" uuid,
+	"department_id" uuid,
+	"is_primary" boolean DEFAULT true NOT NULL,
+	CONSTRAINT "user_departments_pk" PRIMARY KEY("user_id","department_id")
 );
 --> statement-breakpoint
 CREATE TABLE "dict_items" (
@@ -432,6 +445,48 @@ CREATE TABLE "dict_types" (
 	"sort_order" integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "enterprise_connectors" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"tenant_id" uuid NOT NULL,
+	"platform" text NOT NULL,
+	"enterprise_id" text NOT NULL,
+	"app_id" text NOT NULL,
+	"credentials" text NOT NULL,
+	"version" bigint DEFAULT 0 NOT NULL,
+	"last_success_at" timestamp with time zone,
+	CONSTRAINT "enterprise_connectors_tenant_id_uq" UNIQUE("tenant_id","id"),
+	CONSTRAINT "enterprise_connectors_app_uq" UNIQUE("tenant_id","platform","enterprise_id","app_id")
+);
+--> statement-breakpoint
+ALTER TABLE "enterprise_connectors" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE TABLE "enterprise_identities" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"tenant_id" uuid NOT NULL,
+	"connector_id" uuid NOT NULL,
+	"subject_type" text NOT NULL,
+	"subject_id" text NOT NULL,
+	"user_id" uuid NOT NULL,
+	"status" text NOT NULL,
+	"department_ids" uuid[] NOT NULL,
+	"verified_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "enterprise_identities_subject_uq" UNIQUE("tenant_id","connector_id","subject_type","subject_id"),
+	CONSTRAINT "enterprise_identities_account_uq" UNIQUE("tenant_id","connector_id","user_id")
+);
+--> statement-breakpoint
+ALTER TABLE "enterprise_identities" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+CREATE TABLE "enterprise_sync_runs" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"tenant_id" uuid NOT NULL,
+	"connector_id" uuid NOT NULL,
+	"version" bigint NOT NULL,
+	"actor_id" uuid NOT NULL,
+	"state" text NOT NULL,
+	"report" jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "enterprise_sync_runs_version_uq" UNIQUE("tenant_id","connector_id","version")
+);
+--> statement-breakpoint
+ALTER TABLE "enterprise_sync_runs" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
 CREATE TABLE "export_attempts" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -790,6 +845,7 @@ CREATE TABLE "proposals" (
 	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
 	"actor_id" uuid NOT NULL,
 	"department_id" uuid,
+	"authority_hash" text NOT NULL,
 	"source" text NOT NULL,
 	"client" text NOT NULL,
 	"call_id" text NOT NULL,
@@ -975,6 +1031,7 @@ CREATE UNIQUE INDEX "session_token_uq" ON "session" ("token");--> statement-brea
 CREATE INDEX "session_user_expiry_idx" ON "session" ("user_id","expires_at");--> statement-breakpoint
 CREATE INDEX "session_expires_at_idx" ON "session" ("expires_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "two_factor_user_id_uq" ON "two_factor" ("user_id");--> statement-breakpoint
+CREATE INDEX "user_roles_department_idx" ON "user_roles" ("department_id") WHERE "department_id" is not null;--> statement-breakpoint
 CREATE INDEX "user_roles_role_id_idx" ON "user_roles" ("role_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_email_uq" ON "user" ("email");--> statement-breakpoint
 CREATE UNIQUE INDEX "user_username_uq" ON "user" ("username");--> statement-breakpoint
@@ -984,18 +1041,21 @@ CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
 CREATE INDEX "workbench_versions_history_idx" ON "workbench_versions" ("user_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "department_leaders_user_id_idx" ON "department_leaders" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "departments_code_active_uq" ON "departments" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "departments_parent_id_idx" ON "departments" ("parent_id");--> statement-breakpoint
-CREATE INDEX "departments_leader_user_id_idx" ON "departments" ("leader_user_id") WHERE "leader_user_id" IS NOT NULL;--> statement-breakpoint
 CREATE INDEX "departments_list_order_idx" ON "departments" ("ancestors","sort_order","id") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "departments_ancestors_pattern_idx" ON "departments" ("ancestors" text_pattern_ops);--> statement-breakpoint
 CREATE INDEX "departments_status_sort_idx" ON "departments" ("status","sort_order");--> statement-breakpoint
 CREATE INDEX "role_departments_department_id_idx" ON "role_departments" ("department_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "user_departments_primary_uq" ON "user_departments" ("user_id") WHERE "is_primary";--> statement-breakpoint
 CREATE INDEX "user_departments_department_id_idx" ON "user_departments" ("department_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "dict_items_type_value_active_uq" ON "dict_items" ("dict_type_id","value") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "dict_items_type_sort_idx" ON "dict_items" ("dict_type_id","sort_order");--> statement-breakpoint
 CREATE UNIQUE INDEX "dict_types_code_active_uq" ON "dict_types" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "dict_types_status_sort_idx" ON "dict_types" ("status","sort_order");--> statement-breakpoint
+CREATE INDEX "enterprise_identities_user_idx" ON "enterprise_identities" ("user_id");--> statement-breakpoint
+CREATE INDEX "enterprise_sync_runs_actor_idx" ON "enterprise_sync_runs" ("actor_id");--> statement-breakpoint
 CREATE INDEX "export_attempts_job_idx" ON "export_attempts" ("job_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_owner_id_idx" ON "export_jobs" ("owner_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_department_id_idx" ON "export_jobs" ("department_id");--> statement-breakpoint
@@ -1111,12 +1171,18 @@ ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_user_id_
 ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_owner_fk" FOREIGN KEY ("user_id","version_id") REFERENCES "workbench_versions"("user_id","id");--> statement-breakpoint
 ALTER TABLE "workbench_versions" ADD CONSTRAINT "workbench_versions_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "workbench_versions" ADD CONSTRAINT "workbench_versions_source_fk" FOREIGN KEY ("user_id","source_version_id") REFERENCES "workbench_versions"("user_id","id");--> statement-breakpoint
+ALTER TABLE "department_leaders" ADD CONSTRAINT "department_leaders_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "department_leaders" ADD CONSTRAINT "department_leaders_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "departments" ADD CONSTRAINT "departments_parent_id_departments_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "departments"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "role_departments" ADD CONSTRAINT "role_departments_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_departments" ADD CONSTRAINT "user_departments_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_departments" ADD CONSTRAINT "user_departments_department_id_departments_id_fkey" FOREIGN KEY ("department_id") REFERENCES "departments"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "dict_items" ADD CONSTRAINT "dict_items_dict_type_id_dict_types_id_fkey" FOREIGN KEY ("dict_type_id") REFERENCES "dict_types"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "enterprise_identities" ADD CONSTRAINT "enterprise_identities_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "enterprise_identities" ADD CONSTRAINT "enterprise_identities_05ouLov0ZUvz_fkey" FOREIGN KEY ("tenant_id","connector_id") REFERENCES "enterprise_connectors"("tenant_id","id");--> statement-breakpoint
+ALTER TABLE "enterprise_sync_runs" ADD CONSTRAINT "enterprise_sync_runs_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "enterprise_sync_runs" ADD CONSTRAINT "enterprise_sync_runs_cplviylCBPll_fkey" FOREIGN KEY ("tenant_id","connector_id") REFERENCES "enterprise_connectors"("tenant_id","id");--> statement-breakpoint
 ALTER TABLE "export_attempts" ADD CONSTRAINT "export_attempts_job_id_export_jobs_id_fkey" FOREIGN KEY ("job_id") REFERENCES "export_jobs"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "export_jobs" ADD CONSTRAINT "export_jobs_resource_id_resources_id_fkey" FOREIGN KEY ("resource_id") REFERENCES "resources"("id") ON DELETE SET NULL;--> statement-breakpoint
@@ -1147,4 +1213,7 @@ ALTER TABLE "proposals" ADD CONSTRAINT "proposals_actor_id_user_id_fkey" FOREIGN
 ALTER TABLE "proposals" ADD CONSTRAINT "proposals_reviewer_id_user_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "proposals" ADD CONSTRAINT "proposals_decided_by_user_id_fkey" FOREIGN KEY ("decided_by") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "resources" ADD CONSTRAINT "resources_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
+CREATE POLICY "enterprise_connectors_tenant_isolation" ON "enterprise_connectors" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint
+CREATE POLICY "enterprise_identities_tenant_isolation" ON "enterprise_identities" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint
+CREATE POLICY "enterprise_sync_runs_tenant_isolation" ON "enterprise_sync_runs" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint
 CREATE POLICY "rls_opt_in_tenant_isolation" ON "rls_opt_in_records" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));

@@ -3,6 +3,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useSidebar } from '@/components/ui/sidebar'
+import { managedSignInLabel } from '@/config/enterprise-identity.gen'
 import { taskCenterPermissions } from '@/config/exports.gen'
 import { useLayout } from '@/context/layout-provider'
 import { useTheme } from '@/context/theme-provider'
@@ -273,7 +274,9 @@ export function SettingsModal() {
                     keywords: m.settings_username_keywords(),
                     control: (
                       <span className="text-muted-foreground text-xs">
-                        {m.settings_password_sign_in()}
+                        {user?.enterpriseManaged
+                          ? managedSignInLabel()
+                          : m.settings_password_sign_in()}
                       </span>
                     ),
                   },
@@ -285,23 +288,27 @@ export function SettingsModal() {
                     keywords: m.settings_passkey_keywords(),
                     detail: <PasskeySettings />,
                   },
-                  {
-                    title: m.settings_change_password(),
-                    description: m.settings_change_password_description(),
-                    keywords: m.settings_change_password_keywords(),
-                    control: (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="lg-pill border-transparent shadow-none"
-                        onClick={() => setPasswordDialogOpen(true)}
-                      >
-                        <KeyRound className="size-3.5" />
-                        {m.settings_change_password()}
-                      </Button>
-                    ),
-                  },
+                  ...(user?.enterpriseManaged
+                    ? []
+                    : [
+                        {
+                          title: m.settings_change_password(),
+                          description: m.settings_change_password_description(),
+                          keywords: m.settings_change_password_keywords(),
+                          control: (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="lg-pill border-transparent shadow-none"
+                              onClick={() => setPasswordDialogOpen(true)}
+                            >
+                              <KeyRound className="size-3.5" />
+                              {m.settings_change_password()}
+                            </Button>
+                          ),
+                        },
+                      ]),
                   {
                     title: m.settings_two_factor(),
                     description: m.settings_two_factor_description(),
@@ -345,7 +352,7 @@ export function SettingsModal() {
                     keywords: m.settings_active_sessions_keywords(),
                     detail: <ActiveSessionsSettings />,
                   },
-                  ...(user?.twoFactorEnabled
+                  ...(user?.twoFactorEnabled && !user.enterpriseManaged
                     ? [
                         {
                           title: m.settings_recovery_codes(),
@@ -445,7 +452,7 @@ export function SettingsModal() {
 
       <TwoFactorDisableDialog open={twoFactorDisableOpen} onOpenChange={setTwoFactorDisableOpen} />
 
-      {open && recoveryCodesOpen && user?.twoFactorEnabled ? (
+      {open && recoveryCodesOpen && user?.twoFactorEnabled && !user.enterpriseManaged ? (
         <RegenerateRecoveryCodesDialog key={user.id} onClose={() => setRecoveryCodesOpen(false)} />
       ) : null}
     </>

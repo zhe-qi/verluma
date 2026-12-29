@@ -1,8 +1,11 @@
 import type { Permission } from '@verluma/authz/actions'
 import type { DataScopeType } from '@verluma/contract/enums'
+import { isDepartmentRoleAllowed, requiresDepartment } from '@verluma/contract/permissions'
 
 import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
 import type { AuthenticatedUser } from './request-context.ts'
+
+export { isDepartmentRoleAllowed, requiresDepartment }
 
 export const DATA_SCOPE_RANK: Readonly<Record<DataScopeType, number>> = {
   SELF_ONLY: 1,
@@ -14,7 +17,7 @@ export const DATA_SCOPE_RANK: Readonly<Record<DataScopeType, number>> = {
 
 export type DataScopePrincipal = Pick<
   AuthenticatedUser,
-  'id' | 'isSuperAdmin' | 'isDisabled' | 'departmentId' | 'subtreeDepartmentIds' | 'roles'
+  'id' | 'isSuperAdmin' | 'isDisabled' | 'departmentId' | 'departmentIds' | 'roles'
 >
 export type ScopeActions = Permission | readonly Permission[]
 export type DataScopePlan =
@@ -31,6 +34,7 @@ export type DataScopePlan =
 export interface RowScopeTarget {
   readonly ownerId?: string | null
   readonly departmentId?: string | null
+  readonly departmentIds?: readonly string[]
 }
 
 type Role = DataScopePrincipal['roles'][number]
@@ -39,7 +43,7 @@ export interface GrantTarget {
   readonly permissions: readonly Permission[]
   readonly scopeOverrides: Role['scopeOverrides']
   readonly customDepartmentIds?: readonly string[]
-  /** 维护独立角色定义时省略，分配或检查成员时显式提供（包括无归属的 null）。 */
+  /** 维护独立角色定义时省略，分配或检查成员时传授权适用部门，全局授权传 null。 */
   readonly targetDepartmentId?: string | null
 }
 
@@ -47,15 +51,22 @@ function effectiveGrant(role: GrantTarget, action: Permission) {
   return role.scopeOverrides.find((entry) => entry.permission === action) ?? role
 }
 
+function validBinding(principal: Pick<DataScopePrincipal, 'departmentIds'>, role: Role) {
+  if (!role.departmentId) {
+    return (role.source === undefined || role.source === 'manual') && !requiresDepartment(role)
+  }
+  return !!principal.departmentIds?.includes(role.departmentId) && isDepartmentRoleAllowed(role)
+}
+
 function departmentsFor(
-  principal: DataScopePrincipal,
+  role: Role,
   grant: Pick<GrantTarget, 'dataScope' | 'customDepartmentIds'>,
 ): readonly string[] {
   switch (grant.dataScope) {
     case 'DEPT_ONLY':
-      return principal.departmentId ? [principal.departmentId] : []
+      return role.departmentId ? [role.departmentId] : []
     case 'DEPT_AND_CHILDREN':
-      return principal.subtreeDepartmentIds ?? []
+      return role.subtreeDepartmentIds ?? []
     case 'CUSTOM':
       return grant.customDepartmentIds ?? []
     case 'ALL':
@@ -71,18 +82,23 @@ export function explainScopeGrants(
   target: RowScopeTarget,
 ) {
   return principal.roles
-    .filter((role) => role.permissions.includes(permission))
+    .filter((role) => role.permissions.includes(permission) && validBinding(principal, role))
     .map((role) => {
       const grant = effectiveGrant(role, permission)
+      const departments = departmentsFor(role, grant)
       return {
         permission,
         roleCode: role.code,
+        departmentId: role.departmentId ?? null,
+        source: role.source ?? 'manual',
+        sourceId: role.sourceId ?? 'manual',
         dataScope: grant.dataScope,
         overridden: grant !== role,
         matched:
           grant.dataScope === 'ALL' ||
           target.ownerId === principal.id ||
-          (!!target.departmentId && departmentsFor(principal, grant).includes(target.departmentId)),
+          (!!target.departmentId && departments.includes(target.departmentId)) ||
+          !!target.departmentIds?.some((id) => departments.includes(id)),
       }
     })
 }
@@ -113,13 +129,13 @@ export function resolveActionAuthority(
   }
   let dataScope: Authority['dataScope'] = 'NONE'
   const visible = new Set<string>()
-  let tree: readonly string[] = []
+  const tree = new Set<string>()
   if (!principal.isDisabled) {
     if (principal.isSuperAdmin) {
       dataScope = 'ALL'
     } else {
       for (const role of principal.roles) {
-        if (!role.permissions.includes(action)) {
+        if (!role.permissions.includes(action) || !validBinding(principal, role)) {
           continue
         }
         const grant = effectiveGrant(role, action)
@@ -127,16 +143,16 @@ export function resolveActionAuthority(
           dataScope = 'ALL'
           break
         }
-        const ids = departmentsFor(principal, grant)
+        const ids = departmentsFor(role, grant)
         const scope = ids.length ? grant.dataScope : 'SELF_ONLY'
         if (dataScope === 'NONE' || DATA_SCOPE_RANK[scope] > DATA_SCOPE_RANK[dataScope]) {
           dataScope = scope
         }
-        if (scope === 'DEPT_AND_CHILDREN') {
-          tree = ids
-        }
         for (const id of ids) {
           visible.add(id)
+          if (scope === 'DEPT_AND_CHILDREN') {
+            tree.add(id)
+          }
         }
       }
     }
@@ -148,15 +164,15 @@ export function resolveActionAuthority(
       ? { kind: dataScope }
       : dataScope === 'SELF_ONLY'
         ? { kind: 'SELF', ownerId }
-        : dataScope === 'DEPT_ONLY'
+        : dataScope === 'DEPT_ONLY' && visibleDepartmentIds.length === 1
           ? { kind: 'DEPT', ownerId, departmentId: visibleDepartmentIds[0]! }
           : { kind: 'DEPT_SET', ownerId, departmentIds: visibleDepartmentIds }
   const result = {
     dataScope,
     visibleDepartmentIds,
-    subtreeDepartmentIds: tree,
+    subtreeDepartmentIds: [...tree],
     visible,
-    subtree: new Set(tree),
+    subtree: tree,
     plan,
   }
   cache.set(action, result)
@@ -221,7 +237,8 @@ export function createRowAccessCheck(
         )
   return (target) =>
     (!!target.ownerId && target.ownerId === plan.ownerId) ||
-    (!!target.departmentId && ids.has(target.departmentId))
+    (!!target.departmentId && ids.has(target.departmentId)) ||
+    !!target.departmentIds?.some((id) => ids.has(id))
 }
 export function canAccessRow(
   principal: DataScopePrincipal,
@@ -265,6 +282,15 @@ export function evaluateGrantAuthority(
 ): GrantCheckResult {
   if (actor.isDisabled) {
     return deny('账号已停用')
+  }
+  if (target.targetDepartmentId === null && requiresDepartment(target)) {
+    return deny('本部门和部门子树角色必须指定适用部门')
+  }
+  if (
+    target.targetDepartmentId != null &&
+    (!actor.departmentsInstalled || !isDepartmentRoleAllowed(target))
+  ) {
+    return deny('部门授权不能包含全局操作、全部或自定义数据范围')
   }
   if (actor.isSuperAdmin) {
     return allowed
@@ -331,7 +357,7 @@ export function evaluateTargetUserAuthority(
   for (const role of target.roles) {
     const check = evaluateGrantAuthority(
       actor,
-      { ...role, targetDepartmentId: target.departmentId },
+      { ...role, targetDepartmentId: role.targetDepartmentId ?? null },
       action,
     )
     if (!check.allowed) {
@@ -343,25 +369,32 @@ export function evaluateTargetUserAuthority(
   return allowed
 }
 
-/** 裁剪部门时，任何残留部门身份或范围都必须触发回源。 */
+/** 缓存不能复活离任、缺少授权部门或裁剪模块后已不可达的范围。 */
 export function isDataScopeReachable(
-  principal: Pick<
-    AuthenticatedUser,
-    'departmentId' | 'departmentName' | 'subtreeDepartmentIds' | 'roles'
-  >,
+  principal: Pick<AuthenticatedUser, 'departmentId' | 'departmentName' | 'departmentIds' | 'roles'>,
   installed: boolean,
 ) {
-  return (
-    installed ||
-    (principal.departmentId === null &&
-      principal.departmentName == null &&
-      !principal.subtreeDepartmentIds?.length &&
-      principal.roles.every((role) =>
-        [role, ...role.scopeOverrides].every(
-          (grant) =>
-            (grant.dataScope === 'ALL' || grant.dataScope === 'SELF_ONLY') &&
-            !grant.customDepartmentIds.length,
-        ),
-      ))
-  )
+  if (
+    !installed &&
+    (principal.departmentId !== null ||
+      principal.departmentName != null ||
+      principal.departmentIds?.length)
+  ) {
+    return false
+  }
+  return principal.roles.every((role) => {
+    if (!validBinding(principal, role)) {
+      return false
+    }
+    const scopes = [role, ...role.scopeOverrides]
+    if (
+      !installed &&
+      scopes.some((grant) => grant.dataScope === 'CUSTOM' || grant.customDepartmentIds.length)
+    ) {
+      return false
+    }
+    return scopes.some(({ dataScope }) => dataScope === 'DEPT_AND_CHILDREN')
+      ? !!role.departmentId && !!role.subtreeDepartmentIds?.includes(role.departmentId)
+      : !role.subtreeDepartmentIds?.length
+  })
 }

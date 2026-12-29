@@ -8,7 +8,8 @@ export const proposalsComments = [
     columns: {
       id: '稳定业务操作编号',
       actorId: '发起人',
-      departmentId: '发起时部门快照',
+      departmentId: '发起时主部门快照',
+      authorityHash: '发起时任职与授权范围摘要',
       source: '发起入口',
       client: '客户端标识',
       callId: '首次调用关联编号',

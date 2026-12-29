@@ -18,11 +18,12 @@ const ticketSchema = z.object({
   policy: z.enum(['required', 'always', 'mfa']),
   target: z.string(),
   enrolled: z.boolean(),
+  managed: z.boolean(),
 })
 type Ticket = z.infer<typeof ticketSchema>
 
-function ticketDigest({ operation, policy, target, enrolled }: Ticket) {
-  return digest([operation, policy, target, enrolled])
+function ticketDigest({ operation, policy, target, enrolled, managed }: Ticket) {
+  return digest([operation, policy, target, enrolled, managed])
 }
 
 function key(ctx: RequestContext, kind: 'challenge' | 'proof', token: string) {
@@ -56,6 +57,7 @@ export const guardStepUp = Effect.fn('auth.guardStepUp')(function* (
       .update(JSON.stringify(['step-up', path, reusable ? null : input]))
       .digest('base64url'),
     enrolled,
+    managed: ctx.user.enterpriseManaged === true,
   }
   const proof = ctx.stepUpProof
   if (proof && /^[\w-]{43}$/.test(proof)) {
@@ -74,7 +76,7 @@ export const guardStepUp = Effect.fn('auth.guardStepUp')(function* (
       operation,
       reusable,
       rpId: new URL(env.ADMIN_ORIGIN).hostname,
-      method: enrolled ? 'totp' : policy === 'mfa' ? 'passkey' : 'password',
+      method: enrolled ? 'totp' : policy === 'mfa' || ticket.managed ? 'passkey' : 'password',
     },
   })
 })
@@ -92,7 +94,11 @@ export const readChallenge = Effect.fnUntraced(function* (ctx: RequestContext, c
       catch: () => appError('STEP_UP_INVALID'),
     }),
   )
-  if (!parsed.success || parsed.data.enrolled !== (ctx.user?.twoFactorEnabled === true)) {
+  if (
+    !parsed.success ||
+    parsed.data.managed !== (ctx.user?.enterpriseManaged === true) ||
+    parsed.data.enrolled !== (ctx.user?.twoFactorEnabled === true)
+  ) {
     return yield* appError('STEP_UP_INVALID')
   }
   return { ticket: parsed.data, challengeKey, raw }

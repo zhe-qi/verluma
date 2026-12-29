@@ -38,7 +38,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 import { type ExpandedState } from '@tanstack/react-table'
-import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -55,7 +55,6 @@ import { departmentSearchOptions } from './search-query'
 import { useDepartmentTreeKeyboard } from './use-department-tree-keyboard'
 
 const ROOT_PARENT_VALUE = '__root__'
-const NONE_LEADER_VALUE = '__none__'
 
 const deptFormSchema = CreateDepartmentInputSchema.pick({
   name: true,
@@ -64,7 +63,7 @@ const deptFormSchema = CreateDepartmentInputSchema.pick({
   parentId: z.string(),
   sortOrder: z.int().min(0).max(10_000),
   status: RecordStatusSchema,
-  leaderUserId: z.string(),
+  leaderUserIds: CreateDepartmentInputSchema.shape.leaderUserIds.unwrap(),
 })
 
 type DeptFormValues = z.infer<typeof deptFormSchema>
@@ -130,7 +129,7 @@ export function DepartmentsPage() {
   const [userSearch, setUserSearch] = useState('')
   // 负责人与上级部门都采用服务端搜索：对输入做防抖，避免每次按键都查询。
   const debouncedUserSearch = useDebouncedValue(userSearch.trim(), 250)
-  const [leaderFallback, setLeaderFallback] = useState('')
+  const [leaderLabels, setLeaderLabels] = useState<Partial<Record<string, string>>>({})
   const [parentSearch, setParentSearch] = useState('')
   const debouncedParentSearch = useDebouncedValue(parentSearch.trim(), 250)
   const [parentFallback, setParentFallback] = useState('')
@@ -238,7 +237,7 @@ export function DepartmentsPage() {
       name: '',
       sortOrder: 0,
       status: 'active',
-      leaderUserId: NONE_LEADER_VALUE,
+      leaderUserIds: [],
     } as z.input<typeof deptFormSchema>,
   })
 
@@ -253,7 +252,7 @@ export function DepartmentsPage() {
 
   function resetDepartmentForm(parentId: string) {
     setEditingDept(null)
-    setLeaderFallback('')
+    setLeaderLabels({})
     setUserSearch('')
     setParentSearch('')
     // keepDefaultValues：保留空模板作为默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
@@ -264,7 +263,7 @@ export function DepartmentsPage() {
         name: '',
         sortOrder: 0,
         status: 'active',
-        leaderUserId: NONE_LEADER_VALUE,
+        leaderUserIds: [],
       },
       { keepDefaultValues: true },
     )
@@ -273,7 +272,7 @@ export function DepartmentsPage() {
 
   function openEditDialog(dept: Department) {
     setEditingDept(dept)
-    setLeaderFallback(dept.leaderUserName ?? '')
+    setLeaderLabels(Object.fromEntries(dept.leaders.map(({ id, name }) => [id, name])))
     setUserSearch('')
     setParentSearch('')
     setParentFallback('')
@@ -285,7 +284,7 @@ export function DepartmentsPage() {
         name: dept.name,
         sortOrder: dept.sortOrder,
         status: dept.status,
-        leaderUserId: dept.leaderUserId ?? NONE_LEADER_VALUE,
+        leaderUserIds: dept.leaders.map(({ id }) => id),
       },
       { keepDefaultValues: true },
     )
@@ -294,16 +293,16 @@ export function DepartmentsPage() {
 
   const saveMutation = useMutation({
     mutationFn: async (values: DeptFormValues) => {
-      const leaderUserId =
-        values.leaderUserId && values.leaderUserId !== NONE_LEADER_VALUE
-          ? values.leaderUserId
-          : null
+      const { leaderUserIds } = values
       if (editingDept) {
+        const changed =
+          editingDept.leaders.length !== leaderUserIds.length ||
+          editingDept.leaders.some(({ id }) => !leaderUserIds.includes(id))
         const patch = {
           ...(values.name !== editingDept.name && { name: values.name }),
           ...(values.sortOrder !== editingDept.sortOrder && { sortOrder: values.sortOrder }),
           ...(values.status !== editingDept.status && { status: values.status }),
-          ...(leaderUserId !== editingDept.leaderUserId && { leaderUserId }),
+          ...(changed && { leaderUserIds }),
         }
         if (Object.keys(patch).length === 0) {
           return null
@@ -316,7 +315,7 @@ export function DepartmentsPage() {
         name: values.name,
         sortOrder: values.sortOrder,
         status: values.status,
-        leaderUserId,
+        leaderUserIds,
       })
     },
     onSuccess: (saved) => {
@@ -408,12 +407,14 @@ export function DepartmentsPage() {
       cell: ({ row }) => <RecordStatusBadge status={row.original.status} />,
     },
     {
-      accessorKey: 'leaderUserName',
+      accessorKey: 'leaders',
       header: m.departments_col_leader(),
       meta: { className: 'w-40' },
       cell: ({ row }) =>
-        row.original.leaderUserName ? (
-          row.original.leaderUserName
+        row.original.leaders.length ? (
+          <span className="line-clamp-2 break-words whitespace-normal">
+            {row.original.leaders.map(({ name }) => name).join(' / ')}
+          </span>
         ) : (
           <span className="text-muted-foreground">—</span>
         ),
@@ -685,30 +686,26 @@ export function DepartmentsPage() {
         </div>
         <FormField
           form={form}
-          name="leaderUserId"
+          name="leaderUserIds"
           render={({ field }) => (
             <FormItem>
               <FormLabel>{m.departments_col_leader()}</FormLabel>
               <FormControl>
                 <Combobox
-                  value={field.state.value ?? NONE_LEADER_VALUE}
+                  value=""
                   onValueChange={(next) => {
-                    field.handleChange(next)
+                    const option = userOptions.find(({ value }) => value === next)
+                    if (!option || field.state.value.includes(next)) {
+                      return
+                    }
+                    setLeaderLabels((current) => ({ ...current, [next]: option.label }))
+                    field.handleChange([...field.state.value, next])
                     setUserSearch('')
-                    setLeaderFallback(
-                      next === NONE_LEADER_VALUE
-                        ? ''
-                        : (userOptions.find((option) => option.value === next)?.label ?? ''),
-                    )
                   }}
-                  options={[
-                    { value: NONE_LEADER_VALUE, label: m.departments_no_leader() },
-                    ...userOptions,
-                  ]}
+                  options={userOptions.filter(({ value }) => !field.state.value.includes(value))}
                   searchable
                   onSearchChange={setUserSearch}
                   loading={usersQuery.isFetching}
-                  fallbackLabel={leaderFallback || undefined}
                   placeholder={
                     canReadUsers ? m.departments_leader_search() : m.departments_no_leader()
                   }
@@ -717,6 +714,32 @@ export function DepartmentsPage() {
                   className="w-full"
                 />
               </FormControl>
+              {field.state.value.length > 0 && (
+                <ul className="flex max-h-32 flex-wrap gap-1.5 overflow-auto">
+                  {field.state.value.map((id: string) => (
+                    <li
+                      key={id}
+                      className="bg-muted flex max-w-full items-center gap-1 rounded-md py-0.5 ps-2 pe-1 text-xs"
+                    >
+                      <span className="truncate">{leaderLabels[id] ?? id}</span>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        disabled={!canReadUsers}
+                        aria-label={m.departments_leader_remove({ name: leaderLabels[id] ?? id })}
+                        onClick={() =>
+                          field.handleChange(
+                            field.state.value.filter((value: string) => value !== id),
+                          )
+                        }
+                      >
+                        <X />
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               <FormMessage />
             </FormItem>
           )}

@@ -19,6 +19,9 @@ export const authComments = [
       ...extractSchemaComments(AdminUserSchema, {
         omit: [
           'departmentId',
+          'departmentIds',
+          'memberships',
+          'roleBindings',
           'departmentCode',
           'departmentName',
           'roleIds',
@@ -26,6 +29,7 @@ export const authComments = [
           'roleBindingsHidden',
         ],
       }),
+      enterpriseManaged: '是否为企业同步创建的无密码托管账号',
       sessionEpoch: '登录会话代次，撤销用户会话时递增，防止旧凭据校验结果迟到写入',
       emailVerified: '邮箱是否已验证',
       image: '头像地址',
@@ -114,8 +118,13 @@ export const authComments = [
   }),
 
   describeTable(userRoles, {
-    table: '用户与角色多对多关联表',
+    table: '用户角色授权及独立来源',
     columns: {
+      id: '授权 ID',
+      expiresAt: '外部授权最晚有效时间，手动授权为空',
+      departmentId: '适用任职部门 ID，账号级授权为空',
+      source: '授权来源，手动授权为 manual',
+      sourceId: '来源记录标识，手动授权为 manual',
       userId: '用户 ID',
       roleId: '角色 ID',
       createdAt: baseColumnComments.createdAt,

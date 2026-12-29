@@ -1,5 +1,6 @@
 import { isNull, sql } from 'drizzle-orm'
 import {
+  boolean,
   index,
   integer,
   pgTable,
@@ -32,14 +33,10 @@ export const departments = pgTable(
     ancestors: text('ancestors').notNull().default('/'),
     sortOrder: integer('sort_order').notNull().default(0),
     status: recordStatusEnum('status').notNull().default('active'),
-    leaderUserId: uuid('leader_user_id'),
   },
   (table) => [
     uniqueIndex('departments_code_active_uq').on(table.code).where(isNull(table.deletedAt)),
     index('departments_parent_id_idx').on(table.parentId),
-    index('departments_leader_user_id_idx')
-      .on(table.leaderUserId)
-      .where(sql`${table.leaderUserId} IS NOT NULL`),
     index('departments_list_order_idx')
       .on(table.ancestors, table.sortOrder, table.id)
       .where(isNull(table.deletedAt)),
@@ -52,13 +49,36 @@ export const userDepartments = pgTable(
   'user_departments',
   {
     userId: uuid('user_id')
-      .primaryKey()
+      .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     departmentId: uuid('department_id')
       .notNull()
       .references(() => departments.id, { onDelete: 'restrict' }),
+    isPrimary: boolean('is_primary').notNull().default(true),
   },
-  (table) => [index('user_departments_department_id_idx').on(table.departmentId)],
+  (table) => [
+    primaryKey({ name: 'user_departments_pk', columns: [table.userId, table.departmentId] }),
+    uniqueIndex('user_departments_primary_uq')
+      .on(table.userId)
+      .where(sql`${table.isPrimary}`),
+    index('user_departments_department_id_idx').on(table.departmentId),
+  ],
+)
+
+export const departmentLeaders = pgTable(
+  'department_leaders',
+  {
+    departmentId: uuid('department_id')
+      .notNull()
+      .references(() => departments.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+  },
+  (table) => [
+    primaryKey({ name: 'department_leaders_pk', columns: [table.departmentId, table.userId] }),
+    index('department_leaders_user_id_idx').on(table.userId),
+  ],
 )
 
 /** 角色自定义数据范围（dataScope=CUSTOM）关联部门表 */

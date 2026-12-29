@@ -467,8 +467,16 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
     await tx
       .insert(schema.userRoles)
       .values([
-        { userId: DEMO_SEED_IDS.userRdLead, roleId: BASE_IDS.roleDeptManager },
-        { userId: DEMO_SEED_IDS.userOpsLead, roleId: BASE_IDS.roleDeptManager },
+        {
+          userId: DEMO_SEED_IDS.userRdLead,
+          roleId: BASE_IDS.roleDeptManager,
+          departmentId: BASE_IDS.deptRd,
+        },
+        {
+          userId: DEMO_SEED_IDS.userOpsLead,
+          roleId: BASE_IDS.roleDeptManager,
+          departmentId: BASE_IDS.deptOps,
+        },
         { userId: DEMO_SEED_IDS.userSecAuditor, roleId: DEMO_SEED_IDS.roleSecurityAuditor },
         { userId: DEMO_SEED_IDS.userRdBackend, roleId: BASE_IDS.roleMember },
         { userId: DEMO_SEED_IDS.userRdFrontend, roleId: BASE_IDS.roleMember },

@@ -98,6 +98,10 @@ EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris"
 
 通过 `AUTH_2FA_POLICY=optional|super-admin|all` 设置登录策略，`AUTH_2FA_ROLES` 可追加逗号分隔的角色编码。各实例保持一致。反代需透传 `X-Verluma-Step-Up`，禁止记录复验凭证。详见[认证与权限](/docs/auth-and-permissions#危险操作复验)。
 
+### 企业身份与通讯录同步
+
+接入钉钉、飞书或企业微信时，按[首次配置](/docs/enterprise-identity#首次配置)设置 `ENTERPRISE_SYNC_CONFIG_FILE`、`ENTERPRISE_GRANT_TTL_SECONDS` 和 `ENTERPRISE_EXPANSION_THRESHOLD`。将包含密钥环和应用凭证的 JSON 文件只读挂载到 API 容器。企业登录还需要同源 HTTPS 和平台回调地址。
+
 ### 文件引擎与预算
 
 **CSV 和 Excel** 使用独立的文件引擎。仓库 Dockerfile 为安装了导入导出的工程构建 Excelize 可执行文件和 CSV Worker、WASM。自行打包时，核对 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR`，后者应包含 `csv-worker.mjs` 与 `csv.wasm`。本地可用 `pnpm build:transfers` 准备引擎。
@@ -159,7 +163,7 @@ APP_ROLE=api node apps/api/dist/server.js
 <Step>
 ### 部署独立 Worker
 
-选择单实例 `APP_ROLE=all` 时跳过这一步。
+选择单实例 `APP_ROLE=all` 且无需企业后台同步时，可跳过这一步。[企业定时核对与事件消费](/docs/enterprise-identity#定时核对与事件回调)只在 `APP_ROLE=worker` 进程中运行。
 
 ```bash
 docker build --target worker -t verluma-worker .

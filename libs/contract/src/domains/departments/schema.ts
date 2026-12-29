@@ -7,7 +7,6 @@ import {
   entityBaseFields,
   hasProvidedField,
   nullableField,
-  nullablePatchField,
   patchField,
 } from '#core/primitives'
 import { RecordStatusSchema } from '#enums'
@@ -21,12 +20,19 @@ const departmentFields = {
   status: RecordStatusSchema.meta({ description: '启停状态' }),
 } as const
 
+const leaderUserIds = z
+  .array(UuidSchema)
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length, '部门负责人不能重复')
+  .meta({ description: '负责人用户 ID 列表，传入空数组清空负责人' })
+
 export const DepartmentSchema = z.object({
   ...entityBaseFields,
   ...departmentFields,
   parentId: nullableField(departmentFields.parentId),
-  leaderUserId: nullableField(UuidSchema).meta({ description: '部门负责人用户 ID' }),
-  leaderUserName: z.string().max(100).nullable().meta({ description: '部门负责人姓名' }),
+  leaders: z
+    .array(z.object({ id: UuidSchema, name: z.string().max(100) }))
+    .meta({ description: '部门负责人列表，无部门读取权限时返回空数组' }),
 })
 export type Department = z.infer<typeof DepartmentSchema>
 
@@ -91,14 +97,14 @@ export const CreateDepartmentInputSchema = z.object({
   name: departmentFields.name,
   sortOrder: departmentFields.sortOrder.default(0),
   status: departmentFields.status.default('active'),
-  leaderUserId: nullableField(UuidSchema).optional(),
+  leaderUserIds: leaderUserIds.optional(),
 })
 export type CreateDepartmentInput = z.infer<typeof CreateDepartmentInputSchema>
 
 /**
  * 部门 PATCH 可更新字段白名单（唯一真理源）：契约的“至少一个有效字段”校验与 repo 的局部更新载荷共用。
  */
-export const DEPARTMENT_PATCH_FIELDS = ['name', 'sortOrder', 'status', 'leaderUserId'] as const
+export const DEPARTMENT_PATCH_FIELDS = ['name', 'sortOrder', 'status', 'leaderUserIds'] as const
 
 export const UpdateDepartmentInputSchema = z
   .object({
@@ -106,7 +112,7 @@ export const UpdateDepartmentInputSchema = z
     name: patchField(departmentFields.name),
     sortOrder: patchField(departmentFields.sortOrder),
     status: patchField(departmentFields.status),
-    leaderUserId: nullablePatchField(UuidSchema),
+    leaderUserIds: patchField(leaderUserIds),
   })
   .refine((data) => hasProvidedField(data, DEPARTMENT_PATCH_FIELDS), {
     message: '更新请求至少需要提供一个有效字段',
