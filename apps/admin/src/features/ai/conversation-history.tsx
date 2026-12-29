@@ -40,6 +40,7 @@ export function useConversationList(enabled: boolean, keyword = '') {
 
 export function ConversationHistory({
   page = false,
+  compact = false,
   title,
   activeId,
   busy,
@@ -47,6 +48,7 @@ export function ConversationHistory({
   onRename,
 }: {
   readonly page?: boolean
+  readonly compact?: boolean
   readonly title: string
   readonly activeId: string | null
   readonly busy: boolean
@@ -119,17 +121,23 @@ export function ConversationHistory({
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
-          aria-label={m.ai_history()}
-          title={title}
+          aria-label={compact ? m.ai_agent_all() : m.ai_history()}
+          title={compact ? m.ai_history() : title}
           render={
             <Button
               variant="ghost"
-              className="h-8 max-w-full min-w-0 justify-start border-0 ps-1 pe-2 font-semibold"
+              className={
+                compact
+                  ? 'text-muted-foreground h-7 px-2 text-xs'
+                  : 'h-8 max-w-full min-w-0 justify-start border-0 ps-1 pe-2 font-semibold'
+              }
             />
           }
         >
           {page && <History className="text-muted-foreground shrink-0" />}
-          <span className="min-w-0 truncate">{page && !activeId ? m.ai_history() : title}</span>
+          <span className="min-w-0 truncate">
+            {compact ? m.ai_agent_all() : page && !activeId ? m.ai_history() : title}
+          </span>
           <ChevronDown className="text-muted-foreground" />
         </PopoverTrigger>
         <PopoverContent align="start" className="w-80 max-w-[calc(100vw-2rem)] gap-2">

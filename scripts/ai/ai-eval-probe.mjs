@@ -32,12 +32,8 @@ const results = checks.map(([id, intent, expected, answerOnly]) => {
   })
   const tools = describeAiTools(registry, allowed, true, false, false, {
     ...mode,
-    sourcePathname: pathname,
     approvals: false,
-    selected: false,
     preview: false,
-    intent,
-    prefill: false,
   })
   const navigation = tools
     .filter(({ name }) => ['navigateToPage', 'openPage', 'applyPageFilters'].includes(name))
@@ -67,19 +63,16 @@ function probeMatrix() {
   for (const scenario of dialogues().filter(({ group }) => group.startsWith('U'))) {
     let sourcePathname = scenario.page.pathname
     for (const [index, turn] of scenario.turns.entries()) {
-      const intent = turn.prompt
+      const pending = Boolean(scenario.turns[index - 1]?.facts.pending)
       const answerOnly = turn.answerOnly
-      const key = JSON.stringify([intent, answerOnly, sourcePathname])
+      const key = JSON.stringify([pending, answerOnly, sourcePathname])
       if (!cache.has(key)) {
         const options = {
-          sourcePathname,
+          pending,
           pageProtocol: 2,
           answerOnly,
           approvals: false,
-          selected: false,
           preview: false,
-          intent,
-          prefill: false,
         }
         const names = describeAiTools(registry, allowed, true, false, false, options).map(
           (t) => t.name,
@@ -108,7 +101,7 @@ function probeMatrix() {
 
 // 只把上一轮预置的查询输入当作合成历史，逐轮检查工具、参数和范围。不会提交页面或业务操作。
 async function probeDecisions() {
-  const { classifyPageIntent, layoutClarification, resumeLayout } =
+  const { layoutClarification, resumeLayout } =
     await import('../../apps/api/src/features/ai/ai.logic.ts')
   const { planPageNavigation } = await import('../../apps/api/src/http/ai-page-action.ts')
   const { applyWorkbenchEdits, createWorkbenchPreset } =
@@ -145,22 +138,15 @@ async function probeDecisions() {
     let layout
     const messages = []
     for (const [index, turn] of scenario.turns.entries()) {
-      const intent = turn.prompt
-      const policy = classifyPageIntent(intent)
       const users = sourcePathname === '/system/users'
-      const selected = policy.selection === 'disable'
-      const prefill = policy.prefill || (pending === 'form' && !policy.cancel)
       const problems = []
       const options = {
         pageProtocol: scenario.situation === 'legacy' ? undefined : 2,
-        sourcePathname,
         approvals: true,
         preview: users,
-        selected,
-        prefill,
+        pending: Boolean(pending),
         formPath: sourcePathname,
         answerOnly: turn.answerOnly,
-        intent: pending === 'layout' && !policy.cancel ? '调整工作台卡片' : intent,
       }
       const key = JSON.stringify([options, scenario.situation])
       if (!cache.has(key)) {
@@ -203,17 +189,13 @@ async function probeDecisions() {
             call.name,
             call.input,
             {
-              intent,
               messages,
               redactions: new Set(),
               sourcePathname,
-              stayHere: policy.stayHere,
               navigationTaskId: crypto.randomUUID(),
               conversation: { id: crypto.randomUUID() },
-              scopeReply:
-                pending === 'scope'
-                  ? { status: 'active', scope: call.input.scope, count: false }
-                  : undefined,
+              pending:
+                pending === 'scope' ? { type: 'scope', status: 'active', count: false } : undefined,
             },
             'offline',
           )
@@ -226,12 +208,18 @@ async function probeDecisions() {
             problems.push('页面计划不匹配')
           }
         }
-        if (call.name === 'editWorkbench') {
+        if (call.name === 'editWorkbench' && call.input.ask) {
+          layout = layoutClarification(call.input, definition)?.goal
+          if (!layout) {
+            problems.push('工作台未形成候选')
+          }
+        }
+        if (call.name === 'editWorkbench' && call.input.ordinal) {
           const edit =
             layout &&
             resumeLayout(
               { ...layout, revision: 1 },
-              2,
+              call.input.ordinal,
               {
                 base: { revision: 1, definition, readOnly: false },
                 definition,
@@ -240,25 +228,22 @@ async function probeDecisions() {
               },
               caps,
             )
-          if (JSON.stringify(edit?.edits) !== JSON.stringify(call.input.edits)) {
+          if (
+            JSON.stringify(edit?.edits) !==
+            JSON.stringify([{ op: 'resize', id: 'trend2', width: 'full' }])
+          ) {
             problems.push('候选或宽度不符')
           }
         }
       }
-      if (turn.calls.length > 1 && turn.effects.length) {
+      if (
+        turn.calls.filter((call) => call.name !== 'readWorkbench').length > 1 &&
+        turn.effects.length
+      ) {
         problems.push('同批多动作不可执行')
-      }
-      if (turn.facts.pending === 'layout') {
-        layout = layoutClarification(intent, definition)
-        if (!layout) {
-          problems.push('工作台未形成候选')
-        }
       }
       if (turn.facts.pending === 'form' && !tools.includes('prefillPageForm')) {
         problems.push('无法询问缺失字段')
-      }
-      if (pending && turn.facts.pending === null && !turn.calls.length && !policy.cancel) {
-        problems.push('旧任务未取消')
       }
       checks.push({ id: scenario.id, turn: index + 1, problems, passed: !problems.length })
       pending = turn.facts.pending

@@ -8,7 +8,7 @@ import {
   type ClarificationGoal,
 } from '#features/ai-runs/queries'
 import { APPLY_FILTERS } from '#http/ai-page-action'
-import { aiActionDisabled, describeAiTools, aiToolTokens } from '#http/ai-tools'
+import { aiActionDisabled, describeAiTools, fitAiTools, aiToolTokens } from '#http/ai-tools'
 import type { AiEnv, AiModelConfig } from '#infra/ai-env'
 import { acquireAiStream } from '#infra/ai-quota'
 import { AiService } from '#infra/ai.layer'
@@ -37,7 +37,6 @@ import {
 } from '@verluma/contract'
 import { CurrentWideEvent } from '@verluma/runtime'
 
-import { editLayout, classifyPageIntent, layoutInstructions } from './ai.logic.ts'
 import {
   estimateAiTokens,
   measuredAiTokens,
@@ -403,95 +402,42 @@ export const turnContext = Effect.fnUntraced(function* (input: TurnPage, env: Ai
   return { allowed, redactions, sourcePathname, runtimeContextBlock }
 })
 
-function ordinal(text: string) {
-  const value =
-    /^(?:选|就要|就选)?第([一二三四五六七八九十]|[1-9]\d?)(?:张|个)(?:图|卡片)?[。！! ]*$/.exec(
-      text,
-    )?.[1]
-  return value ? Number(value) || '〇一二三四五六七八九十'.indexOf(value) : undefined
-}
-
-function scopeChoice(text: string) {
-  if (
-    /^(?:选|用|保留|就用)?(?:当前列表|原列表|现有条件|当前视图|现在的范围|当前范围)[。！! ]*$/.test(
-      text,
-    )
-  ) {
-    return 'current' as const
-  }
-  if (
-    /^(?:选|用|查看|改成)?(?:所有可见(?:用户|账号)?|全部可见(?:用户|账号)?|所有用户|全部我有权限看的)[。！! ]*$/.test(
-      text,
-    )
-  ) {
-    return 'all' as const
-  }
-  return undefined
-}
-
-type Reply =
-  | { type: 'scope'; scope: 'current' | 'all'; status?: 'active' | 'disabled'; count: boolean }
-  | { type: 'form' }
-  | { type: 'layout'; goal: Extract<ClarificationGoal, { type: 'layout' }>; ordinal: number }
-  | { type: 'expired' | 'cancelled' | 'unrelated' }
-  | undefined
-
 const resolveClarification = Effect.fnUntraced(function* (
   binding: ClarificationBinding | undefined,
   pointer: ClarificationPointer | undefined,
-  intent: string,
-  policy: ReturnType<typeof classifyPageIntent>,
-  explicitAnswerOnly: boolean,
   draftRevision?: number,
 ) {
-  const answerOnly = explicitAnswerOnly || policy.answerOnly
-  const scope = scopeChoice(intent)
-  const index = ordinal(intent)
-  const fragment = scope || index || /^(?:标题|正文|内容)(?:是|为|叫|[：:])/.test(intent)
-  const expired = { type: 'expired' } as const
-  if (!binding || !pointer) {
-    return fragment && !answerOnly ? expired : undefined
+  if (!pointer) {
+    return
   }
-  const goal = yield* takeClarification(binding, pointer, false)
-  if (!goal) {
-    return fragment && !answerOnly ? expired : undefined
+  const goal =
+    binding && !aiActionDisabled('clarification')
+      ? yield* takeClarification(binding, pointer, false)
+      : undefined
+  if (!goal || (goal.type === 'form' && goal.draftRevision !== draftRevision)) {
+    return { type: 'expired' } as const
   }
-  if (
-    aiActionDisabled('clarification') ||
-    aiActionDisabled(
-      goal.type === 'layout'
-        ? editLayout
-        : goal.type === 'form'
-          ? 'prefillPageForm'
-          : 'applyPageFilters',
-    )
-  ) {
-    yield* takeClarification(binding, pointer, true)
-    return fragment ? expired : undefined
-  }
-  let reply: Reply
-  if (policy.cancel || explicitAnswerOnly) {
-    reply = { type: 'cancelled' }
-  } else if (policy.answerOnly) {
-    return { type: 'unrelated' } as const
-  } else if (goal.type === 'scope' && scope) {
-    reply = { type: 'scope', scope, status: goal.status, count: goal.count }
-  } else if (goal.type === 'form' && /标题|正文|内容/.test(intent) && !/[?？]$/.test(intent)) {
-    reply = draftRevision === goal.draftRevision ? { type: 'form' } : expired
-  } else if (goal.type === 'layout' && index) {
-    reply = index <= goal.ids.length ? { type: 'layout', goal, ordinal: index } : expired
-  } else if (fragment) {
-    reply = expired
-  } else if (
-    /改成|换成|改为|换个|另一个|重新|转到|打开|预填|筛选/.test(intent) ||
-    policy.selection
-  ) {
-    reply = { type: 'cancelled' }
-  } else {
-    return { type: 'unrelated' } as const
-  }
-  return (yield* takeClarification(binding, pointer, true)) ? reply : expired
+  return goal
 })
+
+function pendingInstructions(goal: ClarificationGoal | { type: 'expired' } | undefined) {
+  switch (goal?.type) {
+    case 'scope':
+      return (
+        '待确认用户筛选范围，状态为' +
+        goal.status +
+        '。用户选择后调用 applyPageFilters，source=pending，保留状态，scope 取 current 或 all，目标页为 /system/users。'
+      )
+    case 'layout':
+      return '上次询问同名工作台卡片。用户选择后先读工作台，再向 editWorkbench 仅传 ordinal。'
+    case 'form':
+      return '上次询问公告预填字段。仅在用户补充时继续预填，不自行补写缺失内容。'
+    case 'expired':
+      return '先前任务已过期，不能继续操作，请用户重新说明目标。'
+    case undefined:
+      return ''
+  }
+}
 
 export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   input: Extract<ChatRequest, { trigger: 'submit-message' }>,
@@ -530,8 +476,6 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     sourcePathname === '/system/users' && input.selectionView
       ? { ...input.selectionView, intent: input.message.text }
       : undefined
-  const intent = input.message.text
-  const policy = classifyPageIntent(intent)
   const protocol = model.supportsTools && input.browserPageRead ? input.pageProtocol : undefined
   const pageView =
     protocol && sourcePathname && input.pageView
@@ -542,77 +486,50 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
           egressPolicyId: model.egressPolicyId,
         }
       : undefined
-  if (policy.selection === 'mixed' && !input.answerOnly) {
-    return yield* invalidChat(
-      '请明确使用页面勾选的账号，还是单独提供完整账号 ID 列表，二者不能混用',
-    )
-  }
   const reply = yield* resolveClarification(
     pageView && conversation
       ? { ...pageView, conversationId: conversation.id, messageCount: conversation.messageCount }
       : undefined,
     input.clarification,
-    intent,
-    policy,
-    Boolean(input.answerOnly),
     input.formView?.draftRevision,
   )
-  const answerOnly = Boolean(
-    input.answerOnly ||
-    policy.answerOnly ||
-    reply?.type === 'expired' ||
-    reply?.type === 'unrelated',
-  )
-  const selected = !answerOnly && policy.selection === 'disable'
-  const disableTask = selected && sourcePathname === '/system/users' ? input.disableView : undefined
-  const prefill = !answerOnly && (policy.prefill || reply?.type === 'form')
-  // 表单预填须绑定当前表单。不能把点名的公告内容交给参数页或字典页。
-  const requestedForm =
-    policy.prefill && /公告/.test(intent)
-      ? '/system/notices'
-      : policy.prefill && /参数/.test(intent)
-        ? '/system/params'
-        : undefined
-  const formHere = !requestedForm || requestedForm === sourcePathname
+  // 兼容旧客户端的显式只读约束。过期任务不可继续执行。
+  const answerOnly = Boolean(input.answerOnly || reply?.type === 'expired')
+  const disableTask = sourcePathname === '/system/users' ? input.disableView : undefined
   const formTask =
-    prefill && formHere && input.formView && sourcePathname
-      ? { ...input.formView, pathname: sourcePathname }
-      : undefined
+    input.formView && sourcePathname ? { ...input.formView, pathname: sourcePathname } : undefined
   const modules = yield* ModuleRegistry
   const definitions = model.supportsTools
-    ? describeAiTools(
-        registry,
-        allowed,
-        input.browserPageRead,
-        Boolean(dictTask && formHere),
-        Boolean(selectionTask),
-        {
-          pageProtocol: protocol,
-          answerOnly,
-          sourcePathname,
-          approvals: Boolean(modules.approvalRequirement),
-          selected,
-          preview: Boolean(disableTask),
-          intent: reply?.type === 'layout' ? '调整工作台卡片' : intent,
-          prefill,
-          formPath: formTask?.pathname,
-        },
+    ? fitAiTools(
+        describeAiTools(
+          registry,
+          allowed,
+          input.browserPageRead,
+          Boolean(dictTask),
+          Boolean(selectionTask),
+          {
+            pageProtocol: protocol,
+            answerOnly,
+            pending: Boolean(reply),
+            approvals: Boolean(modules.approvalRequirement),
+            preview: Boolean(disableTask),
+            formPath: formTask?.pathname,
+          },
+        ),
+        model.contextWindowTokens - model.maxOutputTokens,
       )
     : []
   const limits = {
-    instructions:
-      reply?.type === 'form'
-        ? [
-            AI_SYSTEM_PROMPT,
-            '正在继续原页面的预填任务。本轮输入是用户补充的字段，不要自行补写缺失内容。',
-          ].join('\n')
-        : definitions.some(({ name }) => name === editLayout)
-          ? [AI_SYSTEM_PROMPT, layoutInstructions].join('\n')
-          : definitions.some(({ name }) => name === APPLY_FILTERS)
+    instructions: definitions.length
+      ? [
+          definitions.some(({ name }) => name === APPLY_FILTERS)
             ? AI_FILTER_PROMPT
-            : definitions.length
-              ? AI_SYSTEM_PROMPT
-              : AI_TEXT_PROMPT,
+            : AI_SYSTEM_PROMPT,
+          pendingInstructions(reply),
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : AI_TEXT_PROMPT,
     current,
     supportsTools: model.supportsTools,
     contextWindowTokens: model.contextWindowTokens,
@@ -662,23 +579,25 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     ...turn,
     model,
     reasoningEffort: input.reasoningEffort,
+    approvals: Boolean(modules.approvalRequirement),
+    suppliedIds:
+      input.message.text.toLowerCase().match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g) ??
+      [],
     proposalRequest: definitions.some((d) => d.name === 'proposeChange')
-      ? { key: input.message.id, intent: input.message.text }
+      ? { key: input.message.id }
       : undefined,
     dictTask,
     selectionTask,
     disableTask,
     formTask,
-    intent,
     navigationTaskId: protocol ? input.message.id : undefined,
     pageBinding: pageView && {
       ...pageView,
       conversationId: turn.conversation.id,
       messageCount: turn.conversation.messageCount,
     },
-    stayHere: policy.stayHere,
     reply,
-    scopeReply: reply?.type === 'scope' ? reply : undefined,
+    pointer: input.clarification,
     answerOnly,
     definitions,
     limits: { ...limits, hiddenSources },

@@ -48,7 +48,6 @@ import {
   editLayout,
   type readLayout,
   type listComponents,
-  layoutIntent,
   type WorkbenchDraft,
 } from './ai.logic.ts'
 import {
@@ -301,15 +300,10 @@ export const commitAiWorkbench = Effect.fn('ai.commitWorkbench')(function* (
   signal: AbortSignal,
 ) {
   const db = yield* DbService
-  const mode = turn.reply?.type === 'layout' ? 'edit' : layoutIntent(turn.intent)
   if (
     !draft.complete ||
-    !mode ||
-    mode === 'read' ||
     !turn.definitions.some((tool) => tool.name === editLayout && tool.riskTier === 'preference') ||
-    draft.edits.some(
-      (edit) => edit.op === 'removeHidden' || (edit.op === 'rebuild' && mode !== 'rebuild'),
-    )
+    draft.edits.some((edit) => edit.op === 'removeHidden')
   ) {
     return yield* invalidChat('缺少明确的工作台编辑请求')
   }
@@ -587,7 +581,6 @@ export const previewAiWriteTool = Effect.fn('ai.previewWriteTool')(function* (
   if (
     legacyWriteBlocked(name) ||
     !tool ||
-    (tool.acceptIntent && !tool.acceptIntent(turn.intent)) ||
     !request ||
     !turn.definitions.some((definition) => definition.name === name)
   ) {
@@ -1003,18 +996,18 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     ...added,
     model,
     reasoningEffort,
+    approvals: false,
+    suppliedIds: [],
     proposalRequest: undefined,
     dictTask: undefined,
     selectionTask: undefined,
     disableTask: undefined,
     formTask: undefined,
-    intent: '',
     navigationTaskId: undefined,
     pageBinding: undefined,
     reply: undefined,
-    scopeReply: undefined,
+    pointer: undefined,
     answerOnly: true,
-    stayHere: true,
     started,
     quota,
     limits,

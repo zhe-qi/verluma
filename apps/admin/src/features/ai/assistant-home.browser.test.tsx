@@ -264,21 +264,21 @@ test('离开空白新对话不弹出助手，清空草稿后也不弹出', async
   expect(useAiAssistantStore.getState().open).toBe(false)
 })
 
-test('发送失败恢复草稿，重试仍为仅回答，成功后恢复普通对话', async () => {
+test('发送失败恢复草稿，首次发送和重试均由模型选择工具', async () => {
   const app = await mount({ failFirstChat: true })
   const text = '帮我筛选启用的用户'
-  const mode = button(m.ai_answer_only())
-  await mode.click()
   await prompt().fill(text)
   await userEvent.keyboard('{Enter}')
   await expect.element(page.getByRole('alert')).toBeVisible()
   await expect.element(prompt()).toHaveValue(text)
   await userEvent.keyboard('{Enter}')
   await expect.element(page.getByText('处理中间结果')).toBeVisible()
-  expect(app.chatCalls).toMatchObject([{ answerOnly: true }, { answerOnly: true }])
+  expect(app.chatCalls).toHaveLength(2)
+  for (const call of app.chatCalls) {
+    expect(call).not.toHaveProperty('answerOnly')
+  }
   app.finish()
   await expect.element(page.getByText('处理完成')).toBeVisible()
-  await expect.element(mode).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('对话页组合输入不发送，快捷入口聚焦，Activity 交接只保留一个会话、一个输入框和一个流', async () => {

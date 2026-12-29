@@ -496,7 +496,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const response = await api.chat(aiRequest('目前有哪些组件'))
       const tools = api.visits[0]?.payload.tools?.map((t) => t.name)
       expect(tools).toContain('listWorkbenchComponents')
-      expect(tools).not.toContain('editWorkbench')
+      expect(tools).toContain('editWorkbench')
       const prompt = JSON.stringify(api.visits[1]?.payload.prompt)
       expect(prompt).toContain('登录终端分布')
       expect(prompt).not.toMatch(/asyncHealthRate|activeUsers|Radar/)
@@ -506,7 +506,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
-  it('工作台按一轮合并编辑，普通问题不发偏好工具，撤权后回放和审计隐藏回执', async () => {
+  it('工作台按一轮合并编辑，普通问题不触发偏好写入，撤权后回放和审计隐藏回执', async () => {
     await setScope('ALL', false, true, ['audit:read', 'ai:audit:read'])
     let step = 0
     const api = await build(
@@ -541,10 +541,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(receipts).toHaveLength(1)
       const receipt = WorkbenchReceiptSchema.parse(receipts[0]?.data)
       expect(receipt.selected).toBe(true)
-      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual([
-        'readWorkbench',
-        'editWorkbench',
-      ])
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual(
+        expect.arrayContaining(['readWorkbench', 'editWorkbench']),
+      )
       const db = await dbRuntime.runPromise(DbService)
       const saved = await db.adapterDb
         .select()
@@ -563,8 +562,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect((await audit()).body).not.toContain(receipt.versionId)
       const follow = await api.chat(aiRequest('最近七天登录成功率是多少？', id))
       expect(api.visits).toHaveLength(4)
-      expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain('editWorkbench')
-      expect(api.visits.at(-1)?.payload.tools?.map((t) => t.name)).not.toContain('editWorkbench')
+      expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(receipt.versionId)
+      expect(api.visits.at(-1)?.payload.tools?.map((t) => t.name)).toContain('editWorkbench')
       expect(follow.body).not.toContain('data-workbench-receipt')
       await api.rpc('removeConversation', { id })
       await db.adapterDb.delete(aiConversations).where(eq(aiConversations.id, id))
@@ -1043,7 +1042,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expect(event).toMatchObject({ transient: true, data: disableView })
         const ref = DisableSelectionHandoffSchema.parse(event?.data)
         expect(api.visits).toHaveLength(1)
-        expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual([name])
+        expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toContain(name)
         expect(JSON.stringify(api.visits)).not.toContain(ref.runId)
         expect((await api.rpc('syncDisableSelection', { ...disableView, ids })).statusCode).toBe(
           200,
@@ -1062,32 +1061,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           ).statusCode,
         ).toBe(400)
         expect(JSON.stringify(api.visits)).not.toContain(ids[0])
-        for (const source of [
-          '所选',
-          '页面全选的',
-          '打勾的',
-          '勾上的',
-          '勾了的',
-          '勾的',
-          '所勾',
-          '已选的',
-        ]) {
-          expect(
-            (await ask('停用' + source + '账号，另加 ' + ids.slice(0, 2).join('、'))).statusCode,
-          ).toBe(400)
-        }
-        expect(
-          (await ask('全选页面上的用户，再加 ' + ids.slice(0, 2).join('、') + '，停用账号'))
-            .statusCode,
-        ).toBe(400)
-        expect(api.visits).toHaveLength(1)
+        const mixed = await ask('停用所选账号，另加 ' + ids.slice(0, 2).join('、'))
+        expect(mixed.body).not.toContain('data-disable-selection')
         args = { ids }
         expect((await ask()).body).not.toContain('data-disable-selection')
         for (const mode of ['drain', 'off']) {
           vi.stubEnv('AGENT_WRITES', mode)
           args = {}
           expect((await ask()).body).not.toContain('data-disable-selection')
-          expect(api.visits.at(-1)?.payload.tools ?? []).toHaveLength(0)
+          expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).not.toContain(name)
         }
       } finally {
         await db.delete(users).where(inArray(users.id, ids))
@@ -1109,11 +1091,16 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       )
       const ids = [randomUUID(), randomUUID(), randomUUID()]
       let proposed = ids.slice(0, 2)
+      let inquiryOnly = true
       const api = await build(
         {},
         {
           doStream: async () =>
-            toolStep(randomUUID(), 'proposeChange', { change: { kind: 'disable', ids: proposed } }),
+            inquiryOnly
+              ? textStep('请核对账号状态', stepUsage(10, 2))
+              : toolStep(randomUUID(), 'proposeChange', {
+                  change: { kind: 'disable', ids: proposed },
+                }),
         },
       )
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -1136,6 +1123,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           ids.map((id) => ({ id, username: 'pilot-' + id, name: '虚构用户' })),
         )
         const inquiry = await api.chat(aiRequest('查询以下两个账号是否停用 ' + proposed.join('、')))
+        inquiryOnly = false
         expect(inquiry.body).not.toContain('data-proposal')
         expect(await db.$count(proposals, eq(proposals.actorId, userMember))).toBe(0)
         expect(await ask(ids)).toBeUndefined()
@@ -2361,7 +2349,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           requests.map(({ messages }) => messages.filter(({ role }) => role === 'tool').length),
         ).toEqual([0, 1, 2])
         expect(requests.map(({ messages }) => messages[0])).toEqual(
-          Array.from({ length: 3 }, () => ({ role: 'system', content: AI_SYSTEM_PROMPT })),
+          Array.from({ length: 3 }, () => ({
+            role: 'system',
+            content: AI_SYSTEM_PROMPT,
+          })),
         )
         expect(
           requests[1]?.messages.find(({ role }) => role === 'assistant')?.reasoning_content,
@@ -2514,12 +2505,45 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     throw new Error('不应请求页面操作 ' + JSON.stringify(request))
   }
 
-  it('从看板追问在页面筛选，模型只给出原查询条件时也能拿到列表回执', async () => {
+  it('问答与跨页筛选获得相同工具，只有模型实际选择筛选时发出页面请求', async () => {
+    await setScope('ALL')
+    const api = await scriptedChat(
+      () => textStep('启用表示账号可用。', stepUsage(10, 2)),
+      () => toolStep('apply', 'applyPageFilters', filterActive),
+    )
+    try {
+      const ask = await pageChat(
+        api,
+        pageMessage('不要操作，已启动用户是什么意思？', undefined, '/dashboard'),
+        unexpectedPageRequest,
+      )
+      expect(ask.text).toContain('账号可用')
+      const action = await pageChat(
+        api,
+        pageMessage('帮我打开用户管理筛选已启动用户', undefined, '/dashboard'),
+        () => filterResult(active),
+      )
+      expect(action.requests).toMatchObject([
+        { pathname: usersPath, navigation: { inherit: true, search: active } },
+      ])
+      expect(action.text).toContain('仅显示启用账号')
+      expect(api.visits[0]?.payload.tools).toEqual(api.visits[1]?.payload.tools)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('从看板追问在页面筛选，模型引用原查询并明确跨页后拿到列表回执', async () => {
     await setScope('ALL')
     const api = await scriptedChat(
       () => toolStep('query', 'queryUsers', active),
       () => textStep('见查询结果', stepUsage(12, 3)),
-      () => toolStep('apply', 'applyPageFilters', filterActive),
+      () =>
+        toolStep('apply', 'applyPageFilters', {
+          ...filterActive,
+          source: 'previous',
+          allowCrossPage: true,
+        }),
     )
     try {
       const first = await pageChat(
@@ -2539,11 +2563,26 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
-  function priorUserQuery() {
+  function priorUserQuery(scope?: string) {
     return scriptedChat(
       () => toolStep('query', 'queryUsers', { status: 'disabled', pageSize: 50 }),
       () => textStep('见查询结果', stepUsage(12, 3)),
-      () => textStep('好的，已取消', stepUsage(12, 3)),
+      () =>
+        toolStep('ask', 'applyPageFilters', {
+          pathname: usersPath,
+          set: { status: 'disabled' },
+          scope: 'clarify',
+          source: 'previous',
+        }),
+      () =>
+        scope
+          ? toolStep('resume', 'applyPageFilters', {
+              pathname: usersPath,
+              set: { status: 'disabled' },
+              scope,
+              source: 'pending',
+            })
+          : toolStep('cancel', 'cancelClarification', {}),
     )
   }
 
@@ -2558,7 +2597,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         navigation: { confirmScope: true, inherit: false, search: { status: 'disabled' } },
       },
     ])
-    expect(api.visits).toHaveLength(2)
+    expect(api.visits).toHaveLength(3)
     return (text: string) => ({
       ...pageMessage(text, first.conversationId),
       pageView: task.pageView,
@@ -2570,7 +2609,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     '查询后先确认范围，原状态和选择的范围都生效 %s',
     async (reply) => {
       await setScope('ALL')
-      const api = await priorUserQuery()
+      const api = await priorUserQuery(reply === '当前列表' ? 'current' : 'all')
       try {
         const next = await confirmPriorScope(api)
         const all = reply === '所有可见用户'
@@ -2848,22 +2887,24 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     return AiClarificationPointerSchema.parse(events[0]?.data)
   }
 
-  function scopeChat(pathname = usersPath) {
-    // 额外调用会给出相反状态和最大范围，接续须只使用已核实的选项。
+  function scopeChat(pathname = usersPath, scope?: string) {
     return scriptedChat(
       () =>
         toolStep('ask', 'applyPageFilters', {
           ...filterActive,
           scope: 'clarify',
           count: true,
-          ...(pathname !== usersPath && { allowCrossPage: true }),
+          allowCrossPage: pathname !== usersPath,
         }),
       () =>
-        toolStep('force', 'applyPageFilters', {
-          pathname: usersPath,
-          scope: 'all',
-          set: { status: 'disabled' },
-        }),
+        scope
+          ? toolStep('resume', 'applyPageFilters', {
+              ...filterActive,
+              scope,
+              source: 'pending',
+              allowCrossPage: true,
+            })
+          : toolStep('cancel', 'cancelClarification', {}),
     )
   }
 
@@ -2906,7 +2947,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     '%s 范围澄清后按%s核对同一条件，权限 %s，只可接续一次',
     async (id, answer, scope, total, pathname) => {
       await setScope(scope)
-      const api = await scopeChat(pathname)
+      const api = await scopeChat(pathname, id === 'U07' ? 'all' : 'current')
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
       // 种子中两名启用账号仅一人在研发中心。补到本部门 3 人，全部 11 人。
       const ids = Array.from({ length: 9 }, () => randomUUID())
@@ -2939,7 +2980,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expect(JSON.stringify(api.visits)).not.toContain(next.clarification.runId)
         expect(turn.stream.some((frame) => frame.type === 'data-clarification')).toBe(false)
         await pageChat(api, resume(answer), unexpectedPageRequest)
-        expect(api.visits).toHaveLength(1)
+        expect(api.visits).toHaveLength(2)
       } finally {
         await db.delete(users).where(inArray(users.id, ids))
         await api.close()
@@ -3021,6 +3062,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const api = await scriptedChat(
       () => toolStep('ask', 'applyPageFilters', { ...filterActive, scope: 'clarify', count: true }),
       () => textStep('在角色管理里输入关键词', stepUsage(10, 2)),
+      () =>
+        toolStep('resume', 'applyPageFilters', {
+          ...filterActive,
+          scope: 'current',
+          source: 'pending',
+        }),
     )
     try {
       const resume = await askScope(api)
@@ -3038,7 +3085,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       ])
       expect(turn.requests[1]?.navigation).toBeUndefined()
       expect(turn.text).toMatch(/\b1\s*人/)
-      expect(api.visits).toHaveLength(2)
+      expect(api.visits).toHaveLength(3)
     } finally {
       await api.close()
     }
@@ -3090,7 +3137,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         () => toolStep('roles', 'queryRoles', active),
         () => textStep('见角色卡片', stepUsage(10, 2)),
         ...(extra ? [() => toolStep('extra', 'queryUsers', active)] : []),
-        () => toolStep('users', 'applyPageFilters', filterActive),
+        () => toolStep('users', 'applyPageFilters', { ...filterActive, source: 'previous' }),
       )
       try {
         const first = await pageChat(api, pageMessage('查询启用角色'), unexpectedPageRequest)
@@ -3309,11 +3356,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it.each([
     ['未授权路径', 'openPage', { pathname: '/system/notices' }],
-    ['禁止切页', 'applyPageFilters', { ...filterActive, allowCrossPage: true }],
+    ['禁止切页', 'applyPageFilters', { ...filterActive, allowCrossPage: false }],
     ['不可设置的部门', 'applyPageFilters', { pathname: usersPath, set: { departmentId: deptOps } }],
     ['同时清除和设置', 'applyPageFilters', { ...filterActive, clear: ['status'] }],
     ['未确认全部范围', 'applyPageFilters', { ...filterActive, scope: 'all' }],
-    ['保留关键词', 'applyPageFilters', { ...filterActive, clear: ['keyword'] }],
+    ['保留关键词', 'applyPageFilters', { ...filterActive, source: 'previous', clear: ['keyword'] }],
   ] as const)('模型强发动作仍拒绝%s', async (mode, name, input) => {
     await setScope('ALL')
     const api = await build({}, { doStream: () => toolStep('forced', name, input) })
@@ -3416,8 +3463,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const names = api.visits.flatMap(
         ({ payload }) => payload.tools?.map((tool) => tool.name) ?? [],
       )
-      expect(names).not.toContain('previewSelectedUsersForDisable')
-      expect(names).not.toContain('proposeChange')
+      expect(names).toContain('previewSelectedUsersForDisable')
+      expect(names).toContain('proposeChange')
       expect(await db.$count(proposals)).toBe(before)
     } finally {
       vi.unstubAllEnvs()
@@ -3434,7 +3481,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
       const before = await db.$count(notices)
       const api = await scriptedChat(
-        () => textStep('模型未经核验宣称已保存', stepUsage(10, 2)),
+        () => toolStep('ask', 'prefillPageForm', { ask: true }),
+        ...(mode === '取消' ? [() => toolStep('cancel', 'cancelClarification', {})] : []),
         () => toolStep('fill', 'prefillPageForm', fields),
       )
       try {
@@ -3467,7 +3515,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           api.visits.filter(({ payload }) =>
             payload.tools?.some((tool) => tool.name === 'prefillPageForm'),
           ),
-        ).toHaveLength(mode === '补充' ? 2 : 1)
+        ).toHaveLength(mode === '已手工修改' ? 1 : 2)
         expect(JSON.stringify(api.visits)).not.toContain(clarification.runId)
         expect(await db.$count(notices)).toBe(before)
         expect(await writeCount(first.conversationId)).toBe(0)
@@ -3482,7 +3530,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const fields = { title: '系统暂时不可用', content: '今晚停机' }
     const api = await build(
       {},
-      { doStream: () => toolStep(randomUUID(), 'createNoticeDraft', fields) },
+      {
+        doStream: () =>
+          api.visits.length === 1
+            ? toolStep(randomUUID(), 'createNoticeDraft', fields)
+            : textStep('仅展示文案', stepUsage(10, 2)),
+      },
     )
     const db = (await dbRuntime.runPromise(DbService)).adapterDb
     try {
@@ -3496,7 +3549,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       })
       const cancel = await api.chat(pageMessage(text + '，先别创建'))
       expect(cancel.body).not.toMatch(/data-form-run|data-proposal|"approvalStatus":"pending"/)
-      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).not.toContain(
+      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).toContain(
         'createNoticeDraft',
       )
       expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
@@ -3532,10 +3585,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           unexpectedPageRequest,
         )
         expect(api.visits).toHaveLength(2)
-        expect(api.visits[1]?.payload.tools?.map((tool) => tool.name)).toEqual([
-          'readWorkbench',
-          'editWorkbench',
-        ])
+        expect(api.visits[1]?.payload.tools?.map((tool) => tool.name)).toEqual(
+          expect.arrayContaining(['readWorkbench', 'editWorkbench']),
+        )
         expect.soft(turn.stream.map(({ type }) => type)).not.toContain('data-workbench-preview')
         expect.soft(turn.stream.map(({ type }) => type)).not.toContain('data-workbench-receipt')
         const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -3562,7 +3614,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         read,
         () => toolStep('add', 'editWorkbench', { edits: [{ op: 'add', id: 'another', card }] }),
         read,
-        () => textStep('请明确要删除哪一张', stepUsage(10, 2)),
+        () => toolStep('ask', 'editWorkbench', { ask: { id: 'another', operation: 'remove' } }),
+        ...(mode === '第二张'
+          ? [read, () => toolStep('pick', 'editWorkbench', { ordinal: 2 })]
+          : [
+              () =>
+                mode === '取消删除'
+                  ? toolStep('cancel', 'cancelClarification', {})
+                  : textStep('请选择序号', stepUsage(10, 2)),
+            ]),
       )
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
       try {
@@ -3600,8 +3660,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           .from(workbenchVersions)
           .where(eq(workbenchVersions.conversationId, first.conversationId))
         const saved = mode === '第二张'
-        expect(api.visits).toHaveLength(mode === '一个' || mode === '取消删除' ? 4 : 3)
-        expect(reply.body).not.toContain('data-workbench-preview')
+        expect(api.visits).toHaveLength(saved ? 6 : mode === '布局已变化' ? 4 : 5)
+        expect(reply.body.includes('data-workbench-preview')).toBe(saved)
         expect(versions).toHaveLength(saved ? 1 : 0)
         expect(reply.body.includes('data-workbench-receipt')).toBe(saved)
         expect(versions.map(({ definition }) => definition.elements.card5?.type)).toEqual(
@@ -3701,6 +3761,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         ...filterActive,
         allowCrossPage: true,
         scope: 'all',
+        replaceView: true,
         count: true,
       }),
     )
@@ -3783,6 +3844,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         pathname: usersPath,
         set: { status: 'disabled' },
         scope: 'all',
+        replaceView: true,
         allowCrossPage: true,
       }),
     )
@@ -3860,18 +3922,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it.each([
     ['U04', '打开用户管理，别筛选', usersPath, '/dashboard', '用户管理', 1],
-    ['W01', '打开工作台查看最近新增用户', '/dashboard', usersPath, '概览看板', 0],
+    ['W01', '打开工作台查看最近新增用户', '/dashboard', usersPath, '概览看板', 1],
   ] as const)(
     '%s %s 只核实激活，不需要列表状态，也不修改布局',
-    async (group, prompt, pathname, source, title, modelCalls) => {
+    async (_group, prompt, pathname, source, title, modelCalls) => {
       await setScope('ALL')
       const api = await build(
         {},
         {
-          doStream: () =>
-            group === 'W01'
-              ? textStep('工作台是否就是概览看板？', stepUsage(10, 2))
-              : toolStep('open', 'openPage', { pathname }),
+          doStream: () => toolStep('open', 'openPage', { pathname }),
         },
       )
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -3892,8 +3951,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         expect(turn.text).toContain(title)
         expect(api.visits).toHaveLength(modelCalls)
         const names = api.visits[0]?.payload.tools?.map((tool) => tool.name) ?? []
-        expect(names.includes('openPage')).toBe(modelCalls > 0)
-        expect(names).not.toContain('editWorkbench')
+        expect(names).toContain('openPage')
+        expect(names).toContain('editWorkbench')
         expect(await db.$count(workbenchVersions)).toBe(before)
       } finally {
         await api.close()
@@ -3903,7 +3962,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
 
   it('工作台别名打开仍遵守仅回答、动作关闭和不可用回执', async () => {
     await setScope('ALL')
-    const api = await build({}, { doStream: () => textStep('仅回答', stepUsage(10, 2)) })
+    const answer = () => textStep('仅回答', stepUsage(10, 2))
+    const api = await scriptedChat(answer, answer, answer, () =>
+      toolStep('open', 'openPage', { pathname: '/dashboard' }),
+    )
     try {
       const task = () => pageMessage('请帮我去看板看看最近新增的用户')
       await pageChat(api, { ...task(), answerOnly: true }, unexpectedPageRequest)
@@ -3917,7 +3979,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       ])
       expect(result.text).toContain('未能确认')
       expect(result.text).not.toContain('已打开')
-      expect(api.visits).toHaveLength(3)
+      expect(api.visits).toHaveLength(4)
     } finally {
       vi.unstubAllEnvs()
       await api.close()
@@ -4280,7 +4342,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const title = '停机续写-' + randomUUID()
       let providerSignal: AbortSignal | undefined
       const api = await build(
-        { AI_DAILY_TOKEN_BUDGET: '25000' },
+        { AI_DAILY_TOKEN_BUDGET: '36000' },
         {
           // 只发一段正文后挂住流，确保取消时该步始终不会回调 onStepEnd。
           doStream: (_id, call) => {
@@ -4436,7 +4498,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const historyQueries: string[] = []
     let callStep = 0
     const api = await build(
-      { AI_DAILY_TOKEN_BUDGET: '16000' },
+      { AI_DAILY_TOKEN_BUDGET: '19500' },
       {
         doStream: (_id, call) => {
           callStep += 1
@@ -4479,7 +4541,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     await setScope('ALL')
     let stepCalls = 0
     const api = await build(
-      { AI_DAILY_TOKEN_BUDGET: '9000' },
+      { AI_DAILY_TOKEN_BUDGET: '15000' },
       {
         doStream: (_id, call) => {
           stepCalls += 1
@@ -4765,7 +4827,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     'export:create',
   ]
 
-  it('填表后由本人保存的指令只能交给页面，不能列出聊天写工具', async () => {
+  it('模型选择预填后只交给页面，不生成写卡', async () => {
     await setScope('ALL', true, true, writePermissions)
     const api = await build(
       {},
@@ -4780,7 +4842,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         routeContext: { pathname: '/system/notices' },
         formView: { ...view(), draftRevision: 1 },
       })
-      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual(['prefillPageForm'])
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toContain('prefillPageForm')
       expect(response.body).toContain('data-form-run')
     } finally {
       await api.close()
@@ -4805,7 +4867,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const event = frames(response.body).find((f) => f.type === 'data-form-run')
       expect(event).toMatchObject({ transient: true, data: { ...formView, fields } })
       expect(api.visits).toHaveLength(1)
-      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toEqual(['prefillPageForm'])
+      expect(api.visits[0]?.payload.tools?.map((t) => t.name)).toContain('prefillPageForm')
       expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
       const { fields: _, expiresAt: __, ...pointer } = AiFormRunSchema.parse(event?.data)
       const resume = { ...pointer, receipt: { type: 'resume' } }
@@ -4842,7 +4904,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
-  it('仅拟公告、否定或预填时模型强发创建请求也不能生成写卡', async () => {
+  it('旧端显式只读时模型强发创建请求也不能生成写卡', async () => {
     await setScope('ALL', true, true, writePermissions)
     const api = await build(
       {},
@@ -4857,6 +4919,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       for (const text of ['请拟一条系统公告', '请不要创建公告草稿', '请创建公告草稿，先填给我看']) {
         await api.chat({
           ...aiRequest(text),
+          answerOnly: true,
           routeContext: { pathname: '/system/notices' },
           formView: { ...view(), draftRevision: 0 },
         })
@@ -5794,14 +5857,14 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   it('续写额度耗尽和真实连接丢失后仍重放成功终态', async () => {
     await setScope('ALL', true, true, writePermissions)
     const quota = await build(
-      { AI_DAILY_TOKEN_BUDGET: '25000' },
+      { AI_DAILY_TOKEN_BUDGET: '36000' },
       {
         doStream: () =>
           toolStep(
             'quota-write',
             'createNoticeDraft',
             { title: '续写额度用尽', content: '等待人工审核的公告内容' },
-            stepUsage(24500, 200),
+            stepUsage(35500, 200),
           ),
       },
     )

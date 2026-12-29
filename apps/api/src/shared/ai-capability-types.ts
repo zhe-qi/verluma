@@ -114,7 +114,6 @@ export interface AiReadToolCapability {
 type ProposalOptions = { readonly redactFields: ReadonlySet<string>; readonly lock: boolean }
 
 export interface AiWriteToolCapability {
-  readonly acceptIntent?: (text: string) => boolean
   readonly name: string
   readonly description: string
   readonly permission: Permission
@@ -347,7 +346,6 @@ function parseToolInput<S extends z.ZodType>(
 }
 
 export function defineWriteTool<S extends z.ZodType>(config: {
-  acceptIntent?: AiWriteToolCapability['acceptIntent']
   name: string
   description: string
   permission: Permission

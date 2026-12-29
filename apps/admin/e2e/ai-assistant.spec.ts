@@ -823,10 +823,48 @@ async function chooseModel(page: Page, label: string) {
   await expect(drawer(page).getByRole('button', { name: '选择模型' })).toContainText(label)
 }
 
+test('AI Agent 推荐任务按权限轮换，预填草稿并可恢复最近会话', async ({ page }) => {
+  await installAiApi(page, [
+    'ai:use',
+    'user:read',
+    'role:read',
+    'audit:read',
+    'ops:read',
+    'ai:mutate',
+    'notice:write',
+  ])
+  mock.conversationPageSize = 20
+  mock.conversations = [
+    { ...detail(ids.history), title: '排查运营角色的菜单权限' },
+    { ...detail(ids.first), title: '查询昨日系统操作记录' },
+    { ...detail(ids.fresh), title: '创建系统维护公告' },
+    { ...detail(ids.archived, 'archived'), title: '更早的会话' },
+  ]
+  await page.goto('/ai-agent')
+  await drawer(page).getByRole('button', { name: '新建对话' }).click()
+  const recent = drawer(page).getByRole('button', { name: /排查运营角色的菜单权限/ })
+  await expect(recent).toBeVisible()
+  await expect(drawer(page).getByText('更早的会话')).toHaveCount(0)
+  await expect(prompt(page)).toBeEnabled()
+  await drawer(page)
+    .getByRole('button', { name: /权限排查/ })
+    .click()
+  await expect(prompt(page)).toHaveValue(/请核对成员/)
+  await expect(prompt(page)).toBeFocused()
+  await expect(drawer(page).getByRole('button', { name: /公告助手/ })).toBeDisabled()
+  await prompt(page).fill('')
+  await drawer(page).getByRole('button', { name: '换一批' }).click()
+  await expect(drawer(page).getByRole('button', { name: /看板分析/ })).toBeVisible()
+  await drawer(page).getByRole('button', { name: '查看全部' }).click()
+  await page.getByRole('textbox', { name: '搜索历史会话' }).press('Escape')
+  await recent.click()
+  await expect(drawer(page).getByText(/历史消息 35/)).toBeVisible()
+})
+
 for (const width of [1440, 390]) {
   test(`AI Agent 整页对话在 ${width} 宽度从欢迎页进入消息流`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 })
-    await installAiApi(page, ['ai:use', 'user:read', 'audit:read', 'ops:read'])
+    await installAiApi(page, ['ai:use', 'user:read', 'audit:read', 'ops:read'], [])
     await page.goto('/ai-agent')
     const welcome = page.getByRole('heading', { name: '今天想处理什么？' })
     await expect(welcome).toBeVisible()
@@ -835,7 +873,12 @@ for (const width of [1440, 390]) {
     await expect(prompt(page)).toBeInViewport()
     const start = await prompt(page).boundingBox()
     expect(start!.y).toBeLessThan(844 * 0.65)
-    await drawer(page).getByRole('button', { name: '查看个人看板概况' }).click()
+    await expect(
+      drawer(page).getByRole('button', { name: /权限排查|公告助手|换一批/ }),
+    ).toHaveCount(0)
+    await drawer(page)
+      .getByRole('button', { name: /看板分析/ })
+      .click()
     await expect(welcome).toBeHidden()
     await expect(drawer(page).getByText(/已回答 查看个人看板概况/)).toBeVisible()
     await expect(prompt(page)).toBeInViewport()
@@ -1549,11 +1592,6 @@ async function installNavigationStream(page: Page, ...steps: (NavigationStep | n
       },
     })
     response.write(duplicate ? instruction + instruction : instruction)
-    if (body.answerOnly) {
-      payload.complete?.()
-      response.end(payload.final)
-      return
-    }
     const result = await receipt.promise
     receipts.delete(requestId)
     if (result.status === 'unavailable' && result.reason === 'scope') {
@@ -1821,19 +1859,18 @@ test('U01 对话后跨页筛选，再次筛选不重复跳转或写入', async (
   }
 })
 
-test('U02 仅回答时不接受页面动作，保留手工选择和查询', async ({ page }) => {
+test('U02 模型仅查询时保留手工选择和查询', async ({ page }) => {
   const { queries, writes, rows } = await installUserLists(page)
-  const close = await installNavigationStream(page, activeUsers)
+  const close = await installNavigationStream(page, null)
   try {
     await page.goto('/system/users?status=disabled')
     await rows.first().check()
     await openAssistant(page)
-    const toggle = drawer(page).getByRole('button', { name: '仅回答', exact: true })
-    await toggle.click()
+    await expect(drawer(page).getByRole('button', { name: '仅回答', exact: true })).toHaveCount(0)
     await send(page, '只在聊天里列出启用用户')
     await expect(drawer(page).getByRole('cell', { name: '样本0', exact: true })).toBeVisible()
-    expect(mock.calls[0]?.raw).toMatchObject({ answerOnly: true, pageProtocol: 2 })
-    expect(mock.calls[0]?.raw).not.toHaveProperty('selectionView')
+    expect(mock.calls[0]?.raw).not.toHaveProperty('answerOnly')
+    expect(mock.calls[0]?.raw).toMatchObject({ pageProtocol: 2 })
     expect(mock.pageReadResponses).toHaveLength(0)
     await expect(page).toHaveURL(/status=disabled/)
     await expect(rows.first()).toBeChecked()

@@ -127,7 +127,6 @@ export function useAssistantRuntime({
   const selection = useRef<ReturnType<typeof captureUserSelection>>(undefined)
   const dictRun = useRef<ReturnType<typeof captureDictRun>>(undefined)
   const navigation = useRef<ReturnType<typeof continueOnPage>>(undefined)
-  const [answerOnly, setAnswerOnly] = useState(false)
   const [undoTask, setUndoTask] = useState<string>()
   const clarification = useRef<{
     pointer: z.infer<typeof AiClarificationPointerSchema>
@@ -140,7 +139,6 @@ export function useAssistantRuntime({
   const expiry = useRef<number>(undefined)
   const clarificationPath = useRef<string>(undefined)
   const navigationStarted = useRef(false)
-  const readOnly = useRef(false)
   const lastRequest = useRef<
     | ({ id: string; text: string; tabId: string; modelId: string } & Parameters<
         typeof readAiPageContext
@@ -230,7 +228,7 @@ export function useAssistantRuntime({
         return
       }
       const transient = 'transient' in part && part.transient === true
-      if (interactiveParts.has(part.type) && (!transient || readOnly.current)) {
+      if (interactiveParts.has(part.type) && !transient) {
         return
       }
       if (part.type === 'data-clarification-cleared' && transient) {
@@ -293,8 +291,6 @@ export function useAssistantRuntime({
           ) {
             store.acceptSession(threadKey, parsed.data.conversationId)
             setSession(parsed.data)
-            // 服务端接收本轮后再重置，发送失败恢复草稿时重试仍然只回答。
-            setAnswerOnly(false)
           }
         }
       } else if (part.type === 'data-proposal') {
@@ -319,11 +315,7 @@ export function useAssistantRuntime({
         const request = AiPageReadRequestSchema.safeParse(part.data).data
         const source = lastRequest.current
         if (request?.navigation && source && transient) {
-          if (
-            request.navigation.taskId !== source.id ||
-            navigationStarted.current ||
-            readOnly.current
-          ) {
+          if (request.navigation.taskId !== source.id || navigationStarted.current) {
             return
           }
           navigationStarted.current = true
@@ -620,7 +612,6 @@ export function useAssistantRuntime({
   }
 
   function startRound() {
-    readOnly.current = false
     workbench.begin()
     revokePageActions()
     formRun.current = undefined
@@ -752,7 +743,6 @@ export function useAssistantRuntime({
     startRound()
     navigationStarted.current = false
     clarificationPath.current = undefined
-    readOnly.current = answerOnly
     const previous = clarification.current
     const pending =
       previous &&
@@ -772,14 +762,14 @@ export function useAssistantRuntime({
       ...captureAiPageContext(pathname),
     }
     setUndoTask(undefined)
-    if (model.supportsTools && !answerOnly) {
+    if (model.supportsTools) {
       formRun.current = captureFormRun(threadKey, pathname)
     }
-    if (pathname === '/system/users' && model.supportsTools && !answerOnly) {
+    if (pathname === '/system/users' && model.supportsTools) {
       disableSelection.current = captureDisableSelection(threadKey)
       selection.current = captureUserSelection(threadKey)
     }
-    if (pathname === '/system/dicts' && model.supportsTools && !answerOnly) {
+    if (pathname === '/system/dicts' && model.supportsTools) {
       dictRun.current = captureDictRun(threadKey)
     }
     setDraft('')
@@ -800,7 +790,6 @@ export function useAssistantRuntime({
             pageProtocol: model.supportsTools ? 2 : undefined,
             pageView: model.supportsTools && route.success ? { tabId, viewVersion: 1 } : undefined,
             clarification: pending?.pointer,
-            answerOnly: answerOnly || undefined,
           },
         },
       )
@@ -873,7 +862,7 @@ export function useAssistantRuntime({
     pinned,
     busy,
     selectConversation,
-    readCommands,
+    commands,
     conversations: {
       title,
       activeId,
@@ -929,8 +918,6 @@ export function useAssistantRuntime({
       retryReceipt: workbench.lookupFailed ? workbench.retry : null,
     },
     composer: {
-      answerOnly,
-      toggleAnswerOnly: () => setAnswerOnly(!answerOnly),
       undo:
         undoTask && !busy && !archived && canUndoAiPageFilters(undoTask)
           ? () => {

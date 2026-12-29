@@ -17,13 +17,17 @@ import { z } from 'zod'
 import { startDisableSelection } from '#features/ai-disable/service'
 import { startUserSelection } from '#features/ai-runs/ai.service'
 import { FORM_TOOL, USER_SELECTION_TOOL, DICT_PAGE_TOOL } from '#features/ai-runs/logic'
-import { saveClarification, type ClarificationGoal } from '#features/ai-runs/queries'
+import {
+  takeClarification,
+  saveClarification,
+  type ClarificationGoal,
+} from '#features/ai-runs/queries'
 import { startFormRun, startChatRun } from '#features/ai-runs/service'
 import {
   editLayout,
   readLayout,
   listComponents,
-  layoutQuestion,
+  chooseLayout,
   layoutClarification,
   resumeLayout,
   stageLayout,
@@ -91,12 +95,7 @@ import {
 } from '@verluma/contract'
 import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
-import {
-  OPEN_PAGE,
-  APPLY_FILTERS,
-  planPageNavigation,
-  userListFollowup,
-} from '../ai-page-action.ts'
+import { OPEN_PAGE, APPLY_FILTERS, planPageNavigation } from '../ai-page-action.ts'
 import { provideAiBrowserPage, readAiBrowserPage } from '../ai-page-read.ts'
 import { confirmPageNavigation } from '../ai-page-receipt.ts'
 import { createTurnOutput } from '../ai-stream-output.ts'
@@ -108,7 +107,6 @@ import {
   classifyAiToolError,
   failedToolPermission,
   isAiWriteTool,
-  requestsDisable,
 } from '../ai-tools.ts'
 import { toWebHeaders } from '../context.ts'
 import { getReplyTraceId, normalizeOrigin, sendHttpError } from '../utils.ts'
@@ -317,7 +315,21 @@ function streamTurn(
       const session = { conversationId: id, title, status }
       writer.write({ type: 'data-session', data: session, transient: true })
     }
-    if (turn.reply && turn.reply.type !== 'unrelated') {
+    async function consumePending() {
+      if (!turn.reply) {
+        return true
+      }
+      const valid =
+        turn.pageBinding &&
+        turn.pointer &&
+        (await run(
+          withCurrentAiAuthority(takeClarification(turn.pageBinding, turn.pointer, true)),
+          { signal },
+        ))
+      writer.write({ type: 'data-clarification-cleared', data: {}, transient: true })
+      return Boolean(valid)
+    }
+    if (turn.reply?.type === 'expired') {
       writer.write({ type: 'data-clarification-cleared', data: {}, transient: true })
     }
     const span = trace.getActiveSpan()
@@ -329,26 +341,16 @@ function streamTurn(
       'ai.page.resume': turn.reply?.type ?? 'none',
     })
     const messages = initial?.messages ?? []
-    const open = turn.definitions.length === 1 ? turn.definitions[0] : undefined
-    const followup =
-      turn.pageBinding &&
-      !turn.answerOnly &&
-      !turn.reply &&
-      !initial?.windowStats.dropped &&
-      !initial?.windowStats.hiddenSources &&
-      turn.definitions.some(({ name }) => name === APPLY_FILTERS) &&
-      turn.definitions.some(({ name }) => name === 'queryUsers')
-        ? userListFollowup({ ...turn, messages })
-        : undefined
-    const editing = turn.definitions.some(({ riskTier }) => riskTier === 'preference')
     const layout: {
+      editing: boolean
       draft?: WorkbenchDraft
-      question?: string
+      question?: NonNullable<ReturnType<typeof layoutClarification>>
       proof?: string
       callId?: string
       failed: boolean
     } = {
       failed: false,
+      editing: false,
     }
     const layoutCalls = new Set<string>()
     let layoutQueue = Promise.resolve()
@@ -447,11 +449,7 @@ function streamTurn(
       return error
     }
 
-    const pageOnly = turn.definitions.some(
-      ({ name }) => name === FORM_TOOL || name === DISABLE_SELECTION_TOOL,
-    )
-
-    const output = createTurnOutput(writer, turn, editing || pageOnly)
+    const output = createTurnOutput(writer, turn)
     const { handoff, sendToolOutput } = output
     async function clarify(goal: ClarificationGoal) {
       if (!turn.pageBinding || aiActionDisabled('clarification')) {
@@ -466,7 +464,21 @@ function streamTurn(
     }
 
     async function applyPage(name: string, input: unknown, callId: string) {
-      const plan = planPageNavigation(name, input, { ...turn, messages, followup }, callId)
+      const plan = planPageNavigation(
+        name,
+        input,
+        {
+          ...turn,
+          messages:
+            initial?.windowStats.dropped ||
+            initial?.windowStats.hiddenSources ||
+            !turn.definitions.some(({ name }) => name === 'queryUsers')
+              ? []
+              : messages,
+          pending: turn.reply,
+        },
+        callId,
+      )
       if (
         !plan ||
         aiActionDisabled(name) ||
@@ -474,7 +486,7 @@ function streamTurn(
         pageSources.has(callId) ||
         toolPromises.has(callId)
       ) {
-        handoff('无法按原范围应用这些条件。请核对目标页面和筛选条件，固定名单不能用普通筛选代替。')
+        handoff('未能应用页面操作。请核对目标页面、筛选条件和范围。')
         return
       }
 
@@ -624,9 +636,6 @@ function streamTurn(
                   withCurrentAiAuthority(readAiWorkbench(turn, callId, name, layout.draft)),
                   { signal: combined },
                 )
-                if (editing && !layout.draft) {
-                  layout.question = layoutQuestion(turn.intent, read.draft.definition)
-                }
                 layout.draft = read.draft
                 layout.proof = read.id
                 resultSources.add(read.id)
@@ -636,6 +645,7 @@ function streamTurn(
                   turn.redactions,
                 ).value
               }
+              layout.editing = true
               if (!layout.draft || !layout.proof || layout.question) {
                 throw appError('VALIDATION_ERROR')
               }
@@ -645,10 +655,20 @@ function streamTurn(
                 ),
                 { signal: combined },
               )
-              const draft = stageLayout(layout.draft, input, turn.intent, {
-                audit: caps.has('audit:read'),
-                ops: caps.has('ops:read'),
-              })
+              const permissions = { audit: caps.has('audit:read'), ops: caps.has('ops:read') }
+              const question = layoutClarification(input, layout.draft.definition)
+              if (question && !layout.draft.edits.length) {
+                layout.question = question
+                return { clarify: true }
+              }
+              const choice = chooseLayout.safeParse(input).data
+              if (turn.reply?.type === 'layout' && !choice) {
+                throw appError('VALIDATION_ERROR')
+              }
+              const draft =
+                choice && turn.reply?.type === 'layout'
+                  ? resumeLayout(turn.reply, choice.ordinal, layout.draft, permissions)
+                  : stageLayout(layout.draft, input, permissions)
               layout.draft = draft
               layout.callId = callId
               pageSources.set(callId, layout.proof)
@@ -731,7 +751,7 @@ function streamTurn(
               !call.providerExecuted &&
               turn.definitions.some((def) => def.name === call.toolName)
             ) {
-              if (editing) {
+              if (layout.editing) {
                 layout.failed = true
               }
               // SDK 对非法 JSON 跳过 execute；在下一次 prepareStep 前补记失败流水并替换原始错误。
@@ -751,7 +771,7 @@ function streamTurn(
           )
           // 客户端工具或成功提案可能直接结束；SDK 的步数上限也可能同时命中。
           if (
-            editing &&
+            layout.editing &&
             (toolCalls.some(
               (call) => call.invalid || call.providerExecuted || !layoutCalls.has(call.toolCallId),
             ) ||
@@ -766,6 +786,7 @@ function streamTurn(
               toolName === APPLY_FILTERS ||
               toolName === 'navigateToPage' ||
               pageRunTools.has(toolName) ||
+              toolName === 'cancelClarification' ||
               toolName === 'proposeChange' ||
               isAiWriteTool(registry, toolName),
           )
@@ -776,12 +797,13 @@ function streamTurn(
             recoverableErrors.has(first.toolCallId)
               ? undefined
               : first
-          handoffState.requested ||= Boolean(action)
+          handoffState.requested ||= Boolean(action) || layout.editing
           guardStop =
             Boolean(action) ||
             // 新协议由服务端直接说明样本不足。旧端保留带样本数与总数的只读工具结果。
             (turn.navigationTaskId !== undefined && handoffState.truncated) ||
-            (editing && (layout.failed || !!layout.question || layout.draft?.complete === true)) ||
+            (layout.editing &&
+              (layout.failed || !!layout.question || layout.draft?.complete === true)) ||
             toolCalls.some(({ toolCallId }) => calls.get(toolCallId)?.finalAnswer !== undefined)
           const errors = new Set(
             content.flatMap((part) =>
@@ -835,7 +857,7 @@ function streamTurn(
           // SDK 可在供应商仍输出同一步的后续调用时启动 execute。所有页面动作和写卡均延迟到整步结算后。
           if (!action) {
             if (
-              editing &&
+              layout.editing &&
               layout.draft &&
               !layout.failed &&
               toolCalls[0]?.toolName === editLayout
@@ -855,6 +877,7 @@ function streamTurn(
             return
           }
           if (
+            layout.editing ||
             aiActionDisabled(action.toolName) ||
             action.providerExecuted ||
             action.invalid ||
@@ -868,7 +891,7 @@ function streamTurn(
               : toolPromises.has(action.toolCallId)) ||
             pageSources.has(action.toolCallId)
           ) {
-            if (!signal.aborted && !editing) {
+            if (!signal.aborted && !layout.editing) {
               handoff(
                 turn.answerOnly
                   ? '本轮仅回答，未发出操作指令。'
@@ -889,6 +912,14 @@ function streamTurn(
             return
           }
           const { toolName, toolCallId, input } = action
+          if (!(await consumePending())) {
+            handoff('待答任务已过期，请重新说明目标。')
+            return
+          }
+          if (toolName === 'cancelClarification') {
+            handoff('已取消上次待确认的操作。')
+            return
+          }
           if (toolName === OPEN_PAGE || toolName === APPLY_FILTERS) {
             await applyPage(toolName, input, toolCallId)
             return
@@ -914,16 +945,12 @@ function streamTurn(
               .strictObject({ change: ProposedChangeSchema })
               .safeParse(proposal.input).data?.change
             const request = turn.proposalRequest
-            const requestedIds = new Set(
-              request?.intent
-                .toLowerCase()
-                .match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g),
-            )
+            const requestedIds = new Set(turn.suppliedIds)
             if (
               !request ||
               !change ||
               (change.kind === 'disable' &&
-                (!requestsDisable(request.intent) ||
+                (!turn.approvals ||
                   requestedIds.size !== change.ids.length ||
                   !change.ids.every((id) => requestedIds.has(id.toLowerCase()))))
             ) {
@@ -962,10 +989,14 @@ function streamTurn(
                 return
               }
               if (
-                (turn.formTask.pathname === '/system/notices' &&
-                  /^(?:请|帮我|麻烦|替我|先|在|到|把|填|填到|预填|公告|管理|新增|页|表单|一下|里|中|一份|[，。！\s])+$/.test(
-                    turn.intent,
-                  )) ||
+                turn.formTask.pathname === '/system/notices' &&
+                z.strictObject({ ask: z.literal(true) }).safeParse(request.input).success
+              ) {
+                await clarify({ type: 'form', draftRevision: turn.formTask.draftRevision })
+                handoff('请补充公告的标题和正文，我会填入原页面，交给你核对，不会保存。')
+                return
+              }
+              if (
                 !registry.getPage(turn.formTask.pathname)?.form?.schema.safeParse(request.input)
                   .success
               ) {
@@ -981,7 +1012,11 @@ function streamTurn(
               return
             }
             if (request.toolName === DISABLE_SELECTION_TOOL) {
-              if (!turn.disableTask || !disableSelectionGoal.safeParse(request.input).success) {
+              if (
+                !turn.disableTask ||
+                turn.suppliedIds.length ||
+                !disableSelectionGoal.safeParse(request.input).success
+              ) {
                 reportGenerationFailure()
                 return
               }
@@ -1038,81 +1073,19 @@ function streamTurn(
       if (!handoffState.requested && !signal.aborted && !report.failed) {
         output.flush(handoffState.truncated, continuation)
       }
-      if (pageOnly && !signal.aborted && !report.failed && !output.hasHandoff()) {
-        if (
-          turn.formTask?.pathname === '/system/notices' &&
-          (await clarify({ type: 'form', draftRevision: turn.formTask.draftRevision }))
-        ) {
-          handoff('请补充公告的标题和正文，我会填入原页面，交给你核对，不会保存。')
-        } else {
-          handoff('尚未交给页面处理，请明确需要预填的内容或要核对的选择。')
-        }
-      }
     }
     try {
       if (!initial) {
         throw new Error('AI 上下文预算不足')
       }
       signal.throwIfAborted()
-      if (turn.scopeReply) {
-        const { scope, status, count } = turn.scopeReply
-        await applyPage(
-          APPLY_FILTERS,
-          { pathname: '/system/users', set: { status }, scope, count, allowCrossPage: true },
-          randomUUID(),
-        )
-        finishReason = 'stop'
-      } else if (followup?.confirm) {
-        // 缺少的只有用户选择的范围。先由原页面核对绑定，再创建可接续的任务。
-        for (const id of initial.sourceIds) {
-          resultSources.add(id)
-        }
-        await applyPage(
-          APPLY_FILTERS,
-          {
-            pathname: '/system/users',
-            set: { status: followup.status },
-            scope: 'clarify',
-            allowCrossPage: true,
-          },
-          randomUUID(),
-        )
-        finishReason = 'stop'
-      } else if (turn.reply?.type === 'expired') {
+      if (turn.reply?.type === 'expired') {
         handoff('没有匹配的待答任务，或页面已发生变化。请重新说明目标和条件。')
         finishReason = 'stop'
-      } else if (
-        turn.pageBinding &&
-        !turn.answerOnly &&
-        !turn.reply &&
-        open?.name === OPEN_PAGE &&
-        'openTarget' in open
-      ) {
-        await applyPage(OPEN_PAGE, { pathname: open.openTarget }, randomUUID())
-        finishReason = 'stop'
-      } else if (turn.reply?.type === 'layout' && editing) {
-        const read = await run(
-          withCurrentAiAuthority(readAiWorkbench(turn, randomUUID(), readLayout)),
-          { signal },
-        )
-        const caps: ReadonlySet<string> = await run(
-          withCurrentAiAuthority(
-            allowedActions(Context.get(context, CurrentActor), ALL_PERMISSIONS),
-          ),
-          { signal },
-        )
-        layout.draft = resumeLayout(turn.reply.goal, turn.reply.ordinal, read.draft, {
-          audit: caps.has('audit:read'),
-          ops: caps.has('ops:read'),
-        })
-        resultSources.add(read.id)
-        layout.callId = randomUUID()
-        guardStop = true
-        finishReason = 'tool_calls'
       } else {
         await generateResponse(initial)
       }
-      if (editing && !signal.aborted && !report.failed) {
+      if (layout.editing && !signal.aborted && !report.failed) {
         await layoutQueue
         const { draft, callId } = layout
         if (
@@ -1120,7 +1093,8 @@ function streamTurn(
           callId &&
           !layout.failed &&
           !aiActionDisabled(editLayout) &&
-          canCommitLayout()
+          canCommitLayout() &&
+          (await consumePending())
         ) {
           const exit = await Effect.runPromiseExitWith(context)(
             commitAiWorkbench(turn, draft, callId, [...resultSources], signal),
@@ -1167,12 +1141,9 @@ function streamTurn(
               finishReason = 'error'
             }
           }
-        } else if (layout.question) {
-          const goal = draft && layoutClarification(turn.intent, draft.definition)
-          if (goal) {
-            await clarify({ ...goal, revision: draft.base.revision })
-          }
-          handoff(layout.question)
+        } else if (layout.question && draft && !layout.failed) {
+          await clarify({ ...layout.question.goal, revision: draft.base.revision })
+          handoff(layout.question.question)
         } else if (layout.failed || callId) {
           handoff('工作台修改未完成，未生成新版本。请核对卡片和调整要求。')
           finishReason = 'error'

@@ -14,49 +14,14 @@ import { CreateNoticeInputSchema, MAX_PAGE } from '@verluma/contract'
 import { notices } from '@verluma/db/schema'
 
 import { agentQuery, noticeList } from './agent.ts'
-import { createAiCapabilities, noticeForm } from './ai.ts'
+import { noticeForm } from './ai.ts'
 import { createNoticeRepo } from './repo.ts'
 
-it('只有明确创建并持久化公告草稿的请求可进入写卡确认', () => {
-  const accept = createAiCapabilities().writeTools!.find(
-    (tool) => tool.name === 'createNoticeDraft',
-  )!.acceptIntent!
-  for (const text of [
-    '请创建并保存系统公告草稿',
-    '请创建公告草稿，标题是系统暂时不可用，正文是今晚维护',
-    '请把公告保存为草稿，标题：“维护”，正文：系统暂时不可用',
-    '新建公告草稿《系统暂时不可用》',
-    '请保存公告草稿，标题“系统暂时不可用”，正文“维护通知”',
-    '读取页面选中项后创建并保存公告草稿',
-    '请把公告保存为草稿',
-    '请创建一条系统公告草稿，不要发布',
-    '/tool createNoticeDraft {"title":"检查"}',
-  ]) {
-    assert.isTrue(accept(text), text)
-  }
-  for (const text of [
-    '请拟一条系统公告',
-    '只在聊天里写公告，不要保存',
-    '帮我填到公告页，别提交',
-    '创建公告草稿，标题是系统暂时不可用，先别创建',
-    '创建公告草稿，正文是今晚维护，暂时不要保存',
-    '创建公告草稿，标题为“通知”，只在聊天里给我',
-    '创建公告草稿，正文：先别创建',
-    '创建公告草稿，只是举例',
-    '创建公告草稿，标题是维护先不操作',
-    '创建《稍后》公告草稿',
-    '先填给我看',
-    '不要创建公告草稿',
-    '请创建公告草稿，但先别保存',
-    '创建公告草稿，暂时不需要保存',
-    '请创建公告草稿，只要预览',
-    '创建公告草稿的方法',
-    '可以创建公告草稿吗？',
-    '请创建公告草稿，先预填即可',
-    '/tool createNoticeDraft 不要保存',
-  ]) {
-    assert.isFalse(accept(text), text)
-  }
+it('公告写卡只能创建草稿，禁止直接发布', () => {
+  const tool = registry.getWriteTool('createNoticeDraft')!
+  const fields = { title: '维护', content: '今晚维护' }
+  assert.isTrue(tool.schema.safeParse(fields).success)
+  assert.isFalse(tool.schema.safeParse({ ...fields, publishNow: true }).success)
 })
 
 let harness: PgliteTestHarness

@@ -10,20 +10,9 @@ import { SheetHeader } from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import {
-  Activity,
-  ChartNoAxesCombined,
-  ClipboardList,
-  Search,
-  SquarePen,
-  Users,
-  Pin,
-  PinOff,
-  Plus,
-  Sparkles,
-  X,
-} from 'lucide-react'
+import { SquarePen, Pin, PinOff, Plus, Sparkles, X } from 'lucide-react'
 
+import { AgentStarters } from './agent-starters'
 import { HistoryChatMessage, LiveChatMessage, ReadToolCard } from './chat-messages'
 import { ConversationHistory } from './conversation-history'
 import { DrawerSurface } from './drawer-surface'
@@ -94,23 +83,8 @@ export function AssistantThread(props: ThreadProps) {
 
 type Runtime = ReturnType<typeof useAssistantRuntime>
 
-const starterIcons = new Map([
-  ['dashboard', ChartNoAxesCombined],
-  ['users', Users],
-  ['audit', ClipboardList],
-  ['ops', Activity],
-])
-
-function starterRank(id: string) {
-  const rank = [...starterIcons.keys()].indexOf(id)
-  return rank < 0 ? starterIcons.size : rank
-}
-
 function AgentPage({ runtime }: { readonly runtime: Runtime }) {
-  const { conversations, selectConversation, transcript, composer, busy, readCommands } = runtime
-  const starters = readCommands
-    .toSorted((a, b) => starterRank(a.id) - starterRank(b.id))
-    .slice(0, 4)
+  const { conversations, selectConversation, transcript, composer, busy } = runtime
   const welcome =
     transcript.isEmpty &&
     !busy &&
@@ -142,35 +116,18 @@ function AgentPage({ runtime }: { readonly runtime: Runtime }) {
       </header>
       <div className={cn('flex min-h-0 flex-1 flex-col', welcome && 'overflow-y-auto')}>
         {welcome ? (
-          <h1 className="mt-auto shrink-0 pt-6 pb-5 text-center text-2xl font-semibold tracking-tight text-balance sm:pb-7 sm:text-3xl">
+          <h1 className="mt-auto shrink-0 pt-6 pb-4 text-center text-2xl font-semibold tracking-tight text-balance sm:pb-5 sm:text-3xl">
             {m.ai_agent_welcome()}
           </h1>
         ) : (
           <AssistantMessages {...transcript} page />
         )}
-        <div className="mx-auto w-full max-w-3xl shrink-0 sm:px-4">
+        <div
+          className={cn('mx-auto w-full shrink-0 sm:px-4', welcome ? 'max-w-[54rem]' : 'max-w-3xl')}
+        >
           <AssistantComposer {...composer} page newConversation={() => selectConversation(null)} />
         </div>
-        {welcome && (
-          <div className="mx-auto mb-auto flex max-w-3xl shrink-0 flex-wrap justify-center gap-2 pt-1 pb-10 sm:pb-[12dvh]">
-            {starters.map(({ id, label }) => {
-              const Icon = starterIcons.get(id) ?? Search
-              return (
-                <Button
-                  key={id}
-                  size="sm"
-                  variant="outline"
-                  className="text-muted-foreground h-9 rounded-full px-3 font-normal shadow-none"
-                  disabled={composer.input.disabled}
-                  onClick={() => transcript.send(label())}
-                >
-                  <Icon className="text-primary" />
-                  {label()}
-                </Button>
-              )
-            })}
-          </div>
-        )}
+        {welcome && <AgentStarters runtime={runtime} />}
       </div>
     </>
   )
@@ -311,8 +268,6 @@ function AssistantMessages({
 }
 
 function AssistantComposer({
-  answerOnly,
-  toggleAnswerOnly,
   undo,
   page = false,
   archived,
@@ -378,19 +333,6 @@ function AssistantComposer({
         page={page}
         model={
           <>
-            {model?.supportsTools && (
-              <Button
-                type="button"
-                size="xs"
-                variant={answerOnly ? 'secondary' : 'ghost'}
-                aria-pressed={answerOnly}
-                disabled={input.busy || Boolean(archived)}
-                title={m.ai_answer_only_hint()}
-                onClick={toggleAnswerOnly}
-              >
-                {m.ai_answer_only()}
-              </Button>
-            )}
             <ModelSelector
               models={models.data ?? []}
               selected={model}

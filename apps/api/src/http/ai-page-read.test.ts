@@ -56,14 +56,13 @@ it.effect('页面读取拒绝越权访问，等待五秒仍无回传时退订并
       messages: [],
       redactions: new Set<string>(),
       sourcePathname: target.pathname,
-      stayHere: false,
       conversation: { id: randomUUID() },
       navigationTaskId: randomUUID(),
     }
     const all = planPageNavigation(
       APPLY_FILTERS,
-      { ...target, scope: 'all' },
-      { ...task, intent: '打开用户管理，列出所有可见的停用用户' },
+      { ...target, scope: 'all', replaceView: true },
+      task,
       'all',
     )
     assert.deepInclude(all?.navigation, {
@@ -71,12 +70,7 @@ it.effect('页面读取拒绝越权访问，等待五秒仍无回传时退订并
       waitFor: 'list',
       search: { status: 'disabled', view: 'all' },
     })
-    const current = planPageNavigation(
-      APPLY_FILTERS,
-      target,
-      { ...task, intent: '打开用户管理，筛选当前列表里的停用用户' },
-      'current',
-    )
+    const current = planPageNavigation(APPLY_FILTERS, target, task, 'current')
     assert.deepInclude(current?.navigation, { inherit: true, waitFor: 'list' })
     const waiting = yield* Effect.forkChild(read(true, all?.navigation))
     yield* TestClock.adjust(AI_NAVIGATION_TIMEOUT_MS - 1)

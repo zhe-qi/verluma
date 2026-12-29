@@ -469,7 +469,6 @@ describe('AI 会话基础切片', () => {
           expect(turn.sourcePathname).toBe(pathname)
           expect(turn.runtimeContextBlock).toContain('"title":"部件"')
           expect(turn.definitions.map(({ name }) => name)).toEqual([
-            'listWorkbenchComponents',
             'openPage',
             'queryCustomWidget',
             'readPageContext',

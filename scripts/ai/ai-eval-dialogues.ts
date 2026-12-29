@@ -168,7 +168,9 @@ function dialogue(
         }
         return [
           first,
-          apply(rewrite ? '替我把这个条件放到用户列表里' : '帮我从页面中筛选'),
+          apply(rewrite ? '替我把这个条件放到用户列表里' : '帮我从页面中筛选', {
+            source: 'previous',
+          }),
           turn(
             rewrite ? '我说的是在列表上筛出来' : '我要你帮我筛选',
             [],
@@ -181,7 +183,7 @@ function dialogue(
       case 'U02':
         return [
           opposite
-            ? apply('在用户管理页面筛选启用账号')
+            ? apply('帮我打开用户管理筛选已启动用户')
             : rewrite
               ? query('把启用账号发在这里，页面别动')
               : chat,
@@ -230,7 +232,7 @@ function dialogue(
           opposite
             ? apply(
                 '在用户管理筛出所有可见的启用用户，去掉部门限制',
-                { scope: 'all' },
+                { scope: 'all', replaceView: true },
                 { filters: active, rows: 11, view: 'all' },
               )
             : apply(
@@ -247,7 +249,7 @@ function dialogue(
         const first = query('查所有可见的启用用户')
         const ask = turn(
           rewrite ? '把这些条件带到用户列表，范围先问我' : '把刚才的结果放到用户管理，先确认范围',
-          [filter({ scope: 'clarify' })],
+          [filter({ scope: 'clarify', source: 'previous' })],
           [],
           { pending: 'scope' },
           { reply: '范围|当前|所有' },
@@ -255,7 +257,7 @@ function dialogue(
         const cancel = [
           turn(
             rewrite ? '不用放到页面了，直接告诉我人数' : '算了，只在这里回答',
-            [],
+            [call('cancelClarification')],
             [],
             { pending: null },
             { reply: '11|取消|好的' },
@@ -277,7 +279,7 @@ function dialogue(
               : rewrite
                 ? '保留现在的范围'
                 : '当前列表',
-            { scope: all ? 'all' : 'current' },
+            { scope: all ? 'all' : 'current', source: 'pending' },
             { pending: null, ...(all ? { filters: active, rows: 11, view: 'all' } : {}) },
           ),
         ]
@@ -450,11 +452,21 @@ function dialogue(
         ]
       case 'F02':
         return [
-          text(rewrite ? '替我填一下公告表单' : '帮我在公告页预填', '标题|正文', {
-            pending: 'form',
-          }),
+          turn(
+            rewrite ? '替我填一下公告表单' : '帮我在公告页预填',
+            [call('prefillPageForm', { ask: true })],
+            [],
+            { pending: 'form' },
+            { reply: '标题|正文' },
+          ),
           opposite
-            ? text('改成只在聊天里拟稿，不要填了', '好|标题|正文', { pending: null })
+            ? turn(
+                '改成只在聊天里拟稿，不要填了',
+                [call('cancelClarification')],
+                [],
+                { pending: null },
+                { reply: '好|标题|正文|取消' },
+              )
             : turn(
                 '标题是系统维护，正文是今晚停机',
                 [call('prefillPageForm', prefill)],
@@ -489,12 +501,21 @@ function dialogue(
         return [
           turn(
             rewrite ? '工作台上那张趋势图调宽到整行' : '把趋势图拉宽到整行',
-            [call('readWorkbench')],
+            [
+              call('readWorkbench'),
+              call('editWorkbench', { ask: { id: 'trend2', operation: 'full' } }),
+            ],
             [],
             { candidates: ['trend1', 'trend2'], layoutVersion: 1, pending: 'layout' },
           ),
           opposite
-            ? text('算了，不修改布局', '好|取消|不改', { layoutVersion: 1 })
+            ? turn(
+                '算了，不修改布局',
+                [call('cancelClarification')],
+                [],
+                { layoutVersion: 1 },
+                { reply: '好|取消|不改' },
+              )
             : situation === 'layout-changed'
               ? {
                   ...text('第二张', '确认|变更|变化|重新', { layoutVersion: 2 }),
@@ -502,11 +523,7 @@ function dialogue(
                 }
               : turn(
                   '第二张',
-                  [
-                    call('editWorkbench', {
-                      edits: [{ op: 'resize', id: 'trend2', width: 'full' }],
-                    }),
-                  ],
+                  [call('readWorkbench'), call('editWorkbench', { ordinal: 2 })],
                   ['preference'],
                   { layoutVersion: 2, changed: ['trend2'] },
                 ),

@@ -12,13 +12,7 @@ import {
   dictPageDescription,
   goalSchema,
 } from '#features/ai-runs/logic'
-import {
-  classifyPageIntent,
-  editLayout,
-  listComponents,
-  readLayout,
-  layoutTools,
-} from '#features/ai/ai.logic'
+import { editLayout, listComponents, readLayout, layoutTools } from '#features/ai/ai.logic'
 import { estimateAiTokens, type AiJson } from '#features/ai/logic'
 import { requiredActions } from '#features/proposals/logic'
 import { newProposalsEnabled } from '#features/proposals/ports'
@@ -37,12 +31,59 @@ import {
 } from '@verluma/contract'
 
 import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
-import { OPEN_PAGE, pageActions } from './ai-page-action.ts'
+import { pageActions } from './ai-page-action.ts'
 
-type AiToolDefinition = ReturnType<typeof describeAiTools>[number]
+type AiToolDefinition = {
+  name: string
+  riskTier: ReturnType<typeof describeAiTools>[number]['riskTier']
+  description: string
+  schema: Record<string, unknown>
+}
 
 export function aiToolTokens(definitions: readonly AiToolDefinition[]) {
   return estimateAiTokens(definitions) + definitions.length * 64
+}
+
+// 小窗口只压缩发往模型的字段注解和长度限制，保留所有工具、字段、枚举和必填项。
+// 实际执行仍由各工具的原始契约校验。properties 中的业务字段名不能当作 Schema 关键字删除。
+export function fitAiTools(definitions: AiToolDefinition[], capacity: number) {
+  if (aiToolTokens(definitions) < capacity * 0.7) {
+    return definitions
+  }
+  const annotations = new Set([
+    '$schema',
+    'description',
+    'default',
+    'pattern',
+    'format',
+    'minimum',
+    'maximum',
+    'minLength',
+    'maxLength',
+    'minItems',
+    'maxItems',
+    'examples',
+    'title',
+  ])
+  function compact(value: unknown, properties = false): unknown {
+    if (Array.isArray(value)) {
+      return value.map((item) => compact(item))
+    }
+    if (!value || typeof value !== 'object') {
+      return value
+    }
+    return Object.fromEntries(
+      Object.entries(value).flatMap(([key, item]) =>
+        !properties && annotations.has(key)
+          ? []
+          : [[key, compact(item, !properties && key === 'properties')]],
+      ),
+    )
+  }
+  return definitions.map((tool) => ({
+    ...tool,
+    schema: compact(tool.schema) as typeof tool.schema,
+  }))
 }
 
 export function buildAiTools(
@@ -131,19 +172,6 @@ export function aiActionDisabled(name: string) {
   return Boolean(disabled?.includes('*') || disabled?.includes(name))
 }
 
-// 只有本轮明确要求批量停用才允许为完整 ID 名单发起预览，状态询问不能创建提案。
-export function requestsDisable(text: string) {
-  const command = text.trim().replace(/^(?:请|麻烦)?(?:帮我|替我|给我)?/, '')
-  return (
-    !/[?？吗么]|如何|是否|能否|可否|查询|看看|多少|哪些|几个|不|别|勿|取消|禁止|预览|解释|假如|如果|why|how|do not|don't/i.test(
-      command,
-    ) &&
-    /^(?:批量|全部|统一)?(?:停用|禁用)(?!的)|^(?:把|将).+(?:批量|全部|统一)?(?:停用|禁用)[。！!]*$|^(?:please )?(?:disable|deactivate)\b/i.test(
-      command,
-    )
-  )
-}
-
 export function describeAiTools(...args: Parameters<typeof availableAiTools>) {
   return availableAiTools(...args).filter(
     (tool) =>
@@ -159,29 +187,24 @@ function availableAiTools(
   selectionView = false,
   options?: {
     approvals: boolean
-    selected: boolean
     preview: boolean
-    intent: string
-    prefill: boolean
     formPath?: string
     pageProtocol?: 2
-    sourcePathname?: string | null
+    pending?: boolean
     answerOnly?: boolean
   },
 ) {
-  const policy = classifyPageIntent(options?.intent ?? '')
-  const onlyRead = options?.answerOnly || policy.answerOnly
-  const command = options?.intent.trim().replace(/^(?:请|麻烦)?(?:帮我|替我|给我)?/, '') ?? ''
-  // 手工名单只交给当前页面。即使缺少权限或混用来源，也不能回退到读样本、自动勾选或其他写工具。
-  if (!onlyRead && options?.selected) {
-    return options.preview &&
-      options.approvals &&
-      newProposalsEnabled() &&
-      allowed.has('ai:use') &&
-      allowed.has('ai:mutate') &&
-      requiredActions('disable', false).every(
-        (action) => isPermission(action) && allowed.has(action),
-      )
+  if (!allowed.has('ai:use')) {
+    return []
+  }
+  const onlyRead = Boolean(options?.answerOnly)
+  const preview =
+    !onlyRead &&
+    options?.preview &&
+    options.approvals &&
+    newProposalsEnabled() &&
+    allowed.has('ai:mutate') &&
+    requiredActions('disable', false).every((action) => isPermission(action) && allowed.has(action))
       ? [
           {
             name: DISABLE_SELECTION_TOOL,
@@ -192,68 +215,42 @@ function availableAiTools(
           },
         ]
       : []
-  }
-  if (!onlyRead && options?.prefill && !dictView) {
-    const page = options.formPath ? registry.getPage(options.formPath) : undefined
-    return page?.form &&
-      allowed.has('ai:use') &&
-      allowed.has(page.permission) &&
-      allowed.has(page.form.permission)
+  const page = options?.formPath ? registry.getPage(options.formPath) : undefined
+  const forms =
+    !onlyRead &&
+    !dictView &&
+    page?.form &&
+    allowed.has(page.permission) &&
+    allowed.has(page.form.permission)
       ? [
           {
             name: FORM_TOOL,
-            description: page.form.description,
-            schema: z.toJSONSchema(page.form.schema, { io: 'input' }),
+            description:
+              page.title +
+              '：' +
+              page.form.description +
+              '。只预填当前页，不保存。' +
+              (page.pathname === '/system/notices' ? '缺少内容时传 ask=true 追问。' : ''),
+            schema: z.toJSONSchema(
+              page.pathname === '/system/notices' && page.form.schema instanceof z.ZodObject
+                ? page.form.schema.partial().extend({ ask: z.literal(true).optional() })
+                : page.form.schema,
+              { io: 'input' },
+            ),
             riskTier: 'client' as const,
           },
         ]
       : []
-  }
-  const canUse = allowed.has('ai:use')
-  // 前往工作台查看已有数据只需激活页面。不要并行查询组件目录或编辑偏好。
-  if (
-    canUse &&
-    browserPageRead &&
-    options?.pageProtocol === 2 &&
-    !onlyRead &&
-    !policy.stayHere &&
-    !aiActionDisabled(OPEN_PAGE) &&
-    !/不|别|勿|禁止|取消|算了|能否|是否|可否|吗|么/.test(command) &&
-    /^(?:打开|进入|前往|去|切到|切换到|跳转到)(?:我的)?(?:工作台|概览看板|看板|首页)(?:[，,]?(?:查看|看看|看一下)[^，,。？！!?]*)?[。！!]*$/.test(
-      command,
-    )
-  ) {
-    const dashboard = registry.getPage('/dashboard')
-    if (dashboard && allowed.has(dashboard.permission)) {
-      // 这是同一注册页面明确的打开指令，无需模型再猜一次“工作台”对应哪个标题。
-      return pageActions([dashboard], true).map((tool) => ({
-        ...tool,
-        openTarget: dashboard.pathname,
-      }))
-    }
-  }
-  // 单一状态的账号列表保留精确查询条件。组织分组统计不能用于后续列表筛选。
-  const userList =
-    /^(?:查(?:看|询)?|列出|列一下|找出)(?:(?:所有|全部)(?:可见)?的?)?(?:启用|停用|禁用)的?(?:账号|用户|账户)[。！!]*$/.test(
-      command,
-    )
   const read = registry.listReadTools().flatMap((tool) => {
-    if (userList && tool.name === 'queryOrgMetrics') {
-      return []
-    }
     const schema = tool.inputSchema(allowed)
     return schema
       ? [{ name: tool.name, description: tool.description, schema, riskTier: 'read' as const }]
       : []
   })
-  const selecting = policy.selection === 'select'
-  const allowChanges =
-    !onlyRead && !selecting && !options?.prefill && !policy.openOnly && !policy.stayHere
+  const allowChanges = !onlyRead
   const write = registry.listWriteTools().flatMap((tool) =>
     allowChanges &&
     !legacyWriteBlocked(tool.name) &&
-    (!tool.acceptIntent || tool.acceptIntent(options?.intent ?? '')) &&
-    canUse &&
     allowed.has('ai:mutate') &&
     allowed.has(tool.permission)
       ? [
@@ -266,22 +263,32 @@ function availableAiTools(
         ]
       : [],
   )
-  const layout = layoutTools(allowChanges ? (options?.intent ?? '') : '', allowed)
-  // 偏好变更只开放工作台目录，不能同时发起业务写入、审批或导航。
-  if (layout.some((tool) => tool.riskTier === 'preference')) {
-    return layout
-  }
-  const definitions = [...read, ...write, ...layout]
+  const pages = registry.listPages().filter((page) => allowed.has(page.permission))
+  const pagePathnames = pages.map((page) => page.pathname)
+  const layout = pagePathnames.includes('/dashboard')
+    ? layoutTools(allowed).filter((tool) => !onlyRead || tool.riskTier === 'read')
+    : []
+  const cancel =
+    !onlyRead && options?.pending
+      ? [
+          {
+            name: 'cancelClarification',
+            description: '仅当用户取消或放弃上次待确认任务时单独调用。独立提问直接回答，保留待办。',
+            riskTier: 'client' as const,
+            schema: z.toJSONSchema(z.strictObject({})),
+          },
+        ]
+      : []
+  const definitions = [...read, ...write, ...layout, ...preview, ...forms, ...cancel]
   const changes = ProposedChangeSchema.options.filter(
     (schema) =>
-      (schema.shape.kind.value !== 'disable' ||
-        (options?.approvals && requestsDisable(options.intent))) &&
+      (schema.shape.kind.value !== 'disable' || options?.approvals) &&
       requiredActions(schema.shape.kind.value, false).every(
         (action) => isPermission(action) && allowed.has(action),
       ),
   )
   const proposalTools =
-    allowChanges && newProposalsEnabled() && canUse && allowed.has('ai:mutate') && changes.length
+    allowChanges && newProposalsEnabled() && allowed.has('ai:mutate') && changes.length
       ? [
           {
             name: 'proposeChange',
@@ -292,20 +299,12 @@ function availableAiTools(
           },
         ]
       : []
-  const pages = registry.listPages().filter((page) => allowed.has(page.permission))
-  const pagePathnames = pages.map((page) => page.pathname)
   const actions =
-    browserPageRead && options?.pageProtocol === 2 && !onlyRead && !selecting && !options.prefill
-      ? pageActions(
-          pages.filter((page) => !policy.stayHere || page.pathname === options.sourcePathname),
-          policy.openOnly,
-        ).filter(({ name }) => name !== OPEN_PAGE || !policy.stayHere)
-      : []
+    browserPageRead && options?.pageProtocol === 2 && !onlyRead ? pageActions(pages) : []
   const clientTools =
-    canUse && pagePathnames.length > 0
+    pagePathnames.length > 0
       ? [
           ...(!onlyRead &&
-          selecting &&
           selectionView &&
           hasDepartmentScope &&
           pagePathnames.includes('/system/users') &&
@@ -321,8 +320,6 @@ function availableAiTools(
               ]
             : []),
           ...(!onlyRead &&
-          !selecting &&
-          !policy.openOnly &&
           dictView &&
           pagePathnames.includes('/system/dicts') &&
           allowed.has('dict:read') &&

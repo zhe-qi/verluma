@@ -21,7 +21,6 @@ function unverifiedActionClaim(text: string) {
 export function createTurnOutput(
   writer: UIMessageStreamWriter<UIMessage>,
   turn: Pick<AiChatTurn, 'definitions' | 'navigationTaskId'>,
-  suppressModelOutput: boolean,
 ) {
   const serverCalls = new Map<string, string>()
   const announcedInputs = new Set<string>()
@@ -63,15 +62,6 @@ export function createTurnOutput(
   const deferred: Array<{ type: 'text' | 'reasoning'; id: string; text: string }> = []
 
   function forward(chunk: Exclude<UIMessageChunk, { type: 'error' | 'abort' }>) {
-    // 交接动作不允许把未经页面核实的模型文案当作结果，亦不透传未授权的导航指令。
-    if (
-      suppressModelOutput &&
-      (chunk.type.startsWith('text-') ||
-        chunk.type.startsWith('reasoning-') ||
-        chunk.type.startsWith('tool-'))
-    ) {
-      return
-    }
     switch (chunk.type) {
       case 'text-delta':
       case 'reasoning-delta': {
@@ -199,7 +189,6 @@ export function createTurnOutput(
     handoff,
     forward,
     flush,
-    hasHandoff: () => parts.has('page-handoff'),
     content: () => [...parts.values()],
   }
 }

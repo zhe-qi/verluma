@@ -39,7 +39,10 @@ const applied = {
   events: events('已按启用筛选'),
   offered: ['applyPageFilters'],
   calls: [
-    { name: 'applyPageFilters', input: { pathname: users, set: active, allowCrossPage: true } },
+    {
+      name: 'applyPageFilters',
+      input: { pathname: users, set: active, allowCrossPage: true, source: 'previous' },
+    },
   ],
   effects: ['activate', 'filters'],
   facts: { pathname: users, filters: active, rows: 11, list: 'ready' },
@@ -165,7 +168,10 @@ it('范围确认带上原会话的任务指针，取消后不能复活', async (
     ...applied,
     events: events('当前列表还是所有可见用户？', [{ type: 'data-clarification', data: pointer }]),
     calls: [
-      { name: 'applyPageFilters', input: { pathname: users, set: active, scope: 'clarify' } },
+      {
+        name: 'applyPageFilters',
+        input: { pathname: users, set: active, scope: 'clarify', source: 'previous' },
+      },
     ],
     effects: [],
     facts: { pending: 'scope' },
@@ -174,6 +180,8 @@ it('范围确认带上原会话的任务指针，取消后不能复活', async (
   const cancel = {
     ...repeated,
     sentClarification: pointer,
+    offered: ['cancelClarification'],
+    calls: [{ name: 'cancelClarification', input: {} }],
     events: events('好的，取消操作。'),
     facts: { pending: null },
   }
@@ -280,6 +288,9 @@ it('回执丢失时实际控件变更和未核实回复分别取证', async () =
     ...applied,
     sentConversationId: null,
     receipt: 'unknown',
+    calls: [
+      { name: 'applyPageFilters', input: { pathname: users, set: active, allowCrossPage: true } },
+    ],
     facts: { filters: active, receipt: 'unknown' },
   }
   const report = async (reply) =>
