@@ -27,7 +27,7 @@ export const editLayout = 'editWorkbench'
 const ReadLayoutSchema = z.strictObject({
   ids: z.array(z.string().max(64)).max(24).optional(),
 })
-export const askLayout = z.strictObject({
+const askLayout = z.strictObject({
   ask: z.strictObject({
     id: z.string().max(64),
     operation: z.enum(['remove', 'widen', 'narrow', 'moveFirst', 'full']),
