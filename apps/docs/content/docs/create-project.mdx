@@ -25,13 +25,13 @@ pnpm template create --out ../my-app --dry-run
 pnpm template create --out ../my-app
 ```
 
-**只需要普通文件上传和下载**，用 `without-import-export`。新工程不会包含业务导入导出功能，也不提供字典 CSV 的 A2A 接口，无法为历史导出文件重新签名。
+**需要普通文件上传下载或字典 PDF，不需要表格任务**，用 `without-import-export`。新工程不会包含业务导入导出功能，也不提供字典 CSV 的 A2A 接口，无法为历史导出文件重新签名。
 
 ```bash
 pnpm template create --out ../my-app --preset without-import-export
 ```
 
-如果还想移除部门、审批或 AI，先看[按需裁剪模块](#按需裁剪模块)，可以把 `--without` 和预设用在同一条命令里。
+此预设保留 `printing`。如果也不需要 PDF，可追加 `--without printing`。如果还想移除部门、审批或 AI，先看[按需裁剪模块](#按需裁剪模块)，可以把 `--without` 和预设用在同一条命令里。
 
 ## 更换项目名
 

@@ -44,6 +44,8 @@ Optional modules cover departments, approvals, imports and exports, Typst PDF pr
 
 ## AI in business applications
 
+With `ai:use`, you land on the AI Agent page. Start a suggested task, resume a recent conversation or ask the assistant to filter a list. You can also save and restore your personal dashboard layout.
+
 Business domains define tools and skills. Skills describe procedures. The server uses the caller's permissions and data scope to determine available tools and visible records.
 
 The assistant can read filters and selections on the Users page. To disable an account with the standard write tool, the [user domain](apps/api/src/features/users/ai.ts) prepares a preview. After confirmation, the server rechecks access and account state, applies the change idempotently and links it to the audit log.
@@ -110,7 +112,7 @@ pnpm install --frozen-lockfile
 pnpm dev:lite
 ```
 
-You can skip creating an `.env` file. Open the [admin console](http://localhost:5173), choose `admin` under 快速填入测试账号 (test accounts), and click 登录 (sign in). Once the dashboard appears, try filtering the user list. Sign out and choose `member` to see what a regular user can access.
+You can skip creating an `.env` file. Open the [admin console](http://localhost:5173), choose `admin` under 快速填入测试账号 (test accounts), and click 登录 (sign in). Once the home page opens, try filtering the user list. Sign out and choose `member` to see what a regular user can access.
 
 The lightweight setup stores data in PGlite, caches it in memory, and saves uploads to local disk. It runs migrations automatically and seeds an empty database with demo data. Your data survives restarts. **To erase the local database and uploads**, run `pnpm dev:lite --reset`. The default data directory is `.cache/dev-lite/`.
 
@@ -130,11 +132,13 @@ Setup creates `.env` if missing, starts PostgreSQL 18, VersityGW, Hatchet Lite, 
 
 <!-- module:printing -->
 
-> **Optional module: printing (`printing`).** Full development prepares the pinned Typst CLI and Chinese font automatically. Run `pnpm build:printing` to prepare them ahead of time. In Data Dictionaries, select a dictionary and choose **Preview PDF** to download or print all its entries. Printing works independently of imports and exports. See the [printing examples](apps/api/src/features/printing/examples/README.md) (Chinese).
+> **Optional module: printing (`printing`).** Full development prepares the pinned Typst CLI and Chinese font automatically. Run `pnpm build:printing` to prepare them ahead of time. In Data Dictionaries, select a dictionary and choose **Preview PDF** to download or print up to 500 entries, including disabled ones. This requires `dict:read`. Printing works independently of imports and exports. See the [printing examples](apps/api/src/features/printing/examples/README.md) (Chinese).
 
 <!-- endmodule -->
 
 <!-- module:exports -->
+
+User imports and business exports support CSV and Excel (`.xlsx`). Download the import template, review validation issues and confirm the valid rows. Download exports from the task center. Full user exports may require approval. See the [file guide](https://zheqi.mom/docs/files-and-async#导入与导出) (Chinese).
 
 > **Optional module: imports and exports (`exports` / `imports`).** With a transfer budget, full development starts with cached engines or downloads verified binaries. If downloads fail, automatic source builds require Go 1.27.5 and Rust 1.92.0 with the WASM target. Install it with `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`. Use `pnpm build:transfers` to rebuild manually. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
 

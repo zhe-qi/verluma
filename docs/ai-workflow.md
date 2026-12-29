@@ -340,6 +340,8 @@ pnpm agent:eval --report candidate.json --baseline baseline.json --json
 
 要评估管理台里的 AI 助手，使用 `pnpm ai:eval`。若要比较开发助手改代码的效果，见[开发任务评测](#开发任务评测)。完整模板还有随 `pnpm test` 运行的 `apps/api/src/features/ai/eval.test.ts`。裁剪部门或导出模块后，这份跨模块用例不会交付。
 
+**多轮对话**用 `pnpm ai:eval --dialogues --dry-run` 查看 [24 组场景](../scripts/ai/ai-eval-dialogues.ts)及合成数据。用 `pnpm ai:eval --dialogues --replay observations.json` 离线核对实际观测。输入为非空 JSON 数组，每项的 `id` 必须匹配场景且不能重复，`turns` 按顺序提供该场景每一轮的观测。按[回放测试](../scripts/ai/ai-eval-dialogues.test.mjs)准备合成样本和脱敏事件，核对会话延续、工具调用、页面效果及回执。预览结果不能直接回放。多轮模式只支持预览或回放，不调用真实模型，也不支持自定义单轮用例、裁判或基线。
+
 先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai-env.ts)配置并启动 API。真实模型评估默认不进入 CI。
 
 本项目的 `/api/ai/chat` 要求使用已登录测试账号的 Cookie。可通过环境变量 `AI_EVAL_COOKIE` 或参数 `--cookie` 提供。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。

@@ -44,6 +44,8 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
 
 ## 业务应用中的 AI 助手
 
+拥有 `ai:use` 权限时，首页默认打开「AI Agent」。可以从推荐任务开始，接着最近的会话提问，或让助手在业务页面筛选数据。概览看板支持保存和恢复个人布局。
+
 业务模块通过工具和业务 Skills 向助手开放能力。Skill 描述业务处理步骤，服务端根据当前用户的权限和数据范围决定哪些工具可用、哪些记录可见。
 
 以用户管理为例，助手可以按需读取页面筛选条件和选中项。使用普通写工具停用账号时，[用户模块](apps/api/src/features/users/ai.ts)先生成变更预览。用户确认后，服务端复核权限和账号状态，按执行 ID 幂等写入，并关联业务审计记录。
@@ -110,7 +112,7 @@ pnpm install --frozen-lockfile
 pnpm dev:lite
 ```
 
-不需要提前配置 `.env`。打开[管理台](http://localhost:5173)，在「快速填入测试账号」下选 `admin`，再点「登录」。看到概览看板后，可以去用户管理页试试筛选。想看看普通用户能看到哪些数据，退出后换 `member` 登录。
+不需要提前配置 `.env`。打开[管理台](http://localhost:5173)，在「快速填入测试账号」下选 `admin`，再点「登录」。进入首页后，可以去用户管理页试试筛选。想看看普通用户能看到哪些数据，退出后换 `member` 登录。
 
 轻量模式用 PGlite 保存数据，用内存做缓存，上传的文件留在本机。首次启动会自动迁移并向空库写入演示数据。重启会保留数据。**只有想清空轻量数据库和上传文件时**才运行 `pnpm dev:lite --reset`，默认目录为 `.cache/dev-lite/`。
 
@@ -130,11 +132,13 @@ pnpm dev:all
 
 <!-- module:printing -->
 
-> **可选模块：打印（`printing`）**　完整开发模式自动准备固定版本的 Typst 和中文字体，也可运行 `pnpm build:printing` 预置。进入「系统管理 → 字典管理」，选择字典后点击「预览 PDF」，即可下载或打印完整清单。查看[打印样例](apps/api/src/features/printing/examples/README.md)。打印可以独立于导入导出使用。
+> **可选模块：打印（`printing`）**　完整开发模式自动准备固定版本的 Typst 和中文字体，也可运行 `pnpm build:printing` 预置。进入「系统管理 → 字典管理」，选择字典后点击「预览 PDF」，即可下载或打印完整清单。需要 `dict:read`，最多 500 项，含停用项。查看[打印样例](apps/api/src/features/printing/examples/README.md)。打印可以独立于导入导出使用。
 
 <!-- endmodule -->
 
 <!-- module:exports -->
+
+用户导入和业务导出支持 CSV 与 Excel（`.xlsx`）。导入先下载模板，预检后确认通过行。导出在任务中心下载，全量用户导出可能需要审批。查看[格式与操作步骤](https://zheqi.mom/docs/files-and-async#导入与导出)。
 
 > **可选模块：导入导出（`exports` / `imports`）**　完整开发环境配置文件预算后，启动时自动复用本地产物或下载并校验预编译包。下载失败时自动尝试源码构建，此时需要 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。也可手动运行 `pnpm build:transfers`。API 与 Worker 使用同一份 `VERLUMA_TRANSFER_BUDGET`，本地示例在 `.env.example`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
 

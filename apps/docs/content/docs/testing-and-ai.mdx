@@ -176,7 +176,7 @@ pnpm logs --min-duration 500 --json            # 慢请求，输出机读 JSON
 
 想评估编程助手完成开发任务的效果，用 `pnpm agent:eval --json` 列出任务。独立验收后用 `pnpm agent:eval --report results.json --json` 汇总。配对比较需要附上实际验证记录，格式见[开发任务评测](https://github.com/zhe-qi/verluma/blob/main/docs/ai-workflow.md#开发任务评测)。
 
-如果要评测产品里的[管理台 AI 助手](/docs/ai-assistant)，用 `pnpm ai:eval --dry-run` 预览用例。
+如果要评测产品里的[管理台 AI 助手](/docs/ai-assistant)，用 `pnpm ai:eval --dry-run` 预览单轮用例。检查跨轮筛选、澄清和操作回执时，用 `pnpm ai:eval --dialogues --dry-run` 查看场景，再用[离线回放](/docs/ai-assistant#多轮对话离线回放)核对已有观测。
 
 ### 内置技能速查（`.agents/skills/`）
 

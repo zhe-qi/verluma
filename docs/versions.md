@@ -84,3 +84,11 @@
 `@verluma/csv` 的 Rust WASM 与 Worker 由 `infra/csv.ts` 管理。两个包只允许从根入口调用，必须传入安全预算与中断信号。
 `fflate` 仅用于测试构造与检查小型 ZIP 样本。部署时须按实测配置 `VERLUMA_TRANSFER_BUDGET`。
 <!-- endmodule -->
+
+<!-- module:printing -->
+
+### PDF 打印
+
+`@verluma/typst` 使用 Typst CLI 0.15.1 和 Noto Sans CJK SC Regular。平台、版本及文件摘要见 [assets.ts](../libs/typst/src/assets.ts)。运行 `pnpm build:printing` 准备资源，模板与字体变更后按[打印样例](../apps/api/src/features/printing/examples/README.md)验收。
+
+<!-- endmodule -->

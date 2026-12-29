@@ -98,6 +98,16 @@ EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris"
 
 通过 `AUTH_2FA_POLICY=optional|super-admin|all` 设置登录策略，`AUTH_2FA_ROLES` 可追加逗号分隔的角色编码。各实例保持一致。反代需透传 `X-Verluma-Step-Up`，禁止记录复验凭证。详见[认证与权限](/docs/auth-and-permissions#危险操作复验)。
 
+### 文件引擎与预算
+
+**CSV 和 Excel** 使用独立的文件引擎。仓库 Dockerfile 为安装了导入导出的工程构建 Excelize 可执行文件和 CSV Worker、WASM。自行打包时，核对 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR`，后者应包含 `csv-worker.mjs` 与 `csv.wasm`。本地可用 `pnpm build:transfers` 准备引擎。
+
+1. API 和 Worker 设置相同的 `VERLUMA_TRANSFER_BUDGET`。从 `.env.example` 的完整 JSON 开始，按目标机器实测调整。缺少预算时，下载导入模板、申请上传和新建表格任务都会受阻。
+2. `maxTempBytes` 至少覆盖 `maxInputBytes`，`maxFieldBytes` 不能超过 `maxRecordBytes`。XLSX 还要检查解压、工作表和单元格上限。可用 `quotas` 按业务限制行数。
+3. `slotCost` 不能超过 `HATCHET_WORKER_SLOTS`（默认 16）。`maxProcesses` 至少为槽位数除以 `slotCost` 后向下取整。例如 16 槽、每次占 4 槽，至少配置 4 个进程。上线前分别导出 CSV 和 XLSX 并下载核对，再用合成用户做一次预检和取消。
+
+**PDF 打印** 由 API 直接调用 Typst。仓库镜像自带编译器和中文字体，自行部署时核对 `TYPST_BIN_PATH`、`TYPST_FONT_DIR` 和运行账号权限。用包含中文和停用项的字典[预览 PDF](/docs/files-and-async#pdf-打印)，检查条目数和字体。
+
 ## 后端多角色镜像部署
 
 在仓库根目录执行下面的 `docker build` 命令。根目录的 `Dockerfile` 会用 `vp pack` 生成 `server.js`、`worker.js` 和 `migrate.js`。以下 `node` 命令都从**镜像内的 `/app` 目录**运行。

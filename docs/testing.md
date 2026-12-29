@@ -195,11 +195,23 @@ node scripts/experiments/pglite-trial.ts apps/api/src/infra/db.layer.test.ts app
 
 至少两份文件直接调用标准 PGlite 夹具时才会生成快照。每份测试仍恢复到独立数据库，退出时清理快照。要单独比较管理台消息编译开销，保持其他参数不变，再加 `--lazy-messages`，让 Vite 在第一次解析消息导入时才编译。这个试验不改变常规测试的初始化方式。
 
+<!-- module:printing -->
+
+## 字典 PDF 与打印样例
+
+运行 `pnpm test:printing` 准备 Typst 和字体，验证编译器及打印接口。手工验证时分别预览含停用项、恰好 500 项和 501 项的字典。前两份清单应完整，最后一次应拒绝生成。另用缺少 `dict:read` 的账号验证拒绝访问。
+
+模板或字体有变动时，按[打印样例验收](../apps/api/src/features/printing/examples/README.md)生成五份虚构数据样例，检查分页、中文、合计与签字区域。生成前留意 `output/pdf/` 下已有的同名文件。
+
+<!-- endmodule -->
+
 <!-- module:exports -->
 
 ## 本地导出 Smoke（已安装导出模块）
 
 先运行 `pnpm build:transfers` 和 `pnpm test:transfers`。API 与 Worker 同步配置 `VERLUMA_TRANSFER_BUDGET`，示例见 `.env.example`。安全预算分别限制输入、输出、解压、临时文件、列、单元格、单条记录及字段字节。可选 `quotas` 按 `imports`、`users`、`dicts`、`params`、`audit_logs`、`login_logs` 设置业务行数。文件任务的槽位成本为 `slotCost`，每个工作流的并发上限为 `maxRuns`。不同工作流的同名分组不共享一个总额度。
+
+先用 `pnpm test apps/api/src/infra/spreadsheet.test.ts apps/api/src/features/imports/logic.test.ts apps/api/src/features/exports/logic.test.ts` 检查格式和业务规则。管理台验收时分别下载 CSV 和 XLSX 模板，核对带逗号的角色字段、第一张工作表和无效表头。使用合成账号核对通过行数与错误报告中的空密码列。导出时用相同筛选和列顺序对照两种格式，另测审批、取消和撤权后的下载。
 
 真实联调用一次性 PostgreSQL 18、Hatchet Lite 和独立 S3 测试服务。仅连接独立库，在执行迁移后设置 `VERLUMA_TEST_TRANSFER_DATABASE_URL`、`VERLUMA_TEST_TRANSFER_HATCHET_TOKEN` 和 `VERLUMA_TEST_TRANSFER_S3`。对象存储的临时凭据见 [storage-stream.test.ts](../apps/api/src/infra/storage-stream.test.ts)。本机 Hatchet 的 gRPC 连接需绕开代理。脚本使用独立命名空间和存储桶，保留已提交的样本供复核。
 
