@@ -338,23 +338,30 @@ export const listAuditExecutionsRepo = Effect.fnUntraced(function* (
       .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
       .where(whereClause)
   const order = input.sortOrder === 'asc' ? asc : desc
-  const entries = yield* db.use((d) =>
-    d
+  const entries = yield* db.use((d) => {
+    const orderBy = [order(aiToolExecutions.createdAt), order(aiToolExecutions.id)]
+    // 先按会话与执行记录的授权范围确定当页，避免窗口缓存全部工具参数和结果。
+    const page = d
       .select({
-        row: aiToolExecutions,
-        // 标量子查询不会继承内层 count() 的解码器，PostgreSQL 会返回 bigint。
-        totalCount:
-          whereClause === undefined
-            ? sql`(${countExecutions(d)})`.mapWith(Number)
-            : windowTotalCountSql(),
+        id: aiToolExecutions.id,
+        totalCount: (whereClause === undefined
+          ? sql`(${countExecutions(d)})`.mapWith(Number)
+          : windowTotalCountSql()
+        ).as('page_total'),
       })
       .from(aiToolExecutions)
       .innerJoin(aiConversations, eq(aiConversations.id, aiToolExecutions.conversationId))
       .where(whereClause)
-      .orderBy(order(aiToolExecutions.createdAt), order(aiToolExecutions.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
-  )
+      .offset((input.page - 1) * input.pageSize)
+      .as('page')
+    return d
+      .select({ row: aiToolExecutions, totalCount: page.totalCount })
+      .from(page)
+      .innerJoin(aiToolExecutions, eq(aiToolExecutions.id, page.id))
+      .orderBy(...orderBy)
+  })
   return yield* resolveWindowPage(entries, input.page, () =>
     db.use(countExecutions).pipe(Effect.map(([row]) => row?.total ?? 0)),
   )

@@ -25,6 +25,7 @@ import { importJobStatusEnum } from './enums.ts'
 import { resources } from './resources.ts'
 
 type ImportSnapshot = {
+  readonly columnOrder?: number[]
   readonly objectKey: string
   readonly sizeBytes: number
   readonly checksumSha256: string

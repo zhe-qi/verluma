@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -7,6 +7,7 @@ import { appError } from '#shared/errors'
 import {
   keywordFilter,
   requireReturningRow,
+  offsetPageOrder,
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
@@ -65,7 +66,7 @@ export const listDictTypesRepo = Effect.fnUntraced(function* (input: ListDictTyp
     keywordFilter(input.keyword, [dictTypes.code, dictTypes.name]),
   )
   const orderCol = DICT_TYPE_SORT_COLUMNS[input.sortBy ?? 'sortOrder']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, dictTypes.id)
 
   const entries = yield* db.use((d) =>
     d
@@ -75,9 +76,9 @@ export const listDictTypesRepo = Effect.fnUntraced(function* (input: ListDictTyp
       })
       .from(dictTypes)
       .where(whereClause)
-      .orderBy(orderExpr, asc(dictTypes.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
+      .offset(offset),
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>
@@ -278,7 +279,7 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
     keywordFilter(input.keyword, [dictItems.value, dictItems.label]),
   )
   const orderCol = DICT_ITEM_SORT_COLUMNS[input.sortBy ?? 'sortOrder']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, dictItems.id)
 
   const entries = yield* db.use((d) =>
     d
@@ -288,9 +289,9 @@ export const listDictItemsRepo = Effect.fnUntraced(function* (input: ListDictIte
       })
       .from(dictItems)
       .where(whereClause)
-      .orderBy(orderExpr, asc(dictItems.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
+      .offset(offset),
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>

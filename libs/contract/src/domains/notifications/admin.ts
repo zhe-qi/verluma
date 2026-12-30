@@ -1,7 +1,12 @@
+import { z } from 'zod'
+
 import { adminProcedure, contractRoute } from '#core/meta'
+import { createCursorPageSchema, MAX_CURSOR_LENGTH } from '#core/pagination'
 
 import {
   InboxNoticeContentSchema,
+  InboxNoticeItemSchema,
+  UserNotificationSchema,
   InboxNoticeIdInputSchema,
   ListInboxNoticesInputSchema,
   ListInboxNoticesOutputSchema,
@@ -14,6 +19,10 @@ import {
   UnreadSummaryOutputSchema,
 } from './schema.ts'
 
+// 兼容已有页码调用。滚动加载显式传 null 开始，后续只传上一页返回的游标。
+const cursor = z.string().min(1).max(MAX_CURSOR_LENGTH).nullable().optional().meta({
+  description: '倒序滚动时首批传 null，后续传 nextCursor，不返回总数。省略时使用页码分页。',
+})
 export const contract = {
   unreadSummary: adminProcedure('self')
     .meta(
@@ -35,8 +44,13 @@ export const contract = {
         tags: ['站内信中心'],
       }),
     )
-    .input(ListNotificationsInputSchema)
-    .output(ListNotificationsOutputSchema),
+    .input(
+      ListNotificationsInputSchema.extend({ cursor }).refine(
+        (input) => input.cursor === undefined || (input.page === 1 && input.sortOrder === 'desc'),
+        '游标仅适用于倒序滚动，不可同时指定其他页码',
+      ),
+    )
+    .output(ListNotificationsOutputSchema.or(createCursorPageSchema(UserNotificationSchema))),
 
   markRead: adminProcedure('self')
     .meta(
@@ -70,8 +84,13 @@ export const contract = {
         tags: ['站内信中心'],
       }),
     )
-    .input(ListInboxNoticesInputSchema)
-    .output(ListInboxNoticesOutputSchema),
+    .input(
+      ListInboxNoticesInputSchema.extend({ cursor }).refine(
+        (input) => input.cursor === undefined || (input.page === 1 && input.sortOrder === 'desc'),
+        '游标仅适用于倒序滚动，不可同时指定其他页码',
+      ),
+    )
+    .output(ListInboxNoticesOutputSchema.or(createCursorPageSchema(InboxNoticeItemSchema))),
 
   getNotice: adminProcedure('self')
     .meta(

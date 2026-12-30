@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { Effect, Fiber, Exit } from 'effect'
 
 import { CapacityUnavailable, appError, isAppErrorLike, type AppError } from '#shared/errors'
+import { spreadsheetFormats, XLSX_MAX_ROWS } from '#shared/spreadsheet-formats'
+import type { ExportFileFormat } from '@verluma/contract'
 import { ExcelizeError, readRows, writeRows, type ExcelizeLimits } from '@verluma/excelize'
 
 import { CsvService, readCsvSource, encodeCsvSource } from './csv.ts'
@@ -13,9 +15,8 @@ import type { StorageStreams } from './storage-stream.ts'
 import { StorageService, objectVersionConflict } from './storage.layer.ts'
 import type { TransferPolicy } from './transfer-policy.ts'
 
-type Format = 'xlsx' | 'csv'
 type Input = Omit<Parameters<StorageStreams['downloadTo']>[0], 'write' | 'maxBytes'> & {
-  format: Format
+  format: ExportFileFormat
   policy: TransferPolicy
   checksumSha256?: string
   snapshotKey?: string
@@ -23,14 +24,12 @@ type Input = Omit<Parameters<StorageStreams['downloadTo']>[0], 'write' | 'maxByt
 type Row = readonly string[]
 type Page = readonly Row[]
 type Sheet = { name: string; headers: Row; rows: Iterable<Row> | AsyncIterable<Row> }
-type Output = { format: Format; policy: TransferPolicy; sheets: readonly Sheet[] }
+type Output = { format: ExportFileFormat; policy: TransferPolicy; sheets: readonly Sheet[] }
 export interface SpreadsheetBatch {
   sheet: string
   headers: Row
   rows: readonly { line: number; ordinal: number; fields: Row }[]
 }
-
-const maxPhysicalRows = 1048576
 
 function limitsFor(p: TransferPolicy, allocated = 0): ExcelizeLimits {
   if (allocated >= p.maxTempBytes) {
@@ -39,7 +38,7 @@ function limitsFor(p: TransferPolicy, allocated = 0): ExcelizeLimits {
   return {
     ...p,
     maxTempBytes: p.maxTempBytes - allocated,
-    maxRows: maxPhysicalRows,
+    maxRows: XLSX_MAX_ROWS,
     maxFrameBytes: Math.max(4 * 1024 * 1024, 256 + p.maxColumns * 98308),
     maxQueue: p.maxProcesses,
     queueTimeoutMs: 2000,
@@ -75,7 +74,7 @@ function preflightReason(error: ExcelizeError, policy: TransferPolicy) {
     case 'COLUMNS':
       return `表格列数 ${error.column} 超过上限 ${policy.maxColumns} 列`
     case 'ROWS':
-      return `表格数据行数 ${error.row! - 1} 超过上限 ${maxPhysicalRows - 1} 行`
+      return `表格数据行数 ${error.row! - 1} 超过上限 ${spreadsheetFormats.xlsx.maxDataRows} 行`
     case 'CELLS':
       return `表格单元格总数超过上限 ${policy.maxCells} 个`
     case undefined:
@@ -356,10 +355,7 @@ export const writeSpreadsheet = Effect.fnUntraced(function* (
   return yield* storage.stage({
     objectKey: input.objectKey,
     maxBytes: input.policy.maxOutputBytes,
-    mimeType:
-      input.format === 'csv'
-        ? 'text/csv'
-        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    mimeType: spreadsheetFormats[input.format].mimeType,
     produce: (write, signal) => encode(csv, input, write, signal),
   })
 })

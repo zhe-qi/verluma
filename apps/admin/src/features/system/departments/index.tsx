@@ -14,6 +14,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useEditorDialog } from '@/hooks/use-editor-dialog'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
@@ -123,8 +124,13 @@ export function DepartmentsPage() {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [searchExpanded, setSearchExpanded] = useState<ExpandedState>(true)
   const { flashRow, highlight } = useRowHighlight()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingDept, setEditingDept] = useState<Department | null>(null)
+  const {
+    open: dialogOpen,
+    editing: editingDept,
+    create,
+    edit,
+    close: closeEditor,
+  } = useEditorDialog<Department>()
   const [deletingDept, setDeletingDept] = useState<Department | null>(null)
   const [userSearch, setUserSearch] = useState('')
   // 负责人与上级部门都采用服务端搜索：对输入做防抖，避免每次按键都查询。
@@ -251,7 +257,6 @@ export function DepartmentsPage() {
   }
 
   function resetDepartmentForm(parentId: string) {
-    setEditingDept(null)
     setLeaderLabels({})
     setUserSearch('')
     setParentSearch('')
@@ -267,11 +272,10 @@ export function DepartmentsPage() {
       },
       { keepDefaultValues: true },
     )
-    setDialogOpen(true)
+    create()
   }
 
   function openEditDialog(dept: Department) {
-    setEditingDept(dept)
     setLeaderLabels(Object.fromEntries(dept.leaders.map(({ id, name }) => [id, name])))
     setUserSearch('')
     setParentSearch('')
@@ -288,7 +292,7 @@ export function DepartmentsPage() {
       },
       { keepDefaultValues: true },
     )
-    setDialogOpen(true)
+    edit(dept)
   }
 
   const saveMutation = useMutation({
@@ -563,7 +567,7 @@ export function DepartmentsPage() {
         title={editingDept ? m.departments_edit_title() : m.departments_create_title()}
         saveLabel={m.departments_save()}
         className="sm:max-w-md"
-        onClose={() => setDialogOpen(false)}
+        onClose={closeEditor}
         onCreateAnother={
           editingDept ? undefined : () => resetDepartmentForm(form.state.values.parentId)
         }

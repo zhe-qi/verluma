@@ -8,6 +8,7 @@ import type { TransferPolicy } from '#infra/transfer-policy'
 import { currentInstant } from '#shared/current-instant'
 import type { DataScopePlan } from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import type { UserExportColumn } from '@verluma/contract'
 
 import { exportHeaders, recordExportScope, type ParsedExportFilter } from './logic.ts'
@@ -59,7 +60,7 @@ export const prepareSnapshot = Effect.fnUntraced(function* (
       const maxRows = Math.min(
         policy.maxRows ?? Number.MAX_SAFE_INTEGER,
         Math.floor(policy.maxCells / headers.length) - 1,
-        job.format === 'xlsx' ? 1048575 : Number.MAX_SAFE_INTEGER,
+        spreadsheetFormats[job.format].maxDataRows,
       )
       if (maxRows < 0 || headers.length > policy.maxColumns) {
         return yield* appError('UNPROCESSABLE_ENTITY', { reason: '表头超过冻结预算' })

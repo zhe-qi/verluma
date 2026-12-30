@@ -13,12 +13,14 @@ import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite
 import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { CreateNoticeInputSchema } from '@verluma/contract'
 import { instantToDate } from '@verluma/db/columns'
-import { noticeReads, notices, users } from '@verluma/db/schema'
+import { noticeReads, notices, userNotifications, users } from '@verluma/db/schema'
 
 import {
   getMyVisibleNotice,
   getUnreadSummary,
   listMyVisibleNotices,
+  scrollMyNotifications,
+  scrollMyNotices,
   markMyNoticeRead,
 } from './service.ts'
 
@@ -261,5 +263,98 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
     Effect.provideService(CurrentActor, member),
     Effect.provide(harness.dbLayer),
     Effect.provide(redisLayerStub()),
+  ),
+)
+
+it.effect('滚动收件箱按时间与主键续读，插入新消息不重复，公告跨置顶边界并复核受众', () =>
+  Effect.gen(function* () {
+    const db = yield* DbService
+    const now = yield* currentInstant
+    yield* db.use((d) =>
+      d.insert(users).values([
+        { id: member.id, username: 'member', name: member.name },
+        { id: id(2), username: 'other', name: '其他用户' },
+      ]),
+    )
+    const message = { recipientId: member.id, title: '通知', content: '内容', createdAt: now }
+    yield* db.use((d) =>
+      d
+        .insert(userNotifications)
+        .values([
+          ...[10, 11, 12].map((n) => ({ ...message, id: id(n) })),
+          { ...message, id: id(13), readAt: now },
+          { ...message, id: id(14), meta: { _inboxChannel: 'approval' } },
+          { ...message, id: id(15), recipientId: id(2) },
+        ]),
+    )
+    const notice = {
+      title: '公告',
+      content: '正文',
+      status: 'published',
+      publishedAt: now,
+    } as const
+    yield* db.use((d) =>
+      d.insert(notices).values([
+        { ...notice, id: all, isPinned: true, publishedAt: null },
+        { ...notice, id: byDepartment, isPinned: true },
+        { ...notice, id: byRole },
+        { ...notice, id: id(33), targetScope: 'roles', targetRoleIds: [id(99)] },
+      ]),
+    )
+    const input = {
+      page: 1,
+      pageSize: 2,
+      sortOrder: 'desc',
+      unreadOnly: true,
+      sortBy: 'createdAt',
+    } as const
+    const noticeInput = { ...input, sortBy: 'publishedAt' } as const
+    using query = vi.spyOn(harness.pg, 'query')
+    const first = yield* scrollMyNotifications(input, null)
+    assert.deepEqual(
+      first.items.map((row) => row.id),
+      [id(12), id(11)],
+    )
+    yield* db.use((d) => d.insert(userNotifications).values({ ...message, id: id(16) }))
+    query.mockClear()
+    const last = yield* scrollMyNotifications(input, first.nextCursor)
+    assert.deepEqual(
+      last.items.map((row) => row.id),
+      [id(10)],
+    )
+    assert.isNull(last.nextCursor)
+    const head = yield* scrollMyNotices({ ...noticeInput, pageSize: 1 }, null)
+    const afterNull = yield* scrollMyNotices(noticeInput, head.nextCursor)
+    assert.deepEqual(
+      afterNull.items.map((row) => row.id),
+      [byDepartment, byRole],
+    )
+    const pinned = yield* scrollMyNotices(noticeInput, null)
+    assert.deepEqual(
+      pinned.items.map((row) => row.id),
+      [all, byDepartment],
+    )
+    const rest = yield* scrollMyNotices(noticeInput, pinned.nextCursor)
+    assert.deepEqual(
+      rest.items.map((row) => row.id),
+      [byRole],
+    )
+    assert.isNull(rest.nextCursor)
+    assert.lengthOf(query.mock.calls, 5)
+    for (const [text] of query.mock.calls) {
+      assert.notMatch(text, /count\s*\(|\boffset\b/iu)
+    }
+    assert.equal(
+      (yield* Effect.flip(scrollMyNotifications(input, pinned.nextCursor))).code,
+      'INVALID_CURSOR',
+    )
+    assert.equal(
+      (yield* Effect.flip(scrollMyNotices(noticeInput, 'invalid'))).code,
+      'INVALID_CURSOR',
+    )
+  }).pipe(
+    Effect.ensuring(Effect.promise(harness.truncateAllTables)),
+    Effect.provideService(CurrentActor, member),
+    Effect.provide(harness.dbLayer),
   ),
 )

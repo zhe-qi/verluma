@@ -13,6 +13,7 @@ import { authorizeAction, type AuthenticatedUser } from '#shared/data-scope/acce
 import { appError, type AppError } from '#shared/errors'
 import { reauthorizeActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import {
   USER_IMPORT_HEADERS,
   buildOffsetPage,
@@ -48,12 +49,10 @@ import {
   endImportAttemptRepo,
 } from './repo.ts'
 
-const CSV_MIME_TYPE = 'text/csv'
-const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-
 // XLSX 存在两份同时落盘的输入，分别由 API 和 Go 保管，解压额外开销在全工作簿预检时核算。
 function uploadLimit(filename: string, policy: TransferPolicy) {
-  const copies = filename.toLowerCase().endsWith('.xlsx') ? 2 : 1
+  const copies =
+    spreadsheetFormats[filename.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'csv'].inputCopies
   return Math.min(policy.maxInputBytes, Math.floor(policy.maxTempBytes / copies))
 }
 
@@ -121,7 +120,7 @@ export const getImportJobById = Effect.fn('imports.getById')(function* (id: stri
     return yield* appError('NOT_FOUND', { resource: '导入任务' })
   }
   yield* assertImportOwnerAccess(actor, row.ownerId)
-  return toImportJob(row)
+  return toImportJob({ ...row, columnOrder: row.snapshot?.columnOrder })
 })
 
 export const presignImportUpload = Effect.fn('imports.presignUpload')(function* (
@@ -318,7 +317,7 @@ export const downloadImportTemplate = Effect.fn('imports.downloadTemplate')(func
   const bytes = yield* buildImportTemplate(input.format, yield* transferPolicy('imports'))
   return {
     filename: input.jobType + '-import-template.' + input.format,
-    mimeType: input.format === 'csv' ? CSV_MIME_TYPE : XLSX_MIME_TYPE,
+    mimeType: spreadsheetFormats[input.format].mimeType,
     contentBase64: Buffer.from(bytes).toString('base64'),
   }
 })

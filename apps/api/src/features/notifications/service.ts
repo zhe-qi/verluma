@@ -7,6 +7,9 @@ import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
   buildOffsetPage,
+  buildCursorPage,
+  decodeCursor,
+  IsoDateTimeSchema,
   UnreadSummaryOutputSchema,
   type ListInboxNoticesInput,
   type ListNotificationsInput,
@@ -22,6 +25,8 @@ import {
   getUnreadCountsRepo,
   getVisibleNoticeContentRepo,
   listUserNotificationsRepo,
+  scrollNotificationsRepo,
+  scrollNoticesRepo,
   listVisibleNoticesRepo,
   markAllNotificationsReadRepo,
   markNoticeReadRepo,
@@ -49,6 +54,60 @@ export const getUnreadSummary = Effect.fn('notifications.unreadSummary')(functio
   )
   // 同键在途请求可能复用了旧归属的结果，不能直接返回。
   return cached?.audience === audience ? cached.summary : yield* load
+})
+
+export const scrollMyNotifications = Effect.fn('notifications.scroll')(function* (
+  input: ListNotificationsInput,
+  cursor: string | null,
+) {
+  const actor = yield* CurrentActor
+  let after
+  if (cursor !== null) {
+    const decoded = decodeCursor(cursor)
+    const time = IsoDateTimeSchema.safeParse(decoded?.sortByVal)
+    if (!decoded || !time.success) {
+      return yield* appError('INVALID_CURSOR')
+    }
+    after = { id: decoded.id, time: time.data }
+  }
+  const rows = yield* scrollNotificationsRepo(actor.id, input, after)
+  return buildCursorPage(rows.map(toUserNotification), input.pageSize, ({ id, createdAt }) => ({
+    id,
+    sortByVal: createdAt,
+  }))
+})
+
+export const scrollMyNotices = Effect.fn('notifications.scrollNotices')(function* (
+  input: ListInboxNoticesInput,
+  cursor: string | null,
+) {
+  const actor = yield* CurrentActor
+  let after
+  if (cursor !== null) {
+    const decoded = decodeCursor(cursor)
+    const value = decoded?.sortByVal
+    if (
+      !decoded ||
+      typeof value !== 'string' ||
+      !(value.startsWith('1:') || value.startsWith('0:'))
+    ) {
+      return yield* appError('INVALID_CURSOR')
+    }
+    const time = IsoDateTimeSchema.nullable().safeParse(value.slice(2) || null)
+    if (!time.success) {
+      return yield* appError('INVALID_CURSOR')
+    }
+    after = { id: decoded.id, pinned: value.startsWith('1:'), time: time.data }
+  }
+  const rows = yield* scrollNoticesRepo(extractNoticeVisibilityContext(actor), input, after)
+  return buildCursorPage(
+    rows.map(toInboxNoticeItem),
+    input.pageSize,
+    ({ id, isPinned, publishedAt }) => ({
+      id,
+      sortByVal: (isPinned ? '1:' : '0:') + (publishedAt ?? ''),
+    }),
+  )
 })
 
 export const listMyNotifications = Effect.fn('notifications.list')(function* (

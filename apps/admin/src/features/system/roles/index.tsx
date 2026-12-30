@@ -34,6 +34,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
+import { useEditorDialog } from '@/hooks/use-editor-dialog'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
@@ -178,8 +179,13 @@ export function RolesPage() {
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingRole, setEditingRole] = useState<Role | null>(null)
+  const {
+    open: dialogOpen,
+    editing: editingRole,
+    create,
+    edit,
+    close: closeEditor,
+  } = useEditorDialog<Role>()
   const isEditingSystemRole = Boolean(editingRole?.isSystem)
   const [deletingRole, setDeletingRole] = useState<Role | null>(null)
   const [permissionKeyword, setPermissionKeyword] = useState('')
@@ -218,20 +224,18 @@ export function RolesPage() {
   )
 
   function openCreateDialog() {
-    setEditingRole(null)
     setPermissionKeyword('')
     setDepartmentSearch('')
     form.reset(EMPTY_ROLE_FORM)
-    setDialogOpen(true)
+    create()
   }
 
   function openEditDialog(role: Role) {
-    setEditingRole(role)
     setPermissionKeyword('')
     setDepartmentSearch('')
     // 保留新建模板作为默认值，避免下次渲染时覆盖编辑回填。
     form.reset(roleFormValues(role), { keepDefaultValues: true })
-    setDialogOpen(true)
+    edit(role)
   }
 
   const saveMutation = useMutation({
@@ -473,7 +477,7 @@ export function RolesPage() {
         title={editingRole ? m.roles_edit_title() : m.roles_create_title()}
         saveLabel={m.roles_save()}
         className="sm:max-w-xl"
-        onClose={() => setDialogOpen(false)}
+        onClose={closeEditor}
         onCreateAnother={editingRole ? undefined : openCreateDialog}
       >
         {isEditingSystemRole && (

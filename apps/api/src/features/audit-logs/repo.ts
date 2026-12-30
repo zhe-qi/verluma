@@ -53,22 +53,33 @@ export const listAuditLogsRepo = Effect.fnUntraced(function* (
   const orderCol = AUDIT_LOG_SORT_COLUMNS[input.sortBy ?? 'createdAt']
   const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
 
-  const entries = yield* db.use((d) =>
-    d
-      .select({
-        row: auditSummaryColumns,
-        // 全站按时间翻页时可分别走计数索引和时间索引，避免窗口函数先缓存全部日志快照。
-        totalCount:
-          whereClause === undefined && orderCol === auditLogs.createdAt
-            ? d.$count(auditLogs)
-            : windowTotalCountSql(),
-      })
+  const entries = yield* db.use((d) => {
+    // 时间索引可直接取页时保留独立计数，其余筛选只在窄行上做窗口计算。
+    const offset = (input.page - 1) * input.pageSize
+    const orderBy = [orderExpr, asc(auditLogs.id)]
+    if (whereClause === undefined && orderCol === auditLogs.createdAt) {
+      return d
+        .select({ row: auditSummaryColumns, totalCount: d.$count(auditLogs, whereClause) })
+        .from(auditLogs)
+        .where(whereClause)
+        .orderBy(...orderBy)
+        .limit(input.pageSize)
+        .offset(offset)
+    }
+    const page = d
+      .select({ id: auditLogs.id, totalCount: windowTotalCountSql().as('page_total') })
       .from(auditLogs)
       .where(whereClause)
-      .orderBy(orderExpr, asc(auditLogs.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
-  )
+      .offset(offset)
+      .as('page')
+    return d
+      .select({ row: auditSummaryColumns, totalCount: page.totalCount })
+      .from(page)
+      .innerJoin(auditLogs, eq(auditLogs.id, page.id))
+      .orderBy(...orderBy)
+  })
 
   return yield* resolveWindowPage(entries, input.page, () =>
     db.use((d) => d.$count(auditLogs, whereClause)),
@@ -104,22 +115,33 @@ export const listLoginLogsRepo = Effect.fnUntraced(function* (
   const orderCol = LOGIN_LOG_SORT_COLUMNS[input.sortBy ?? 'createdAt']
   const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
 
-  const entries = yield* db.use((d) =>
-    d
-      .select({
-        row: loginLogs,
-        // 时间索引可提前结束取页，独立计数避免窗口缓存全部日志。模糊搜索保留一次谓词求值。
-        totalCount:
-          orderCol === loginLogs.createdAt && !input.keyword
-            ? d.$count(loginLogs, whereClause)
-            : windowTotalCountSql(),
-      })
+  const entries = yield* db.use((d) => {
+    // 时间索引可直接取页时保留独立计数，其余筛选只在窄行上做窗口计算。
+    const offset = (input.page - 1) * input.pageSize
+    const orderBy = [orderExpr, asc(loginLogs.id)]
+    if (orderCol === loginLogs.createdAt && !input.keyword) {
+      return d
+        .select({ row: loginLogs, totalCount: d.$count(loginLogs, whereClause) })
+        .from(loginLogs)
+        .where(whereClause)
+        .orderBy(...orderBy)
+        .limit(input.pageSize)
+        .offset(offset)
+    }
+    const page = d
+      .select({ id: loginLogs.id, totalCount: windowTotalCountSql().as('page_total') })
       .from(loginLogs)
       .where(whereClause)
-      .orderBy(orderExpr, asc(loginLogs.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
-  )
+      .offset(offset)
+      .as('page')
+    return d
+      .select({ row: loginLogs, totalCount: page.totalCount })
+      .from(page)
+      .innerJoin(loginLogs, eq(loginLogs.id, page.id))
+      .orderBy(...orderBy)
+  })
 
   return yield* resolveWindowPage(entries, input.page, () =>
     db.use((d) => d.$count(loginLogs, whereClause)),

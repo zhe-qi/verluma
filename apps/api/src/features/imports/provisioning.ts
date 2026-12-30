@@ -21,6 +21,7 @@ import {
 } from '#shared/data-scope/plan'
 import { appError, type AppError } from '#shared/errors'
 import { reauthorizeActor } from '#shared/principal-loader'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { USER_IMPORT_FIELDS, USER_IMPORT_HEADERS, type UserImportIssue } from '@verluma/contract'
 import { listedPassword } from '@verluma/db/password-policy'
@@ -159,6 +160,8 @@ function binding(
       snapshot.etag,
       snapshot.versionId,
       snapshot.checksumSha256,
+      // 标准模板沿用原摘要，非标准列序与预检结果一同绑定。
+      ...(snapshot.columnOrder ? [snapshot.columnOrder] : []),
     ]),
   )
 }
@@ -184,6 +187,14 @@ export function validBinding(job: ImportJobRow) {
 }
 
 type Row = SpreadsheetBatch['rows'][number]
+// 错位行保留原宽度，由预检拒绝且不投影到失败报告，防止截断后误判为合法记录。
+function alignRow(row: Row, columnOrder?: readonly number[]): Row {
+  if (!columnOrder || row.fields.length !== columnOrder.length) {
+    return row
+  }
+  return { ...row, fields: columnOrder.map((index) => row.fields[index]!) }
+}
+
 const DB_PAGE = 256
 const validatePage = Effect.fnUntraced(function* (
   job: ImportJobRow,
@@ -287,7 +298,8 @@ export const preflightRows = Effect.fnUntraced(function* (
   let totalRows = 0
   let validatedRows = 0
   const digest = createHash('sha256')
-  const snapshot = yield* readSpreadsheet(
+  let columnOrder: number[] | undefined
+  const source = yield* readSpreadsheet(
     {
       format,
       policy,
@@ -299,20 +311,18 @@ export const preflightRows = Effect.fnUntraced(function* (
     },
     (batch) =>
       Effect.gen(function* () {
-        if (
-          !validateUserImportHeaders(batch.headers).ok ||
-          (format === 'csv' && batch.headers.length !== USER_IMPORT_HEADERS.length)
-        ) {
-          return yield* appError('UNPROCESSABLE_ENTITY', {
-            reason: '文件表头与用户导入模板不一致',
-          })
+        const match = validateUserImportHeaders(batch.headers, format)
+        if (!match.ok) {
+          return yield* appError('UNPROCESSABLE_ENTITY', { reason: match.reason })
         }
+        columnOrder = match.columnOrder
         for (let i = 0; i < batch.rows.length; i += DB_PAGE) {
+          const page = batch.rows.slice(i, i + DB_PAGE)
           const records = yield* validatePage(
             job,
             actor,
             batch.sheet,
-            batch.rows.slice(i, i + DB_PAGE),
+            columnOrder ? page.map((row) => alignRow(row, columnOrder)) : page,
           )
           for (const record of records) {
             if (record.ordinal !== ++totalRows) {
@@ -326,6 +336,7 @@ export const preflightRows = Effect.fnUntraced(function* (
         }
       }),
   )
+  const snapshot = columnOrder ? { ...source, columnOrder } : source
   if (
     !totalRows ||
     snapshot.objectKey !== snapshotKey ||
@@ -477,10 +488,8 @@ const replayRows = Effect.fnUntraced(function* <R>(
   let ordinal = 0
   yield* readSpreadsheet({ ...snapshot, format, policy }, (batch) =>
     Effect.gen(function* () {
-      if (
-        !validateUserImportHeaders(batch.headers).ok ||
-        (format === 'csv' && batch.headers.length !== USER_IMPORT_HEADERS.length)
-      ) {
+      const match = validateUserImportHeaders(batch.headers, format)
+      if (!match.ok || JSON.stringify(match.columnOrder) !== JSON.stringify(snapshot.columnOrder)) {
         return yield* invalidValidation()
       }
       for (let i = 0; i < batch.rows.length; i += DB_PAGE) {
@@ -504,7 +513,7 @@ const replayRows = Effect.fnUntraced(function* <R>(
           ) {
             return yield* invalidValidation()
           }
-          yield* visit(record, row)
+          yield* visit(record, alignRow(row, snapshot.columnOrder))
         }
       }
     }),
@@ -567,11 +576,16 @@ export const generateReport = Effect.fnUntraced(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const startedAt = yield* Clock.currentTimeMillis
-      const xlsx = importFormat(job) === 'xlsx'
+      const format = importFormat(job)
       // 重读时先为每份输入留足空间。CSV 不另占临时文件，XLSX 剩余空间由解压与报告投影分摊。
-      const available = policy.maxTempBytes - job.sourceSize! * (xlsx ? 2 : 1)
-      const projectionBytes = xlsx ? Math.floor(available / 2) : available
-      if (projectionBytes <= 0 || policy.maxSheets < 2 || (job.failedRows ?? 0) > 1_048_575) {
+      const available =
+        policy.maxTempBytes - job.sourceSize! * spreadsheetFormats[format].inputCopies
+      const projectionBytes = format === 'xlsx' ? Math.floor(available / 2) : available
+      if (
+        projectionBytes <= 0 ||
+        policy.maxSheets < 2 ||
+        (job.failedRows ?? 0) > spreadsheetFormats.xlsx.maxDataRows
+      ) {
         return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
           retryable: false,
           why: '失败报告超出工作簿或临时盘预算',

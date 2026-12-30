@@ -23,6 +23,7 @@ import { CurrentWideEvent } from '@verluma/runtime'
 import { deleteQueuedObjectImmediately } from '../resources/tasks.ts'
 import {
   IMPORT_ATTEMPT_LIMIT,
+  INVALID_IMPORT_HEADERS,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
   resolveImportFinalStatus,
 } from './logic.ts'
@@ -70,11 +71,13 @@ const finish = Effect.fnUntraced(function* (
     ? '报告生成失败，已提交行不受影响，请分页查看问题'
     : errorCode === 'DEADLINE_EXCEEDED'
       ? '当前阶段已过期，已提交行保持不变'
-      : errorCode === 'UNPROCESSABLE_ENTITY'
-        ? '导入源文件未通过格式、内容或预算校验'
-        : errorCode
-          ? '导入任务执行失败，请检查源文件、账号权限与部署配置'
-          : null
+      : errorCode === 'INVALID_IMPORT_HEADERS'
+        ? INVALID_IMPORT_HEADERS
+        : errorCode === 'UNPROCESSABLE_ENTITY'
+          ? '导入源文件未通过格式、内容或预算校验'
+          : errorCode
+            ? '导入任务执行失败，请检查源文件、账号权限与部署配置'
+            : null
   const errorResourceId = report ? yield* registerReportRepo(job, report) : null
   const saved = yield* updateImportJobRepo(
     job,
@@ -267,7 +270,10 @@ const handleAttempt = Effect.fnUntraced(function* (job: Claimed | null, run: Run
     : interrupted
       ? 'INTERRUPTED'
       : isAppErrorLike(failure)
-        ? failure.code
+        ? failure.code === 'UNPROCESSABLE_ENTITY' &&
+          failure.params?.reason === INVALID_IMPORT_HEADERS
+          ? 'INVALID_IMPORT_HEADERS'
+          : failure.code
         : 'INTERNAL_SERVER_ERROR'
   const db = yield* DbService
   let cleanupKey = job.objectKey

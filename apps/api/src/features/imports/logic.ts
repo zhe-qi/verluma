@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { createRowMapper } from '#shared/row-types'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import {
   EmailSchema,
   ImportJobSchema,
@@ -9,6 +10,7 @@ import {
   UsernameSchema,
   USER_IMPORT_FIELDS,
   USER_IMPORT_HEADERS,
+  type ExportFileFormat,
   type UserImportIssue,
   type ImportJobStatus,
   type ImportJobType,
@@ -203,36 +205,94 @@ export function resolveImportFinalStatus(
   return 'partial_failed'
 }
 
-/** 表头校验决策（语义化 DU）：通过 / 携带中文原因的不匹配 */
+/** 非标准 Excel 按模板字段顺序记录源列下标，不保留上传的标题或单元格内容。 */
 export type ImportHeaderValidationResult =
-  | { readonly ok: true }
+  | { readonly ok: true; readonly columnOrder?: number[] }
   | { readonly ok: false; readonly reason: string }
 
-/**
- * 纯函数核心：校验导入文件表头是否与系统模板严格一致（逐列 trim 后比对）。
- * 行内错位（如把初始密码填到别的列）会在进入逐行校验前被拦截，
- * 从而避免生成可能夹带明文密码的错误报告。
- */
+const aliases: Record<(typeof USER_IMPORT_FIELDS)[number], string[]> = {
+  username: ['账号', '帐号', '登录名', '登录账号', '用户账号', 'login', 'login name', 'account'],
+  name: ['用户姓名', '真实姓名', '员工姓名', 'full name', 'display name'],
+  email: ['电子邮箱', '电子邮件', '邮箱地址', '工作邮箱', 'email address'],
+  password: ['密码', '初始口令', '登录密码', 'initial password'],
+  departmentCode: ['部门代码', '所属部门编码', 'dept code'],
+  roleCodes: ['角色编码', '角色代码', '角色编码列表', 'role code'],
+  status: ['状态', '用户状态', '账号状态', 'account status'],
+}
+
+function headerKey(value: string) {
+  return value
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s_-]+/gu, '')
+}
+
+const headerKeys = USER_IMPORT_FIELDS.map((field, index) =>
+  [USER_IMPORT_HEADERS[index]!, field, ...aliases[field]].map(headerKey),
+)
+
+// 仅容许长英文标题的一次增、删或替换。短词和密码、授权、状态列必须明确命中。
+function withinOneEdit(left: string, right: string) {
+  if (Math.abs(left.length - right.length) > 1) {
+    return false
+  }
+  let i = 0
+  while (i < left.length && left[i] === right[i]) {
+    i++
+  }
+  return (
+    left.slice(i + Number(left.length >= right.length)) ===
+    right.slice(i + Number(right.length >= left.length))
+  )
+}
+
+function matchColumn(header: string) {
+  if (header.length > 100) {
+    return -1
+  }
+  const key = headerKey(header)
+  const exact = headerKeys.findIndex((keys) => keys.includes(key))
+  if (exact >= 0 || !/^[a-z]{7,}$/u.test(key)) {
+    return exact
+  }
+  const candidates = USER_IMPORT_FIELDS.flatMap((field, index) =>
+    (field === 'username' || field === 'name' || field === 'email') &&
+    headerKeys[index]!.some((alias) => alias.length >= 8 && withinOneEdit(key, alias))
+      ? [index]
+      : [],
+  )
+  return candidates.length === 1 ? candidates[0]! : -1
+}
+
+export const INVALID_IMPORT_HEADERS =
+  '无法唯一匹配导入表头，请检查模板七列是否齐全、重复或名称不明确'
+
 export function validateUserImportHeaders(
   headers: readonly string[],
+  format: ExportFileFormat,
 ): ImportHeaderValidationResult {
   const normalized = headers.map((header) => header.trim())
-  // 允许解析器在末尾补齐的空列，仅移除尾部连续空表头后再比对
   while (
+    format === 'xlsx' &&
     normalized.length > USER_IMPORT_HEADERS.length &&
-    normalized[normalized.length - 1] === ''
+    normalized.at(-1) === ''
   ) {
     normalized.pop()
   }
   if (normalized.length !== USER_IMPORT_HEADERS.length) {
-    return { ok: false, reason: '导入模板表头列数与系统模板不一致，请下载最新模板后重试' }
+    return { ok: false, reason: INVALID_IMPORT_HEADERS }
   }
-  for (let index = 0; index < USER_IMPORT_HEADERS.length; index += 1) {
-    if (normalized[index] !== USER_IMPORT_HEADERS[index]) {
-      return { ok: false, reason: '导入模板表头与系统模板不一致，请下载最新模板后重试' }
-    }
+  if (normalized.every((header, index) => header === USER_IMPORT_HEADERS[index])) {
+    return { ok: true }
   }
-  return { ok: true }
+  if (format === 'csv') {
+    return { ok: false, reason: 'CSV 表头与系统模板不一致，请按模板顺序填写' }
+  }
+  const columns = normalized.map(matchColumn)
+  if (columns.includes(-1) || new Set(columns).size !== columns.length) {
+    return { ok: false, reason: INVALID_IMPORT_HEADERS }
+  }
+  return { ok: true, columnOrder: USER_IMPORT_FIELDS.map((_, index) => columns.indexOf(index)) }
 }
 
 /** 导入源文件类型校验决策（语义化 DU） */
@@ -254,10 +314,10 @@ export function evaluateImportFileType(filename: string, mimeType: string): Impo
   }
   const isGenericMime = lowerMime === 'application/octet-stream'
   const mimeMatches = isCsv
-    ? ['text/csv', 'application/csv'].includes(lowerMime) ||
+    ? [spreadsheetFormats.csv.mimeType, 'application/csv'].includes(lowerMime) ||
       lowerMime === 'text/plain' ||
       isGenericMime
-    : lowerMime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    : lowerMime === spreadsheetFormats.xlsx.mimeType ||
       lowerMime === 'application/vnd.ms-excel' ||
       isGenericMime
   if (!mimeMatches) {

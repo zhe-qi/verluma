@@ -1,20 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  lte,
-  or,
-  sql,
-} from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 import { match } from 'ts-pattern'
 
@@ -26,7 +12,12 @@ import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
-import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
+import {
+  offsetPageOrder,
+  requireReturningRow,
+  resolveWindowPage,
+  windowTotalCountSql,
+} from '#shared/sql-filters'
 import {
   type ImportStage,
   type UserImportIssue,
@@ -80,20 +71,24 @@ export const listImportJobsRepo = Effect.fnUntraced(function* (
     input.status ? eq(importJobs.status, input.status) : undefined,
   )
   const orderCol = IMPORT_JOB_SORT_COLUMNS[input.sortBy ?? 'createdAt']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, importJobs.id)
 
-  const entries = yield* db.use((d) =>
-    d
-      .select({
-        row: importJobs,
-        totalCount: windowTotalCountSql(),
-      })
+  // 窗口与排序只携带主键和排序字段，当页确定后再读取任务快照和配置。
+  const entries = yield* db.use((d) => {
+    const page = d
+      .select({ id: importJobs.id, totalCount: windowTotalCountSql().as('page_total') })
       .from(importJobs)
       .where(whereClause)
-      .orderBy(orderExpr, asc(importJobs.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
-  )
+      .offset(offset)
+      .as('page')
+    return d
+      .select({ row: importJobs, totalCount: page.totalCount })
+      .from(page)
+      .innerJoin(importJobs, eq(importJobs.id, page.id))
+      .orderBy(...orderBy)
+  })
 
   return yield* resolveWindowPage(entries, input.page, () =>
     db.use((d) => d.$count(importJobs, whereClause)),

@@ -159,19 +159,27 @@ function feishuScopes(query: DirectoryPermissions) {
   ]
 }
 
-async function exchange(
-  app: DirectoryApplication,
-  appSecret: string,
-  scopes: string[],
-  options: DirectoryOptions,
-) {
-  switch (app.platform) {
-    case 'dingtalk': {
+interface TokenProvider {
+  scopes?: (query: DirectoryPermissions) => string[]
+  exchange: (
+    app: DirectoryApplication,
+    appSecret: string,
+    options: DirectoryOptions,
+    scopes: string[],
+  ) => Promise<{ accessToken: string; validSeconds: number }>
+}
+
+const tokenProviders: Record<DirectoryPlatform, TokenProvider> = {
+  dingtalk: {
+    async exchange(app, appSecret, options) {
       const url = endpoint('https://api.dingtalk.com', '/v1.0/oauth2/accessToken', options)
       const response = dingToken.parse(await send(url, options, { appKey: app.appId, appSecret }))
       return { accessToken: response.accessToken, validSeconds: response.expireIn }
-    }
-    case 'feishu': {
+    },
+  },
+  feishu: {
+    scopes: feishuScopes,
+    async exchange(app, appSecret, options, scopes) {
       const url = endpoint('https://accounts.feishu.cn', '/oauth/v3/token', options)
       const response = feishuToken.parse(
         await send(url, options, {
@@ -186,15 +194,17 @@ async function exchange(
         throw new DirectoryError('飞书凭证未按请求授予只读范围')
       }
       return { accessToken: response.access_token, validSeconds: response.expires_in }
-    }
-    case 'wecom': {
+    },
+  },
+  wecom: {
+    async exchange(app, appSecret, options) {
       const url = endpoint(origins.wecom, '/cgi-bin/gettoken', options)
       url.searchParams.set('corpid', app.enterpriseId)
       url.searchParams.set('corpsecret', appSecret)
       const response = wecomToken.parse(await send(url, options))
       return { accessToken: response.access_token, validSeconds: response.expires_in }
-    }
-  }
+    },
+  },
 }
 
 // 令牌仅在当前进程内复用。凭证轮换、应用、企业、权限或测试地址改变均不能复用旧值。
@@ -206,7 +216,8 @@ export async function directoryAccess(
   query: DirectoryPermissions,
   options: DirectoryOptions,
 ) {
-  const scopes = app.platform === 'feishu' ? feishuScopes(query) : []
+  const provider = tokenProviders[app.platform]
+  const scopes = provider.scopes?.(query) ?? []
   const key = createHash('sha256')
     .update(
       JSON.stringify([
@@ -222,7 +233,7 @@ export async function directoryAccess(
   const now = performance.now()
   let entry = cachedTokens.get(key)
   if (!entry || entry.expiresAt <= now) {
-    const { accessToken, validSeconds } = await exchange(app, appSecret, scopes, options)
+    const { accessToken, validSeconds } = await provider.exchange(app, appSecret, options, scopes)
     entry = { accessToken, expiresAt: now + Math.max(0, validSeconds - 60) * 1000 }
     for (const [id, old] of cachedTokens) {
       if (old.expiresAt <= now || cachedTokens.size >= 128) {

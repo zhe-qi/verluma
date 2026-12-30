@@ -651,7 +651,8 @@ test.describe('用户导入导出与任务中心', () => {
           status: 'pending',
           stage: 'confirmation',
           reportStatus: 'none',
-          originalFilename: 'reopen.csv',
+          originalFilename: 'reopen.xlsx',
+          columnOrder: [2, 1, 3, 0, 4, 5, 6],
           totalRows: 1,
           validatedRows: 1,
           validationId: '0195b4e2-0000-7000-8000-000000000312',
@@ -678,6 +679,12 @@ test.describe('用户导入导出与任务中心', () => {
         await page.getByRole('button', { name: '导入任务详情' }).click()
         const dialog = page.getByRole('dialog', { name: '导入任务详情' })
         await expect(dialog.getByText('共 1 行，通过 1 行，错误 0 行。')).toBeVisible()
+        await expect(dialog.getByRole('listitem').filter({ hasText: '初始密码' })).toHaveText(
+          'A初始密码',
+        )
+        await expect(dialog.getByRole('listitem').filter({ hasText: '用户名' })).toHaveText(
+          'C用户名',
+        )
         const confirm = dialog.getByRole('button', { name: '确认导入' })
         if (!allowed) {
           await expect(confirm).toHaveCount(0)

@@ -12,6 +12,8 @@ export default defineConfig(() => ({
     },
   },
   test: {
+    // 多个 PGlite 实例同时初始化容易超时，默认并发与 CI 保持一致。
+    maxWorkers: 2,
     env: validatedTestEnv(import.meta.dirname),
     globalSetup: './apps/admin/vitest.setup.ts',
     exclude: [...configDefaults.exclude, 'apps/admin/src/**/*.browser.test.{ts,tsx}'],

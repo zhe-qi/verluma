@@ -9,7 +9,12 @@ import { useAuthStore } from '@/stores/auth-store'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 
-import { type ImportJob, type UserImportIssue, type ConfirmImportInput } from '@verluma/contract'
+import {
+  USER_IMPORT_FIELDS,
+  type ImportJob,
+  type UserImportIssue,
+  type ConfirmImportInput,
+} from '@verluma/contract'
 
 import { CancelTask } from './cancel-task'
 import { importStatus, taskPollInterval } from './constants'
@@ -133,6 +138,21 @@ function ReviewSummary({ job }: { job: ImportJob }) {
           <p>{m.transfer_written({ count: job.successRows, processed: job.checkpoint })}</p>
         )}
       </div>
+      {stage === 'confirmation' && job.columnOrder && (
+        <section className="space-y-2 rounded-md border p-3">
+          <h4 className="font-medium">{m.transfer_import_columns()}</h4>
+          <ul className="grid gap-1 sm:grid-cols-2">
+            {job.columnOrder.map((column, index) => (
+              <li key={column} className="flex items-center gap-2">
+                <span className="bg-muted rounded px-2 font-mono">
+                  {String.fromCharCode(65 + column)}
+                </span>
+                {IMPORT_FIELD_LABELS[USER_IMPORT_FIELDS[index]!]()}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {job.validationId && stage !== 'cancelled' && validatedRows === 0 && (
         <p className="text-destructive">{m.transfer_import_no_rows()}</p>
       )}

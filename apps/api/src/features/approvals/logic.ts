@@ -1,4 +1,3 @@
-import { tupleKey } from '#shared/tuple-key'
 import { UuidSchema, type ApprovalGraph } from '@verluma/contract'
 
 type Step = ApprovalGraph['steps'][number]
@@ -38,20 +37,21 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
       return '指派人员重复或同意票数超过人数'
     }
   }
-  const edges = new Map<string, string>()
+  const edges = new Map<string, Partial<Record<Outcome, string>>>()
   for (const { source, target, outcome } of graph.transitions) {
     const from = byId.get(source)
-    const port = tupleKey(source, outcome)
+    const ports = edges.get(source) ?? {}
     if (
       !from ||
       !byId.has(target) ||
       target === starts[0]!.id ||
       !outputs[from.config.kind].includes(outcome) ||
-      edges.has(port)
+      ports[outcome] !== undefined
     ) {
       return '流程连线无效或输出端口重复'
     }
-    edges.set(port, target)
+    ports[outcome] = target
+    edges.set(source, ports)
   }
   const visited = new Set<string>(),
     visiting = new Set<string>()
@@ -64,7 +64,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
     }
     visiting.add(id)
     for (const outcome of outputs[byId.get(id)!.config.kind]) {
-      const target = edges.get(tupleKey(id, outcome))
+      const target = edges.get(id)?.[outcome]
       if (!target) {
         return '节点存在未连线的输出端口'
       }
@@ -103,7 +103,7 @@ export function graphIssue(graph: ApprovalGraph, fields: readonly string[], orga
     }
     for (const outcome of outputs[config.kind]) {
       if (outcome !== 'approve') {
-        todo.push(edges.get(tupleKey(id, outcome))!)
+        todo.push(edges.get(id)![outcome]!)
       }
     }
   }

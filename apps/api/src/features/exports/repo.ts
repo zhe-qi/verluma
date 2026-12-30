@@ -29,6 +29,7 @@ import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import {
   keywordFilter,
   requireReturningRow,
+  offsetPageOrder,
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
@@ -87,20 +88,24 @@ export const listExportJobsRepo = Effect.fnUntraced(function* (
     input.status ? eq(exportJobs.status, input.status) : undefined,
   )
   const orderCol = EXPORT_JOB_SORT_COLUMNS[input.sortBy ?? 'createdAt']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, exportJobs.id)
 
-  const entries = yield* db.use((d) =>
-    d
-      .select({
-        row: exportJobs,
-        totalCount: windowTotalCountSql(),
-      })
+  // 窗口与排序只携带主键和排序字段，当页确定后再读取任务快照和配置。
+  const entries = yield* db.use((d) => {
+    const page = d
+      .select({ id: exportJobs.id, totalCount: windowTotalCountSql().as('page_total') })
       .from(exportJobs)
       .where(whereClause)
-      .orderBy(orderExpr, asc(exportJobs.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
-  )
+      .offset(offset)
+      .as('page')
+    return d
+      .select({ row: exportJobs, totalCount: page.totalCount })
+      .from(page)
+      .innerJoin(exportJobs, eq(exportJobs.id, page.id))
+      .orderBy(...orderBy)
+  })
 
   return yield* resolveWindowPage(entries, input.page, () =>
     db.use((d) => d.$count(exportJobs, whereClause)),

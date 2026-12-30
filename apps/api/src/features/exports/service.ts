@@ -36,6 +36,7 @@ import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
 import { reauthorizeActor } from '#shared/principal-loader'
 import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission } from '@verluma/authz/actions'
@@ -119,9 +120,6 @@ export const EXPORT_RECONCILE_TASK_DESC = defineTaskDescriptor(
 const DEFAULT_PENDING_STALE_MS = 60_000
 
 const DEFAULT_RECONCILE_BATCH_LIMIT = 50
-
-const CSV_MIME_TYPE = 'text/csv'
-const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 function assertExportOwnerAccess(actor: AuthenticatedUser, ownerId: string) {
   if (actor.isSuperAdmin || actor.id === ownerId) {
@@ -637,7 +635,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
         return { outcome: 'approval' as const, rowCount, resourceId: null }
       }
       const extension = claimed.format
-      const mimeType = extension === 'csv' ? CSV_MIME_TYPE : XLSX_MIME_TYPE
+      const mimeType = spreadsheetFormats[extension].mimeType
       const filename = `${claimed.jobType}-export-${claimed.id.slice(0, 8)}.${extension}`
 
       const objectKey = claimed.objectKey

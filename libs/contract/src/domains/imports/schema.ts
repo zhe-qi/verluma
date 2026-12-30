@@ -35,6 +35,26 @@ export const ImportReportStatusSchema = z.enum([
 ])
 export type ImportReportStatus = z.infer<typeof ImportReportStatusSchema>
 
+export const USER_IMPORT_HEADERS = [
+  '用户名',
+  '姓名',
+  '邮箱',
+  '初始密码',
+  '部门编码',
+  '角色编码(逗号分隔)',
+  '状态(active/disabled)',
+] as const
+
+export const USER_IMPORT_FIELDS = [
+  'username',
+  'name',
+  'email',
+  'password',
+  'departmentCode',
+  'roleCodes',
+  'status',
+] as const
+
 export const ImportJobSchema = z.object({
   ...entityBaseFields,
   ownerId: UuidSchema.meta({ description: '任务发起人用户 ID' }),
@@ -46,6 +66,16 @@ export const ImportJobSchema = z.object({
   reportStatus: ImportReportStatusSchema.meta({ description: '独立失败报告生成状态' }),
   deadlineAt: IsoDateTimeSchema.nullable().meta({ description: '当前阶段截止时间（UTC）' }),
   validationId: UuidSchema.nullable().meta({ description: '已完整发布的预检版本' }),
+  columnOrder: z
+    .array(
+      z
+        .int()
+        .min(0)
+        .max(USER_IMPORT_FIELDS.length - 1),
+    )
+    .length(USER_IMPORT_FIELDS.length)
+    .optional()
+    .meta({ description: '非标准 Excel 预检按模板字段顺序返回源列下标，从零开始' }),
   checkpoint: z.int().nonnegative().meta({ description: '连续完成的记录序号' }),
   attempts: z.int().nonnegative().meta({ description: '当前阶段已领取的执行次数' }),
   errorCode: z.string().nullable().meta({ description: '脱敏的阶段错误码' }),
@@ -93,26 +123,6 @@ export const DownloadImportTemplateOutputSchema = z.object({
   }),
 })
 export type DownloadImportTemplateOutput = z.infer<typeof DownloadImportTemplateOutputSchema>
-
-export const USER_IMPORT_HEADERS = [
-  '用户名',
-  '姓名',
-  '邮箱',
-  '初始密码',
-  '部门编码',
-  '角色编码(逗号分隔)',
-  '状态(active/disabled)',
-] as const
-
-export const USER_IMPORT_FIELDS = [
-  'username',
-  'name',
-  'email',
-  'password',
-  'departmentCode',
-  'roleCodes',
-  'status',
-] as const
 
 export const UserImportIssueSchema = z.object({
   ordinal: z.int().positive(),

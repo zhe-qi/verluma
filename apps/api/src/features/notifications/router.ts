@@ -8,6 +8,8 @@ import {
   getMyVisibleNotice,
   getUnreadSummary,
   listMyNotifications,
+  scrollMyNotifications,
+  scrollMyNotices,
   listMyVisibleNotices,
   markAllMyNotificationsRead,
   markMyNoticeRead,
@@ -26,6 +28,9 @@ export const adminRouter = {
   ),
   list: admNotifications.list.handler(
     handlerGen(function* ({ input }) {
+      if (input.cursor !== undefined) {
+        return yield* scrollMyNotifications(input, input.cursor)
+      }
       return yield* listMyNotifications(input)
     }),
   ),
@@ -41,6 +46,9 @@ export const adminRouter = {
   ),
   listNotices: admNotifications.listNotices.handler(
     handlerGen(function* ({ input }) {
+      if (input.cursor !== undefined) {
+        return yield* scrollMyNotices(input, input.cursor)
+      }
       return yield* listMyVisibleNotices(input)
     }),
   ),

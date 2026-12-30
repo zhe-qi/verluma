@@ -180,6 +180,7 @@ class Directory {
 }
 
 interface Context {
+  readonly provider: DirectoryProvider
   readonly input: DirectoryInput
   readonly directory: Directory
   readonly request: DirectoryClient
@@ -746,88 +747,34 @@ async function feishuByDepartment({ input, request }: Context, ids: string[]) {
   return data.departments
 }
 
-async function departmentInfo(context: Context, externalId: string) {
-  const { input, request } = context
-  switch (input.platform) {
-    case 'dingtalk': {
+interface DirectoryProvider {
+  read: (context: Context) => Promise<void>
+  roles: (context: Context) => Promise<void>
+  department: (
+    context: Context,
+    externalId: string,
+  ) => Promise<{ name: string | undefined; parent: string | undefined }>
+  loginMember: (context: Context, subjectId: string) => Promise<void>
+  rootId: string
+  collectNames?: (context: Context, ids: string[]) => Promise<void>
+  checkDepartures?: (context: Context) => Promise<void>
+}
+
+const directoryProviders: Record<DirectoryPlatform, DirectoryProvider> = {
+  dingtalk: {
+    read: dingtalk,
+    roles: dingRoleMembers,
+    rootId: '1',
+    checkDepartures,
+    async department({ request }, externalId) {
       const { result } = dingDepartment.parse(
         await request('/topapi/v2/department/get', {}, { dept_id: asNumber(externalId) }),
       )
       check(result.dept_id === externalId)
       return { name: result.name, parent: result.parent_id }
-    }
-    case 'wecom': {
-      const { department } = wecomDepartment.parse(
-        await request('/cgi-bin/department/get', { id: externalId }),
-      )
-      check(department.id === externalId)
-      return { name: department.name, parent: department.parentid }
-    }
-    case 'feishu': {
-      const [row] = await feishuByDepartment(context, [externalId])
-      check(row?.department_id === externalId)
-      return { name: row.name?.default_value, parent: row.parent_department_id }
-    }
-  }
-}
-
-// 名称只用于探测展示，拒绝访问部门详情时保留经列表确认的 ID。不得以名称作匹配依据。
-async function collectNames(context: Context) {
-  const { directory } = context
-  const ids = [...directory.departmentIds].filter((item) => !directory.names.has(item))
-  if (context.input.platform === 'feishu') {
-    for (let index = 0; index < ids.length; index += pageSize) {
-      // oxlint-disable-next-line no-await-in-loop -- 飞书批量读取每批最多 100 个部门。
-      const names = await feishuByDepartment(context, ids.slice(index, index + pageSize))
-      for (const row of names) {
-        if (row.name?.default_value) {
-          directory.names.set(row.department_id, row.name.default_value)
-        }
-      }
-    }
-    return
-  }
-  for (const department of ids) {
-    // oxlint-disable-next-line no-await-in-loop -- 部门详情与列表共享应用配额。
-    const info = await departmentInfo(context, department)
-    if (info.name) {
-      directory.names.set(department, info.name)
-    }
-  }
-}
-
-// 个人详情可能包含根部门之外的任职，沿当前父链确认范围。失败、成环或层级异常均拒绝登录。
-async function visibleDepartments(context: Context, ids: string[]) {
-  const { input, directory } = context
-  check(new Set(ids).size === ids.length)
-  for (const externalId of ids) {
-    let current = externalId
-    const seen = new Set<string>()
-    while (!input.rootDepartmentIds.includes(current)) {
-      if (current === '0' || (input.platform !== 'feishu' && current === '1')) {
-        break
-      }
-      check(!seen.has(current) && seen.size < 100)
-      seen.add(current)
-      let parent = directory.parents.get(current)
-      if (!parent) {
-        // oxlint-disable-next-line no-await-in-loop -- 下一级依赖本部门的父级响应。
-        parent = (await departmentInfo(context, current)).parent
-        check(parent)
-        directory.parents.set(current, parent)
-      }
-      current = parent
-    }
-    if (input.rootDepartmentIds.includes(current)) {
-      directory.departmentIds.add(externalId)
-    }
-  }
-}
-
-async function loginMember(context: Context, subjectId: string) {
-  const { input, request, directory } = context
-  switch (input.platform) {
-    case 'dingtalk': {
+    },
+    async loginMember(context, subjectId) {
+      const { request, directory } = context
       const raw = await request('/topapi/v2/user/get', {}, { userid: subjectId })
       const { result } = dingPerson.parse(raw)
       check(result.userid === subjectId)
@@ -842,18 +789,51 @@ async function loginMember(context: Context, subjectId: string) {
         { subjectId, status: 'active', departmentIds: result.dept_id_list, primaryId: null },
         leaders,
       )
-      return
-    }
-    case 'wecom': {
+    },
+  },
+  wecom: {
+    read: wecom,
+    roles: wecomTags,
+    rootId: '1',
+    async department({ request }, externalId) {
+      const { department } = wecomDepartment.parse(
+        await request('/cgi-bin/department/get', { id: externalId }),
+      )
+      check(department.id === externalId)
+      return { name: department.name, parent: department.parentid }
+    },
+    async loginMember(context, subjectId) {
+      const { request, directory } = context
       const row = wecomPerson.parse(await request('/cgi-bin/user/get', { userid: subjectId }))
       check(row.userid === subjectId)
       if (row.status === 1) {
         await visibleDepartments(context, row.department)
       }
       addWecom(directory, row)
-      return
-    }
-    case 'feishu': {
+    },
+  },
+  feishu: {
+    read: feishu,
+    roles: feishuRoleMembers,
+    rootId: '0',
+    async collectNames(context, ids) {
+      for (let index = 0; index < ids.length; index += pageSize) {
+        // oxlint-disable-next-line no-await-in-loop -- 飞书批量读取每批最多 100 个部门。
+        const names = await feishuByDepartment(context, ids.slice(index, index + pageSize))
+        for (const row of names) {
+          if (row.name?.default_value) {
+            context.directory.names.set(row.department_id, row.name.default_value)
+          }
+        }
+      }
+    },
+    async department(context, externalId) {
+      const [row] = await feishuByDepartment(context, [externalId])
+      check(row?.department_id === externalId)
+      return { name: row.name?.default_value, parent: row.parent_department_id }
+    },
+    async loginMember(context, subjectId) {
+      const { request, directory } = context
       const [employee] = await feishuById(request, [subjectId])
       check(employee)
       if (!employee.base_info.is_resigned) {
@@ -863,6 +843,50 @@ async function loginMember(context: Context, subjectId: string) {
         )
       }
       addFeishu(directory, employee)
+    },
+  },
+}
+
+// 名称只用于探测展示，拒绝访问部门详情时保留经列表确认的 ID。不得以名称作匹配依据。
+async function collectNames(context: Context) {
+  const { directory } = context
+  const ids = [...directory.departmentIds].filter((item) => !directory.names.has(item))
+  if (context.provider.collectNames) {
+    return context.provider.collectNames(context, ids)
+  }
+  for (const department of ids) {
+    // oxlint-disable-next-line no-await-in-loop -- 部门详情与列表共享应用配额。
+    const info = await context.provider.department(context, department)
+    if (info.name) {
+      directory.names.set(department, info.name)
+    }
+  }
+}
+
+// 个人详情可能包含根部门之外的任职，沿当前父链确认范围。失败、成环或层级异常均拒绝登录。
+async function visibleDepartments(context: Context, ids: string[]) {
+  const { input, directory } = context
+  check(new Set(ids).size === ids.length)
+  for (const externalId of ids) {
+    let current = externalId
+    const seen = new Set<string>()
+    while (!input.rootDepartmentIds.includes(current)) {
+      if (current === '0' || current === context.provider.rootId) {
+        break
+      }
+      check(!seen.has(current) && seen.size < 100)
+      seen.add(current)
+      let parent = directory.parents.get(current)
+      if (!parent) {
+        // oxlint-disable-next-line no-await-in-loop -- 下一级依赖本部门的父级响应。
+        parent = (await context.provider.department(context, current)).parent
+        check(parent)
+        directory.parents.set(current, parent)
+      }
+      current = parent
+    }
+    if (input.rootDepartmentIds.includes(current)) {
+      directory.departmentIds.add(externalId)
     }
   }
 }
@@ -880,24 +904,22 @@ export async function readDirectory(
     ])
     const directory = new Directory()
     const request = directoryClient(input.platform, input.accessToken, options)
-    const read = { dingtalk, feishu, wecom }[input.platform]
-    const context = { input, request, directory }
+    const provider = directoryProviders[input.platform]
+    const context = { input, request, directory, provider }
     if (input.loginSubjectId !== undefined) {
       check(
         !input.includeTree &&
           input.trackedSubjectIds?.length === 1 &&
           input.trackedSubjectIds[0] === input.loginSubjectId,
       )
-      await loginMember(context, input.loginSubjectId)
+      await provider.loginMember(context, input.loginSubjectId)
     } else {
-      await read(context)
+      await provider.read(context)
     }
-    if (input.platform === 'dingtalk' && input.dingtalkHrm) {
-      await checkDepartures(context)
+    if (input.dingtalkHrm) {
+      await provider.checkDepartures?.(context)
     }
-    await { dingtalk: dingRoleMembers, feishu: feishuRoleMembers, wecom: wecomTags }[
-      input.platform
-    ](context)
+    await provider.roles(context)
     if (input.includeTree && !input.skipNames) {
       try {
         await collectNames(context)

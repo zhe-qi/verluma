@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import {
   Building2,
   Check,
@@ -16,7 +17,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 
 import {
   InspectEnterpriseInputSchema,
@@ -24,10 +25,16 @@ import {
   type EnterpriseMapping,
 } from '@verluma/contract'
 
+import {
+  indexDepartments,
+  indexMembers,
+  visibleDepartments,
+  type Department,
+  type DepartmentRow,
+} from './department-tree'
 import { LocalPicker } from './local-picker'
 import type { ReviewTarget } from './member-editor'
 
-type Department = EnterpriseInspection['departments'][number]
 type Capability = EnterpriseInspection['capabilities'][number]
 type Rule = EnterpriseMapping['rules'][number]
 
@@ -97,62 +104,44 @@ function InspectionStatus({ data }: { data: EnterpriseInspection }) {
   )
 }
 
-// 可见范围可能从子部门开始。保留缺少上级的节点，不推断任职或主部门。
-function departmentRows(
-  items: readonly Department[],
-  collapsed: ReadonlySet<string>,
-  search: string,
-) {
-  const parents = new Map<string, Department[]>()
-  const ids = new Set(items.map((item) => item.externalId))
-  for (const item of items) {
-    if (item.parentId && ids.has(item.parentId)) {
-      const children = parents.get(item.parentId) ?? []
-      children.push(item)
-      parents.set(item.parentId, children)
-    }
-  }
-  const roots = items.filter((item) => !item.parentId || !ids.has(item.parentId))
-  const rows: { item: Department; depth: number; group: boolean }[] = []
-  const seen = new Set<string>()
-  const stack = roots.reverse().map((item) => ({ item, depth: 0 }))
-  while (stack.length) {
-    const { item, depth } = stack.pop()!
-    if (seen.has(item.externalId)) {
-      continue
-    }
-    seen.add(item.externalId)
-    const children = parents.get(item.externalId)
-    if (
-      !search ||
-      [item.name, item.externalId].some((value) => value?.toLowerCase().includes(search))
-    ) {
-      rows.push({ item, depth: search ? 0 : depth, group: !!children && !search })
-    }
-    if (children && (search || !collapsed.has(item.externalId))) {
-      for (const child of children.toReversed()) {
-        stack.push({ item: child, depth: depth + 1 })
-      }
-    }
-  }
-  return rows
-}
-
 function DepartmentTree({
   items,
   mapped,
   value,
   onSelect,
 }: {
-  items: Department[]
-  mapped: Set<string>
+  items: DepartmentRow[]
+  mapped: ReadonlyMap<string, string>
   value: string
   onSelect: (id: string) => void
 }) {
+  // 虚拟器引用固定，滚动时必须重新读取其内部可见范围。
+  'use no memo'
   const [search, setSearch] = useState('')
-  const [treeLimit, setTreeLimit] = useState(60)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
-  const rows = departmentRows(items, collapsed, search.trim().toLowerCase())
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [focused, setFocused] = useState<number | null>(null)
+  const query = search.trim().toLowerCase()
+  // TanStack Virtual 依赖 getItemKey 引用判断是否重算整份测量表，滚动和选中时保持行与键稳定。
+  const rows = useMemo(() => visibleDepartments(items, collapsed, query), [items, collapsed, query])
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: useCallback((index) => rows[index]!.item.externalId, [rows]),
+    estimateSize: () => 44,
+    gap: 4,
+    overscan: 5,
+    rangeExtractor: useCallback(
+      (range) => {
+        const indexes = defaultRangeExtractor(range)
+        if (focused !== null && focused < range.count && !indexes.includes(focused)) {
+          return [...indexes, focused].sort((a, b) => a - b)
+        }
+        return indexes
+      },
+      [focused],
+    ),
+  })
   return (
     <section className="min-w-0 space-y-2">
       <h3 className="flex items-center gap-2 font-medium">
@@ -164,83 +153,97 @@ function DepartmentTree({
         placeholder={m.enterprise_identity_find_department()}
         aria-label={m.enterprise_identity_find_department()}
         value={search}
-        onChange={(event) => setSearch(event.target.value)}
+        onChange={(event) => {
+          scrollRef.current?.scrollTo({ top: 0 })
+          setSearch(event.target.value)
+        }}
       />
-      <ul className="max-h-60 min-w-0 space-y-1 overflow-auto overscroll-contain @3xl/content:max-h-[32rem]">
-        {rows.slice(0, treeLimit).map(({ item: { externalId, name }, depth, group }) => {
-          const active = value === externalId
-          const expanded = !collapsed.has(externalId)
-          return (
-            <li
-              key={externalId}
-              className={cn(
-                'flex min-w-0 items-center rounded-md',
-                active && 'bg-accent text-accent-foreground',
-              )}
-              style={{ paddingInlineStart: Math.min(depth, 6) * 12 }}
-            >
-              {group ? (
-                <Button
-                  type="button"
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-expanded={expanded}
-                  aria-label={m.enterprise_identity_toggle({ name: name || externalId })}
-                  onClick={() => {
-                    const next = new Set(collapsed)
-                    if (expanded) {
-                      next.add(externalId)
-                    } else {
-                      next.delete(externalId)
-                    }
-                    setCollapsed(next)
-                  }}
-                >
-                  {expanded ? <ChevronDown /> : <ChevronRight />}
-                </Button>
-              ) : (
-                <Building2 className="text-muted-foreground mx-2 size-4 shrink-0" />
-              )}
-              <button
-                type="button"
-                aria-pressed={active}
-                className="hover:bg-accent focus-visible:ring-ring flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-start text-sm focus-visible:ring-2"
-                onClick={() => onSelect(externalId)}
-              >
-                <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">
-                  {name || externalId}
-                  {name && (
-                    <span className="text-muted-foreground block text-xs">{externalId}</span>
-                  )}
-                </span>
-                {mapped.has(externalId) && (
-                  <Check
-                    className="text-primary size-4 shrink-0"
-                    aria-label={m.enterprise_identity_mapped()}
-                  />
+      <div
+        ref={scrollRef}
+        className="max-h-60 min-w-0 overflow-auto overscroll-contain @3xl/content:max-h-[32rem]"
+      >
+        <ul className="relative" style={{ height: virtualizer.getTotalSize() }}>
+          {virtualizer.getVirtualItems().map((virtualRow) => {
+            const {
+              item: { externalId, name },
+              depth,
+              group,
+            } = rows[virtualRow.index]!
+            const active = value === externalId
+            const expanded = !collapsed.has(externalId)
+            return (
+              <li
+                key={virtualRow.key}
+                ref={virtualizer.measureElement}
+                data-index={virtualRow.index}
+                aria-posinset={virtualRow.index + 1}
+                aria-setsize={rows.length}
+                onFocus={() => setFocused(virtualRow.index)}
+                onBlur={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    setFocused(null)
+                  }
+                }}
+                className={cn(
+                  'absolute inset-x-0 top-0 flex min-w-0 items-center rounded-md',
+                  active && 'bg-accent text-accent-foreground',
                 )}
-              </button>
-            </li>
-          )
-        })}
-        {rows.length > treeLimit && (
-          <li>
-            <Button
-              type="button"
-              variant="outline"
-              className="w-full"
-              onClick={() => setTreeLimit(treeLimit + 60)}
-            >
-              {m.enterprise_identity_more_departments()}
-            </Button>
-          </li>
-        )}
+                style={{
+                  transform: `translateY(${virtualRow.start}px)`,
+                  paddingInlineStart: query ? 0 : Math.min(depth, 6) * 12,
+                }}
+              >
+                {group && !query ? (
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-expanded={expanded}
+                    aria-label={m.enterprise_identity_toggle({ name: name || externalId })}
+                    onClick={() => {
+                      const next = new Set(collapsed)
+                      if (expanded) {
+                        next.add(externalId)
+                      } else {
+                        next.delete(externalId)
+                      }
+                      setCollapsed(next)
+                    }}
+                  >
+                    {expanded ? <ChevronDown /> : <ChevronRight />}
+                  </Button>
+                ) : (
+                  <Building2 className="text-muted-foreground mx-2 size-4 shrink-0" />
+                )}
+                <button
+                  type="button"
+                  aria-pressed={active}
+                  className="hover:bg-accent focus-visible:ring-ring flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1 text-start text-sm focus-visible:ring-2"
+                  onClick={() => onSelect(externalId)}
+                >
+                  <span className="min-w-0 flex-1 wrap-anywhere tabular-nums">
+                    {name || externalId}
+                    {name && (
+                      <span className="text-muted-foreground block text-xs">{externalId}</span>
+                    )}
+                  </span>
+                  {mapped.get(externalId) && (
+                    <Check
+                      className="text-primary size-4 shrink-0"
+                      aria-label={m.enterprise_identity_mapped()}
+                    />
+                  )}
+                </button>
+              </li>
+            )
+          })}
+        </ul>
         {!rows.length && (
-          <li className="text-muted-foreground p-2 text-sm">
+          <p className="text-muted-foreground p-2 text-sm" role="status">
             {m.enterprise_identity_no_departments()}
-          </li>
+          </p>
         )}
-      </ul>
+      </div>
     </section>
   )
 }
@@ -310,14 +313,14 @@ function RuleEditor({
 
 function Members({
   mapping,
-  data,
+  items,
   departments,
   disabled,
   externalId,
   onReview,
 }: {
   mapping: EnterpriseMapping
-  data: EnterpriseInspection
+  items: EnterpriseInspection['members']
   departments: ReadonlyMap<string, Department>
   disabled: boolean
   externalId: string
@@ -325,11 +328,10 @@ function Members({
 }) {
   const [search, setSearch] = useState('')
   const [limit, setLimit] = useState(20)
-  const members = data.members.filter(
-    (item) =>
-      item.departmentIds.includes(externalId) &&
-      item.subjectId.toLowerCase().includes(search.toLowerCase().trim()),
-  )
+  const keyword = search.toLowerCase().trim()
+  const members = keyword
+    ? items.filter((item) => item.subjectId.toLowerCase().includes(keyword))
+    : items
   const changed = new Set(
     [...mapping.links, ...mapping.primaryOverrides].map((item) => item.subjectId),
   )
@@ -425,12 +427,8 @@ export function Organization({
   const [extraRoles, setExtraRoles] = useState(inspectedRoles?.join(',') ?? '')
   const [selected, setSelected] = useState('')
   const mapped = new Map(mapping.departments.map((item) => [item.externalId, item.departmentId]))
-  const departments = new Map(data?.departments.map((item) => [item.externalId, item]))
-  for (const { externalId } of mapping.departments) {
-    if (!departments.has(externalId)) {
-      departments.set(externalId, { externalId, parentId: null })
-    }
-  }
+  const { departments, missing, rows } = indexDepartments(data?.departments, mapping.departments)
+  const byDepartment = indexMembers(data?.members)
   const externalId = departments.has(selected) ? selected : (departments.keys().next().value ?? '')
   const rules = mapping.rules.filter((item) => item.externalId === externalId)
   const linked = mapped.get(externalId)
@@ -507,24 +505,13 @@ export function Organization({
       {data && <InspectionStatus data={data} />}
       {departments.size > 0 && (
         <div className="grid min-w-0 gap-4 rounded-xl border p-3 @3xl/content:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-          <DepartmentTree
-            items={[...departments.values()]}
-            value={externalId}
-            mapped={
-              new Set(
-                mapping.departments
-                  .filter((item) => item.departmentId)
-                  .map((item) => item.externalId),
-              )
-            }
-            onSelect={setSelected}
-          />
+          <DepartmentTree items={rows} value={externalId} mapped={mapped} onSelect={setSelected} />
           <div className="grid min-w-0 content-start gap-3 border-t pt-3 @3xl/content:border-s @3xl/content:border-t-0 @3xl/content:ps-4 @3xl/content:pt-0">
             <div className="space-y-1 text-sm">
               <h3 className="font-semibold wrap-anywhere tabular-nums">
                 {departmentPath(departments, externalId)}
               </h3>
-              {data && !data.departments.some((item) => item.externalId === externalId) && (
+              {data && missing.has(externalId) && (
                 <p className="text-destructive">{m.enterprise_identity_missing_department()}</p>
               )}
             </div>
@@ -598,11 +585,11 @@ export function Organization({
             {data && (
               <Members
                 key={'members-' + externalId}
+                externalId={externalId}
                 mapping={mapping}
-                data={data}
+                items={byDepartment.get(externalId) ?? []}
                 departments={departments}
                 disabled={disabled}
-                externalId={externalId}
                 onReview={onReview}
               />
             )}

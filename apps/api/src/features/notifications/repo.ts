@@ -35,6 +35,38 @@ export const getUnreadCountsRepo = Effect.fnUntraced(function* (ctx: NoticeVisib
   }
 })
 
+function personalFilter(recipientId: string, input: ListNotificationsInput) {
+  return and(
+    inboxChannelFilter(),
+    eq(userNotifications.recipientId, recipientId),
+    input.unreadOnly === true ? isNull(userNotifications.readAt) : undefined,
+    input.category ? eq(userNotifications.category, input.category) : undefined,
+    keywordFilter(input.keyword, [userNotifications.title, userNotifications.content]),
+  )
+}
+
+export const scrollNotificationsRepo = Effect.fnUntraced(function* (
+  recipientId: string,
+  input: ListNotificationsInput,
+  after?: { time: string; id: string },
+) {
+  const db = yield* DbService
+  return yield* db.use((d) =>
+    d
+      .select()
+      .from(userNotifications)
+      .where(
+        and(
+          personalFilter(recipientId, input),
+          after &&
+            sql`(${userNotifications.createdAt}, ${userNotifications.id}) < (${after.time}::timestamptz, ${after.id}::uuid)`,
+        ),
+      )
+      .orderBy(desc(userNotifications.createdAt), desc(userNotifications.id))
+      .limit(input.pageSize + 1),
+  )
+})
+
 /** 仅查询当前接收人的个人站内信，条件严格隔离 `recipientId` */
 export const listUserNotificationsRepo = Effect.fnUntraced(function* (
   recipientId: string,
@@ -42,14 +74,7 @@ export const listUserNotificationsRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
 
-  const whereClause = and(
-    inboxChannelFilter(),
-    eq(userNotifications.recipientId, recipientId),
-    input.unreadOnly === true ? isNull(userNotifications.readAt) : undefined,
-    input.category ? eq(userNotifications.category, input.category) : undefined,
-    keywordFilter(input.keyword, [userNotifications.title, userNotifications.content]),
-  )
-
+  const whereClause = personalFilter(recipientId, input)
   const order = input.sortOrder === 'desc' ? desc : asc
 
   const entries = yield* db.use((d) =>
@@ -142,6 +167,55 @@ export const markAllNotificationsReadRepo = Effect.fnUntraced(function* (recipie
   return updated.rowCount
 })
 
+function noticeFilter(ctx: NoticeVisibilityContext, input: ListInboxNoticesInput) {
+  return and(
+    buildVisibleNoticeWhere(ctx),
+    input.noticeType ? eq(notices.noticeType, input.noticeType) : undefined,
+    input.unreadOnly === true ? isNull(noticeReads.noticeId) : undefined,
+    keywordFilter(input.keyword, [notices.title, notices.content]),
+  )
+}
+
+const inboxColumns = {
+  id: notices.id,
+  title: notices.title,
+  noticeType: notices.noticeType,
+  isPinned: notices.isPinned,
+  publishedAt: notices.publishedAt,
+  publisherName: users.name,
+  readAt: noticeReads.readAt,
+}
+
+export const scrollNoticesRepo = Effect.fnUntraced(function* (
+  ctx: NoticeVisibilityContext,
+  input: ListInboxNoticesInput,
+  after?: { pinned: boolean; time: string | null; id: string },
+) {
+  const db = yield* DbService
+  // 倒序时空时间排在最前，仅在游标时间为空时单独处理，常规路径保留复合索引比较。
+  const boundary =
+    after &&
+    (after.time === null
+      ? sql`(${notices.isPinned} < ${after.pinned}::boolean or
+        (${notices.isPinned} = ${after.pinned}::boolean and
+        (${notices.publishedAt} is not null or ${notices.id} < ${after.id}::uuid)))`
+      : sql`(${notices.isPinned}, ${notices.publishedAt}, ${notices.id})
+      < (${after.pinned}::boolean, ${after.time}::timestamptz, ${after.id}::uuid)`)
+  return yield* db.use((d) =>
+    d
+      .select(inboxColumns)
+      .from(notices)
+      .leftJoin(
+        noticeReads,
+        and(eq(noticeReads.noticeId, notices.id), eq(noticeReads.userId, ctx.userId)),
+      )
+      .leftJoin(users, eq(notices.publisherId, users.id))
+      .where(and(noticeFilter(ctx, input), boundary))
+      .orderBy(desc(notices.isPinned), desc(notices.publishedAt), desc(notices.id))
+      .limit(input.pageSize + 1),
+  )
+})
+
 /** 分页查询当前用户可见的已发布公告，置顶优先并附带个人已读态 */
 export const listVisibleNoticesRepo = Effect.fnUntraced(function* (
   ctx: NoticeVisibilityContext,
@@ -149,26 +223,14 @@ export const listVisibleNoticesRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
 
-  const whereClause = and(
-    buildVisibleNoticeWhere(ctx),
-    input.noticeType ? eq(notices.noticeType, input.noticeType) : undefined,
-    input.unreadOnly === true ? isNull(noticeReads.noticeId) : undefined,
-    keywordFilter(input.keyword, [notices.title, notices.content]),
-  )
-
+  const whereClause = noticeFilter(ctx, input)
   const publishedOrder =
     input.sortOrder === 'asc' ? asc(notices.publishedAt) : desc(notices.publishedAt)
 
   const entries = yield* db.use((d) =>
     d
       .select({
-        id: notices.id,
-        title: notices.title,
-        noticeType: notices.noticeType,
-        isPinned: notices.isPinned,
-        publishedAt: notices.publishedAt,
-        publisherName: users.name,
-        readAt: noticeReads.readAt,
+        ...inboxColumns,
         totalCount: windowTotalCountSql(),
       })
       .from(notices)

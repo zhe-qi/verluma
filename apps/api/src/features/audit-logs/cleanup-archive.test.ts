@@ -5,7 +5,7 @@ import { gunzip } from 'node:zlib'
 import { assert, it } from '@effect/vitest'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer, Logger } from 'effect'
-import { beforeAll, beforeEach } from 'vitest'
+import { beforeAll, beforeEach, vi } from 'vitest'
 
 import { type AuditLogInput } from '#infra/audit.layer'
 import { CurrentTx } from '#infra/db.layer'
@@ -21,7 +21,7 @@ import { auditLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { auditLogs, loginLogs, params } from '@verluma/db/schema'
 
 import { createParam } from '../params/service.ts'
-import { cleanupExpiredLogs, getAuditLogById, listAuditLogs } from './service.ts'
+import { cleanupExpiredLogs, getAuditLogById, listAuditLogs, listLoginLogs } from './service.ts'
 
 const cleanupWithoutModules = () =>
   cleanupExpiredLogs().pipe(Effect.provideService(ModuleRegistry, createModuleRegistry([], [])))
@@ -102,6 +102,37 @@ it.effect('审计列表省略快照，详情保留变更前后的数据', () =>
     const detail = yield* getAuditLogById(audit.id)
     assert.deepStrictEqual(detail.beforeSnapshot, audit.beforeSnapshot)
     assert.deepStrictEqual(detail.afterSnapshot, audit.afterSnapshot)
+  }).pipe(Effect.provide(harness.dbLayer), withAdmin),
+)
+
+it.effect('日志筛选分页在单次查询内返回稳定顺序和精确总数，越界页保留总数', () =>
+  Effect.gen(function* () {
+    const { audit, login, keptAuditId, keptLoginId } = yield* seedLogs()
+    const input = { page: 2, pageSize: 1, sortOrder: 'desc' } as const
+    using query = vi.spyOn(harness.pg, 'query')
+    const page = yield* listAuditLogs({ ...input, sortBy: 'action', action: audit.action })
+    assert.deepEqual(
+      page.items.map((row) => row.id),
+      [audit.id, keptAuditId].sort().slice(1),
+    )
+    assert.equal(page.pagination.total, 2)
+    assert.notProperty(page.items[0]!, 'beforeSnapshot')
+    const logins = yield* listLoginLogs({ ...input, sortBy: 'status', keyword: login.username })
+    assert.deepEqual(
+      logins.items.map((row) => row.id),
+      [login.id, keptLoginId].sort().slice(1),
+    )
+    assert.equal(logins.pagination.total, 2)
+    assert.lengthOf(query.mock.calls, 2)
+    const empty = yield* listAuditLogs({
+      ...input,
+      page: 10000,
+      sortBy: 'createdAt',
+      action: audit.action,
+    })
+    assert.isEmpty(empty.items)
+    assert.equal(empty.pagination.total, 2)
+    assert.lengthOf(query.mock.calls, 4)
   }).pipe(Effect.provide(harness.dbLayer), withAdmin),
 )
 

@@ -19,6 +19,7 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
+import { useEditorDialog } from '@/hooks/use-editor-dialog'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
@@ -65,8 +66,13 @@ export function ParamsPage() {
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
   const { flashRow, highlight } = useRowHighlight()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingParam, setEditingParam] = useState<Param | null>(null)
+  const {
+    open: dialogOpen,
+    editing: editingParam,
+    create,
+    edit,
+    close: closeEditor,
+  } = useEditorDialog<Param>()
   const [deletingParam, setDeletingParam] = useState<Param | null>(null)
 
   const listQuery = useQuery({
@@ -98,7 +104,6 @@ export function ParamsPage() {
   })
 
   function openCreateDialog() {
-    setEditingParam(null)
     form.reset({
       key: '',
       name: '',
@@ -108,11 +113,10 @@ export function ParamsPage() {
       isPublic: false,
       isReadonly: false,
     })
-    setDialogOpen(true)
+    create()
   }
 
   function openEditDialog(param: Param) {
-    setEditingParam(param)
     // 保留 useForm 的新建默认值，避免下一次渲染把编辑回填覆盖为空白。
     form.reset(
       {
@@ -126,7 +130,7 @@ export function ParamsPage() {
       },
       { keepDefaultValues: true },
     )
-    setDialogOpen(true)
+    edit(param)
   }
 
   const saveMutation = useMutation({
@@ -348,7 +352,7 @@ export function ParamsPage() {
         className="sm:max-w-md"
         onClose={() => {
           aiForm.finish()
-          setDialogOpen(false)
+          closeEditor()
         }}
         onCreateAnother={editingParam ? undefined : openCreateDialog}
       >

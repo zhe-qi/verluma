@@ -29,10 +29,11 @@ for (const [endpoint, label] of [
       endpoints.map((kind) =>
         page.route(`**/api/rpc/admin/notifications/${kind}`, (route) => {
           const { json: input } = route.request().postDataJSON() as {
-            json: { page: number; pageSize: number }
+            json: { cursor: string | null; pageSize: number }
           }
-          requests[kind].push(input.page)
-          if (!isNotice && kind === endpoint && input.page === 3) {
+          const pageNumber = [null, 'second', 'third'].indexOf(input.cursor) + 1
+          requests[kind].push(pageNumber)
+          if (!isNotice && kind === endpoint && pageNumber === 3) {
             // 503 会自动重试，随后用 500 验证手动重试仍从第三页继续。
             pageThreeAttempts++
             if (pageThreeAttempts === 1) {
@@ -45,7 +46,7 @@ for (const [endpoint, label] of [
 
           const date = '2026-11-25T00:00:00Z'
           const items = Array.from({ length: input.pageSize }, (_, index) => {
-            const number = (input.page - 1) * input.pageSize + index + 1
+            const number = (pageNumber - 1) * input.pageSize + index + 1
             const item = {
               id: `0195b4e2-0000-7000-8000-${String(number).padStart(12, '0')}`,
               title: `${kind === 'list' ? '站内消息' : '系统公告'} ${number}`,
@@ -72,7 +73,11 @@ for (const [endpoint, label] of [
           })
           return route.fulfill({
             json: {
-              json: { items, pagination: { ...input, total: 60, totalPages: 3 } },
+              json: {
+                items,
+                hasMore: pageNumber < 3,
+                nextCursor: [null, 'second', 'third', null][pageNumber],
+              },
             },
           })
         }),

@@ -24,7 +24,8 @@ describe('imports logic（property-based）', () => {
         const headers = USER_IMPORT_HEADERS.map(
           (header, index) => `${paddings[index] ?? ''}${header}${paddings[index] ?? ''}`,
         )
-        expect(validateUserImportHeaders(headers)).toEqual({ ok: true })
+        expect(validateUserImportHeaders(headers, 'xlsx')).toEqual({ ok: true })
+        expect(validateUserImportHeaders(headers, 'csv').ok).toBe(true)
       }),
     )
   })
@@ -33,23 +34,65 @@ describe('imports logic（property-based）', () => {
     await fc.assert(
       fc.property(fc.integer({ min: 0, max: 5 }), (extra) => {
         const headers = [...USER_IMPORT_HEADERS, ...Array.from<string>({ length: extra }).fill('')]
-        expect(validateUserImportHeaders(headers)).toEqual({ ok: true })
+        expect(validateUserImportHeaders(headers, 'csv').ok).toBe(extra === 0)
+        expect(validateUserImportHeaders(headers, 'xlsx')).toEqual({ ok: true })
       }),
     )
   })
 
-  it('validateUserImportHeaders 拒绝缺列、错序、改名与多余非空列', async () => {
+  it('Excel 按表头恢复任意列序，CSV 仍严格使用模板顺序', async () => {
+    await fc.assert(
+      fc.property(fc.shuffledSubarray([...USER_IMPORT_HEADERS], { minLength: 7 }), (headers) => {
+        const order = USER_IMPORT_HEADERS.map((header) => headers.indexOf(header))
+        const standard = order.every((column, index) => column === index)
+        expect(validateUserImportHeaders(headers, 'xlsx')).toEqual(
+          standard ? { ok: true } : { ok: true, columnOrder: order },
+        )
+        expect(validateUserImportHeaders(headers, 'csv').ok).toBe(standard)
+      }),
+    )
+  })
+
+  it('Excel 识别常见别名、全角符号及长英文标题的单字符差异，拒绝重复和不明确的敏感列', () => {
+    const headers = [
+      '初始密码',
+      'Full_Name',
+      '登录账号',
+      'Email Adress',
+      '部门代码',
+      '角色编码（逗号分隔）',
+      'STATUS',
+    ]
+    expect(validateUserImportHeaders(headers, 'xlsx')).toEqual({
+      ok: true,
+      columnOrder: [2, 1, 3, 0, 4, 5, 6],
+    })
+    expect(validateUserImportHeaders(headers, 'csv').ok).toBe(false)
+    for (const [index, label] of [
+      [0, 'passwrd'],
+      [1, '用户名'],
+      [2, ''],
+      [3, 'id'],
+      [4, '部门名称'],
+      [5, 'roleCods'],
+      [6, 'statu'],
+    ] as const) {
+      expect(validateUserImportHeaders(headers.with(index, label), 'xlsx').ok).toBe(false)
+    }
+  })
+
+  it('validateUserImportHeaders 拒绝缺列、未知列与多余非空列', async () => {
     await fc.assert(
       fc.property(fc.integer({ min: 0, max: USER_IMPORT_HEADERS.length - 1 }), (index) => {
         const missing = USER_IMPORT_HEADERS.filter((_, position) => position !== index)
-        expect(validateUserImportHeaders(missing).ok).toBe(false)
+        expect(validateUserImportHeaders(missing, 'xlsx').ok).toBe(false)
 
         const renamed: string[] = [...USER_IMPORT_HEADERS]
         renamed[index] = `${USER_IMPORT_HEADERS[index] ?? ''}x`
-        expect(validateUserImportHeaders(renamed).ok).toBe(false)
+        expect(validateUserImportHeaders(renamed, 'xlsx').ok).toBe(false)
 
         const withExtra = [...USER_IMPORT_HEADERS, '多余列']
-        expect(validateUserImportHeaders(withExtra).ok).toBe(false)
+        expect(validateUserImportHeaders(withExtra, 'xlsx').ok).toBe(false)
       }),
     )
   })

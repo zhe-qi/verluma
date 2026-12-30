@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
+import { useEditorDialog } from '@/hooks/use-editor-dialog'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'
@@ -90,8 +91,13 @@ export function DictsPage() {
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
     useRouteKeywordPagination()
   const { flashRow, highlight } = useRowHighlight()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const [editingDict, setEditingDict] = useState<DictType | null>(null)
+  const {
+    open: dialogOpen,
+    editing: editingDict,
+    create,
+    edit,
+    close: closeEditor,
+  } = useEditorDialog<DictType>()
   const [deletingDict, setDeletingDict] = useState<DictType | null>(null)
   const [editingItem, setEditingItem] = useState<DictItem | null>(null)
   const [deletingItem, setDeletingItem] = useState<DictItem | null>(null)
@@ -174,7 +180,6 @@ export function DictsPage() {
   }
 
   function openCreateDialog(draft?: DictDraft) {
-    setEditingDict(null)
     dictForm.reset(
       {
         ...defaultDictFormValues,
@@ -183,11 +188,10 @@ export function DictsPage() {
       },
       { keepDefaultValues: true },
     )
-    setDialogOpen(true)
+    create()
   }
 
   function openEditDialog(dict: DictType) {
-    setEditingDict(dict)
     dictForm.reset(
       {
         code: dict.code,
@@ -199,7 +203,7 @@ export function DictsPage() {
       },
       { keepDefaultValues: true },
     )
-    setDialogOpen(true)
+    edit(dict)
   }
 
   function openDictItems(dict: DictType) {
@@ -464,7 +468,7 @@ export function DictsPage() {
         className="sm:max-w-md"
         onClose={() => {
           dictRun.finishDraft()
-          setDialogOpen(false)
+          closeEditor()
         }}
         onCreateAnother={editingDict ? undefined : openCreateDialog}
       >

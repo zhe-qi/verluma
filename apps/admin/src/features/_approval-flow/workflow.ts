@@ -103,23 +103,28 @@ export function transitionId({ source, outcome }: Pick<Transition, 'source' | 'o
   return JSON.stringify([source, outcome])
 }
 
-function reachableFrom(start: string, transitions: readonly Transition[]) {
-  const outgoing = new Map<string, string[]>()
-  for (const { source, target } of transitions) {
-    const targets = outgoing.get(source) ?? []
-    targets.push(target)
-    outgoing.set(source, targets)
-  }
-
-  const visited = new Set<string>()
-  const pending = [start]
-  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
-    if (!visited.has(id)) {
-      visited.add(id)
-      pending.push(...(outgoing.get(id) ?? []))
+function reachableFrom(
+  start: string,
+  adjacent: Map<string, Transition[]>,
+  direction: 'source' | 'target',
+  skipApproval = false,
+) {
+  const visited = new Set([start])
+  for (const id of visited) {
+    for (const edge of adjacent.get(id) ?? []) {
+      if (!skipApproval || edge.outcome !== 'approve') {
+        visited.add(edge[direction])
+      }
     }
   }
   return visited
+}
+
+/** 同一节点的输出端口共享候选目标。反向遍历一次就能排除自身及所有会形成环的上游节点。 */
+export function connectionTargets(workflow: Workflow, source: string) {
+  const incoming = Map.groupBy(workflow.transitions, (edge) => edge.target)
+  const blocked = reachableFrom(source, incoming, 'source')
+  return workflow.steps.filter((step) => step.config.kind !== 'start' && !blocked.has(step.id))
 }
 
 export function connectionIssue(workflow: Workflow, connection: Transition) {
@@ -132,7 +137,8 @@ export function connectionIssue(workflow: Workflow, connection: Transition) {
   if (workflow.transitions.some((edge) => edge.source === source && edge.outcome === outcome)) {
     return 'occupied'
   }
-  if (reachableFrom(target, workflow.transitions).has(source)) {
+  const outgoing = Map.groupBy(workflow.transitions, (edge) => edge.source)
+  if (reachableFrom(target, outgoing, 'target').has(source)) {
     return 'cycle'
   }
   return undefined
@@ -174,8 +180,9 @@ export function readWorkflow(value: unknown, live = false) {
     return undefined
   }
   const { steps, transitions } = workflow
+  const byId = new Map(steps.map((step) => [step.id, step]))
   if (
-    new Set(steps.map((step) => step.id)).size !== steps.length ||
+    byId.size !== steps.length ||
     steps.filter(({ config }) => config.kind === 'start').length !== 1
   ) {
     return undefined
@@ -201,18 +208,30 @@ export function readWorkflow(value: unknown, live = false) {
       return undefined
     }
   }
-  const accepted: Transition[] = []
+  const ports = new Set<string>()
   for (const edge of transitions) {
-    if (connectionIssue({ ...workflow, transitions: accepted }, edge)) {
+    const from = byId.get(edge.source)
+    const to = byId.get(edge.target)
+    const port = transitionId(edge)
+    if (
+      !from ||
+      !to ||
+      to.config.kind === 'start' ||
+      !outputsFor(from).includes(edge.outcome) ||
+      ports.has(port)
+    ) {
       return undefined
     }
-    accepted.push(edge)
+    ports.add(port)
   }
-  return workflow
+  // 草稿允许不连通，拓扑排序必须覆盖所有节点，包括未接入起点的分支。
+  return orderSteps(workflow).length === steps.length ? workflow : undefined
 }
 
-export function orderSteps(workflow: Workflow) {
-  const outgoing = Map.groupBy(workflow.transitions, (edge) => edge.source)
+export function orderSteps(
+  workflow: Workflow,
+  outgoing = Map.groupBy(workflow.transitions, (edge) => edge.source),
+) {
   const incoming = Map.groupBy(workflow.transitions, (edge) => edge.target)
   const remainingInputs = new Map(
     workflow.steps.map((step) => [step.id, incoming.get(step.id)?.length ?? 0]),
@@ -253,16 +272,15 @@ interface PriorApprovals {
   singleRolePaths: ReadonlySet<Role | null>
 }
 
-function checkApprovalPolicy(workflow: Workflow, start: Step) {
+function checkApprovalPolicy(workflow: Workflow, start: Step, outgoing: Map<string, Transition[]>) {
   const warnings = new Map<string, PolicyWarning>()
-  const ordered = orderSteps(workflow)
-  const outgoing = Map.groupBy(workflow.transitions, (edge) => edge.source)
+  const ordered = orderSteps(workflow, outgoing)
   const reviewersByStep = new Map(
     ordered.flatMap(({ id, config }) =>
       config.kind === 'approval' ? [[id, approvalReviewers(config)] as const] : [],
     ),
   )
-  const usedBranches = new Set<string>()
+  const usedBranches = new Set<Transition>()
   const reached = new Set<string>()
   const boundaries = new Set([1, HIGH_VALUE_AMOUNT])
   for (const { config } of ordered) {
@@ -320,7 +338,9 @@ function checkApprovalPolicy(workflow: Workflow, start: Step) {
         ) {
           continue
         }
-        usedBranches.add(transitionId(edge))
+        if (config.kind === 'condition') {
+          usedBranches.add(edge)
+        }
         const previous = prior.get(edge.target)
         const passedRole =
           config.kind === 'approval' && edge.outcome === 'approve' ? config.role : undefined
@@ -329,6 +349,11 @@ function checkApprovalPolicy(workflow: Workflow, start: Step) {
           config.kind === 'approval' && (passedRole || config.quorum > 1)
             ? (reviewersByStep.get(step.id) ?? [])
             : []
+        // 历史集合只读。没有汇合或新增投票时，沿用上游状态。
+        if (!previous && !passedRole && !possibleApprovals.length) {
+          prior.set(edge.target, history)
+          continue
+        }
         const singleRolePaths = passedRole
           ? [...history.singleRolePaths]
               .filter((role) => role === null || role === passedRole)
@@ -354,8 +379,10 @@ function checkApprovalPolicy(workflow: Workflow, start: Step) {
   for (const step of ordered) {
     if (step.config.kind === 'condition' && reached.has(step.id)) {
       for (const outcome of outputsFor(step)) {
-        const id = transitionId({ source: step.id, outcome })
-        if (!usedBranches.has(id)) {
+        if (
+          !outgoing.get(step.id)?.some((edge) => edge.outcome === outcome && usedBranches.has(edge))
+        ) {
+          const id = transitionId({ source: step.id, outcome })
           warnings.set(JSON.stringify(['unreachableBranch', id]), {
             code: 'unreachableBranch',
             step,
@@ -379,8 +406,8 @@ export function validateWorkflow(workflow: Workflow, live?: WorkflowCapabilities
   if (!start) {
     return { valid: false, issues: [], warnings: [] } as const
   }
-  const reachable = reachableFrom(start.id, workflow.transitions)
-  const connected = new Set(workflow.transitions.map(transitionId))
+  const outgoing = Map.groupBy(workflow.transitions, (edge) => edge.source)
+  const reachable = reachableFrom(start.id, outgoing, 'target')
   const issues: WorkflowIssue[] = []
   for (const step of workflow.steps) {
     if (!reachable.has(step.id)) {
@@ -400,7 +427,7 @@ export function validateWorkflow(workflow: Workflow, live?: WorkflowCapabilities
       issues.push({ code: 'invalidField', step })
     }
     for (const outcome of outputsFor(step)) {
-      if (!connected.has(transitionId({ source: step.id, outcome }))) {
+      if (!outgoing.get(step.id)?.some((edge) => edge.outcome === outcome)) {
         issues.push({ code: 'missingOutput', step, outcome })
       }
     }
@@ -415,10 +442,7 @@ export function validateWorkflow(workflow: Workflow, live?: WorkflowCapabilities
     if (!approvedEnds.length) {
       issues.push({ code: 'noApprovedPath', step: start })
     }
-    const pathsWithoutApproval = reachableFrom(
-      start.id,
-      workflow.transitions.filter(({ outcome }) => outcome !== 'approve'),
-    )
+    const pathsWithoutApproval = reachableFrom(start.id, outgoing, 'target', true)
     for (const step of approvedEnds) {
       if (pathsWithoutApproval.has(step.id)) {
         issues.push({ code: 'missingHumanApproval', step })
@@ -426,7 +450,7 @@ export function validateWorkflow(workflow: Workflow, live?: WorkflowCapabilities
     }
     return { valid: issues.length === 0, issues, warnings: [] }
   }
-  const policy = checkApprovalPolicy(workflow, start)
+  const policy = checkApprovalPolicy(workflow, start, outgoing)
   return { valid: policy.issues.length === 0, ...policy }
 }
 

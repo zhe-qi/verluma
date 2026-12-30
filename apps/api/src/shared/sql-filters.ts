@@ -1,9 +1,21 @@
-import { ilike, or, sql, type SQL } from 'drizzle-orm'
+import { asc, desc, ilike, or, sql, type SQL } from 'drizzle-orm'
 import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { appError, type AppError } from '#shared/errors'
 import { escapeLike, normalizeSearchKeyword } from '@verluma/contract'
+
+/** 偏移分页在主排序值相同时始终按 ID 升序，游标分页另按游标方向处理。 */
+export function offsetPageOrder(
+  input: { page: number; pageSize: number; sortOrder: 'asc' | 'desc' },
+  column: AnyPgColumn | SQL,
+  id: AnyPgColumn,
+) {
+  return {
+    orderBy: [input.sortOrder === 'desc' ? desc(column) : asc(column), asc(id)] as const,
+    offset: (input.page - 1) * input.pageSize,
+  }
+}
 
 /**
  * 关键词模糊匹配：对多列拼 `ILIKE '%关键词%'`（LIKE 通配符已转义），任一列命中即通过。

@@ -1,4 +1,4 @@
-import { and, asc, countDistinct, desc, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm'
+import { and, asc, countDistinct, eq, gt, inArray, isNull, notExists, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -16,6 +16,7 @@ import { outcome } from '#shared/outcome'
 import {
   keywordFilter,
   requireReturningRow,
+  offsetPageOrder,
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
@@ -56,7 +57,7 @@ export const listRolesRepo = Effect.fnUntraced(function* (input: ListRolesInput)
     keywordFilter(input.keyword, [roles.code, roles.name]),
   )
   const orderCol = ROLE_SORT_COLUMNS[input.sortBy ?? 'createdAt']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, roles.id)
 
   const entries = yield* db.use((d) =>
     d
@@ -66,9 +67,9 @@ export const listRolesRepo = Effect.fnUntraced(function* (input: ListRolesInput)
       })
       .from(roles)
       .where(whereClause)
-      .orderBy(orderExpr, asc(roles.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
+      .offset(offset),
   )
 
   const { rows, total } = yield* resolveWindowPage(entries, input.page, () =>
@@ -303,7 +304,7 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
     keywordFilter(input.keyword, [users.name, users.username, users.email]),
   )
   const orderCol = ROLE_MEMBER_SORT_COLUMNS[input.sortBy ?? 'assignedAt']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, users.id)
 
   const rawEntries = yield* db.use((d) =>
     d
@@ -324,9 +325,9 @@ export const listRoleMembersRepo = Effect.fnUntraced(function* (
       .innerJoin(users, eq(userRoles.userId, users.id))
       .where(whereClause)
       .groupBy(users.id)
-      .orderBy(orderExpr, asc(users.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
+      .offset(offset),
   )
 
   return yield* resolveWindowPage(

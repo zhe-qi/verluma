@@ -500,7 +500,9 @@ test.skipIf(!departmentsInstalled)(
       input: { id, roots: ['1'], roleIds: ['ext-1'] },
     })
     await button('展开或收起 总部').click()
-    await expect.element(page.getByText('研发组', { exact: true })).not.toBeInTheDocument()
+    await expect
+      .element(page.getByRole('button', { name: '研发组 2', exact: true }))
+      .not.toBeInTheDocument()
     await button('展开或收起 总部').click()
     await page.getByRole('button', { name: /研发组/ }).click()
     await expect.element(page.getByRole('heading', { name: '总部 / 研发组' })).toBeVisible()
@@ -889,5 +891,63 @@ test.skipIf(!departmentsInstalled)(
     expect(calls.at(-1)?.input).toMatchObject({
       mapping: { excluded: ['local'], releaseHold: ['managed'], links: [] },
     })
+  },
+)
+
+test.skipIf(!departmentsInstalled)(
+  '大型组织树滚动至末尾、搜索折叠子树并恢复原折叠状态',
+  async () => {
+    connected((action) => {
+      if (action === 'inspect') {
+        return {
+          complete: true,
+          departments: [
+            { externalId: '1', parentId: null, name: '总部' },
+            ...Array.from({ length: 5000 }, (_, index) => ({
+              externalId: 'TEAM-' + index,
+              parentId: '1',
+              name: '研发组' + index,
+            })),
+            { externalId: 'outside', parentId: 'missing', name: '独立分部' },
+          ],
+          members: [],
+          capabilities: [],
+        }
+      }
+      throw new Error(action)
+    })
+    await page.viewport(375, 780)
+    await button('读取组织与权限').click()
+    const toggle = button('展开或收起 总部')
+    await expect.element(toggle).toBeVisible()
+    const list = toggle.element().closest('ul')!
+    expect(list.querySelectorAll('li').length).toBeLessThan(32)
+    const scroll = list.parentElement!
+    const control = toggle.element()
+    if (!(control instanceof HTMLButtonElement)) {
+      throw new Error('未找到折叠按钮')
+    }
+    control.focus()
+    scroll.scrollTop = scroll.scrollHeight
+    await expect
+      .element(page.getByRole('button', { name: '独立分部 outside', exact: true }))
+      .toBeInTheDocument()
+    expect(document.activeElement).toBe(toggle.element())
+    expect(list.querySelectorAll('li').length).toBeLessThan(32)
+    scroll.scrollTop = 0
+    await toggle.click()
+    await expect
+      .element(page.getByRole('button', { name: '研发组0 TEAM-0', exact: true }))
+      .not.toBeInTheDocument()
+    const search = page.getByLabelText('搜索部门名称或 ID')
+    await search.fill('team-4999')
+    await page.getByRole('button', { name: /研发组4999/ }).click()
+    await expect.element(page.getByRole('heading', { name: '总部 / 研发组4999' })).toBeVisible()
+    await search.fill('')
+    await expect.element(toggle).toHaveAttribute('aria-expanded', 'false')
+    await toggle.click()
+    await expect
+      .element(page.getByRole('button', { name: '研发组0 TEAM-0', exact: true }))
+      .toBeVisible()
   },
 )

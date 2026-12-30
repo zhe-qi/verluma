@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   HIGH_VALUE_AMOUNT,
   approvalReviewers,
+  connectionIssue,
+  connectionTargets,
   exampleWorkflow,
+  outputsFor,
   readWorkflow,
   setTransition,
   validateWorkflow,
@@ -60,6 +63,43 @@ describe('采购审批流', () => {
       }),
     }
     expect(readWorkflow(live, true)).toEqual(live)
+  })
+
+  it('分支可选目标与逐个试连一致，保留当前目标并排除所有上游节点', () => {
+    const { steps, transitions } = exampleWorkflow
+    for (const step of steps) {
+      const source = step.id
+      for (const outcome of outputsFor(step)) {
+        const draft = {
+          ...exampleWorkflow,
+          transitions: transitions.filter(
+            (edge) => edge.source !== source || edge.outcome !== outcome,
+          ),
+        }
+        const expected = steps.filter(
+          ({ id }) => !connectionIssue(draft, { source, outcome, target: id }),
+        )
+        expect(connectionTargets(exampleWorkflow, source)).toEqual(expected)
+      }
+    }
+  })
+
+  it('导入允许未连接的草稿，拒绝孤立环、自环、重复端口和无效端点', () => {
+    const draft = (transitions: Transition[]) => ({ ...exampleWorkflow, transitions })
+    const edge = { source: 'manager', outcome: 'approve', target: 'finance' } as const
+    expect(readWorkflow(draft([edge]))).toEqual(draft([edge]))
+    for (const invalid of [
+      { source: 'finance', outcome: 'reject', target: 'manager' },
+      { source: 'finance', outcome: 'approve', target: 'finance' },
+      { ...edge, target: 'approved' },
+      { ...edge, source: 'missing' },
+      { ...edge, source: 'approved' },
+      { ...edge, outcome: 'next' },
+    ] satisfies Transition[]) {
+      expect(readWorkflow(draft([edge, invalid]))).toBeUndefined()
+    }
+    expect(readWorkflow(draft([{ ...edge, target: 'missing' }]))).toBeUndefined()
+    expect(readWorkflow(draft([{ ...edge, target: 'start' }]))).toBeUndefined()
   })
 
   it('拒绝重复审批人或超过人数的门槛', () => {

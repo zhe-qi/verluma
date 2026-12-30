@@ -7,7 +7,7 @@ import { eq, inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, ManagedRuntime } from 'effect'
 import { TestClock } from 'effect/testing'
-import { strFromU8, unzipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { AuthzService } from '#infra/authz.layer'
@@ -1028,6 +1028,110 @@ describe('imports 服务失败路径与内容校验回归', () => {
     expect(inbox.filter((item) => item.title === '异步导入已完成')).toHaveLength(2)
     expect(sse.events.filter((item) => item.event === 'import.completed')).toHaveLength(2)
   })
+  it('Excel 乱序预检绑定列号，提交与失败报告按同一列序解析并清除密码', async () => {
+    await runScenario(undefined, () =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const storage = yield* StorageService
+        const department = hasDepartmentScope ? 'RD' : ''
+        const file = yield* writeSpreadsheet({
+          format: 'xlsx',
+          policy: yield* transferPolicy('imports'),
+          objectKey: 'imports/test/' + randomUUID(),
+          sheets: [
+            {
+              name: 'users',
+              headers: [
+                'Password',
+                '姓名',
+                '登录账号',
+                'Email Adress',
+                '部门代码',
+                'Role Codes',
+                '状态',
+              ],
+              rows: [
+                [
+                  IMPORT_PASSWORD,
+                  '示例甲',
+                  'mapped_ok',
+                  'mapped@example.test',
+                  department,
+                  '',
+                  'active',
+                ],
+                [IMPORT_PASSWORD, '示例乙', 'mapped_invalid', 'invalid', department, '', 'active'],
+                [IMPORT_PASSWORD, '示例丙', 'mapped_extra', '', department, '', 'active'],
+              ],
+            },
+          ],
+        })
+        const body = yield* storage.getObject(file.objectKey)
+        // 写入器要求等宽，直接向最后一行追加表头以外的单元格，模拟人工修改。
+        const workbook = unzipSync(body!)
+        const sheet = 'xl/worksheets/sheet1.xml'
+        workbook[sheet] = strToU8(
+          strFromU8(workbook[sheet]!).replace(
+            /<\/row>(?![\s\S]*<\/row>)/u,
+            '<c r="H4"><v>1</v></c></row>',
+          ),
+        )
+        const source = yield* uploadForValidation(
+          'mapped.xlsx',
+          zipSync(workbook),
+          'application/octet-stream',
+        )
+        const { id } = yield* preflightImport(source)
+        expect(yield* runStage(id, 'preflight')).toMatchObject({ outcome: 'confirmation' })
+        const preview = yield* getImportJobById(id)
+        expect(preview).toMatchObject({
+          columnOrder: [2, 1, 3, 0, 4, 5, 6],
+          totalRows: 3,
+          validatedRows: 1,
+        })
+        expect(JSON.stringify(preview)).not.toMatch(/示例甲|mapped_ok|Email Adress|ImportPass/)
+        const [job] = yield* db.use((d) => d.select().from(importJobs).where(eq(importJobs.id, id)))
+        const input = { id, validationId: preview.validationId!, confirmedRows: 1 }
+        yield* db.use((d) =>
+          d
+            .update(importJobs)
+            .set({ snapshot: { ...job!.snapshot!, columnOrder: [0, 1, 3, 2, 4, 5, 6] } })
+            .where(eq(importJobs.id, id)),
+        )
+        expect((yield* Effect.flip(confirmImport(input))).code).toBe('UNPROCESSABLE_ENTITY')
+        expect((yield* getImportJobById(id)).stage).toBe('confirmation')
+        yield* db.use((d) =>
+          d.update(importJobs).set({ snapshot: job!.snapshot }).where(eq(importJobs.id, id)),
+        )
+        yield* confirmImport(input)
+        expect(yield* runStage(id, 'commit')).toMatchObject({ outcome: 'report' })
+        expect(yield* runStage(id, 'report')).toMatchObject({
+          outcome: 'partial_failed',
+          successRows: 1,
+          failedRows: 2,
+        })
+        const [user] = yield* db.use((d) =>
+          d.select().from(users).where(eq(users.username, 'mapped_ok')),
+        )
+        expect(user).toMatchObject({ name: '示例甲', email: 'mapped@example.test' })
+        const done = yield* getImportJobById(id)
+        const [report] = yield* db.use((d) =>
+          d.select().from(resources).where(eq(resources.id, done.errorResourceId!)),
+        )
+        const archive = unzipSync((yield* storage.getObject(report!.objectKey))!)
+        const failed = strFromU8(archive['xl/worksheets/sheet1.xml']!)
+        expect(failed).toContain('mapped_invalid')
+        expect(failed).toContain('示例乙')
+        expect(failed).not.toContain('mapped_extra')
+        expect(
+          Object.values(archive)
+            .map((data) => strFromU8(data))
+            .join(''),
+        ).not.toContain(IMPORT_PASSWORD)
+      }),
+    )
+  })
+
   it('仅按已知唯一索引定位导入字段，忽略文案、未知约束和外键', () => {
     for (const [code, constraint, field] of [
       ['23505', 'user_email_uq', 'email'],

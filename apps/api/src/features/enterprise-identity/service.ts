@@ -38,7 +38,7 @@ import {
 import { isDepartmentRoleAllowed } from '@verluma/contract/permissions'
 
 import { hasDepartmentScope } from '../../composition/scope-mode.gen.ts'
-import { grantKey, mapMember, type Mapping } from './logic.ts'
+import { createMemberMapper, grantKey, type Mapping } from './logic.ts'
 import {
   type DirectoryInput,
   readEnterpriseDirectory,
@@ -192,6 +192,7 @@ const planSync = Effect.fnUntraced(function* (
   ) {
     return yield* invalid('仅可解绑已关联的普通本地账号')
   }
+  const mapMember = createMemberMapper(connector.id, mapping)
   const changes = members.map((member) => {
     const { subjectId } = member
     const binding = bySubject.get(subjectId)
@@ -209,11 +210,7 @@ const planSync = Effect.fnUntraced(function* (
     if (excluded.has(subjectId) && !unlinking && (!binding || member.status !== 'left')) {
       return { subjectId, boundUserId, canUnlink, conflict: '已排除自动关联和建号' }
     }
-    const mapped = mapMember(
-      connector.id,
-      unlinking ? { ...member, status: 'out_of_scope' } : member,
-      mapping,
-    )
+    const mapped = mapMember(unlinking ? { ...member, status: 'out_of_scope' } : member)
     const withdrawing = !!binding && (mapped.status === 'left' || mapped.status === 'out_of_scope')
     // 人工停用和离职使用不同的一次性指令，必须在重新证实本人在职与主部门后明确确认。
     const eligible =

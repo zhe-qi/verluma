@@ -84,6 +84,10 @@ describe('审批会签与条件图', () => {
       kind: 'end',
       result: 'approved',
     })
+    const duplicate = { ...graph, transitions: [...graph.transitions, graph.transitions[1]!] }
+    expect(graphIssue(duplicate, ['rowCount'], true)).toBe('流程连线无效或输出端口重复')
+    graph.transitions[2]!.target = 'review'
+    expect(graphIssue(graph, ['rowCount'], true)).toBe('审批流程不能成环')
     graph.transitions[2]!.target = 'ok'
     expect(graphIssue(graph, ['rowCount'], true)).toBeTruthy()
   })

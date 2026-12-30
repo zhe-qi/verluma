@@ -12,7 +12,7 @@ import { ApprovalSelect } from './approval-select'
 import {
   approvalAssignmentIssue,
   approvalReviewers,
-  connectionIssue,
+  connectionTargets,
   MAX_AMOUNT,
   outputsFor,
   results,
@@ -374,6 +374,7 @@ export function WorkflowInspector({
   onConnect,
   onRemove,
 }: InspectorProps) {
+  const targets = step && outputsFor(step).length ? connectionTargets(workflow, step.id) : []
   const id = useId()
   return (
     <div className="space-y-5 p-4">
@@ -408,12 +409,6 @@ export function WorkflowInspector({
                 const current = workflow.transitions.find(
                   (edge) => edge.source === step.id && edge.outcome === outcome,
                 )
-                const unconnected = current
-                  ? {
-                      ...workflow,
-                      transitions: workflow.transitions.filter((edge) => edge !== current),
-                    }
-                  : workflow
                 return (
                   <div className="space-y-2" key={outcome}>
                     <Label htmlFor={`${id}-${outcome}`}>
@@ -425,19 +420,10 @@ export function WorkflowInspector({
                       onChange={(target) => onConnect({ source: step.id, outcome, target })}
                       items={[
                         { value: '', label: m.approval_flow_unconnected() },
-                        ...workflow.steps
-                          .filter(
-                            (target) =>
-                              !connectionIssue(unconnected, {
-                                source: step.id,
-                                outcome,
-                                target: target.id,
-                              }),
-                          )
-                          .map((target) => ({
-                            value: target.id,
-                            label: stepTitle(target, Boolean(live)),
-                          })),
+                        ...targets.map((target) => ({
+                          value: target.id,
+                          label: stepTitle(target, Boolean(live)),
+                        })),
                       ]}
                     />
                   </div>

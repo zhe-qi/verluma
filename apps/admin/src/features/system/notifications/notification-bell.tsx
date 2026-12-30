@@ -77,32 +77,26 @@ export function NotificationBell({ renderTrigger }: NotificationBellProps) {
 
   const listQuery = useInfiniteQuery({
     ...orpc.notifications.list.infiniteOptions({
-      input: (page: number) => ({
-        page,
+      input: (cursor: string | null) => ({
+        cursor,
         pageSize: 20,
         unreadOnly: unreadOnly ? true : undefined,
       }),
-      initialPageParam: 1,
-      getNextPageParam: (lastPage) =>
-        lastPage.pagination.page < lastPage.pagination.totalPages
-          ? lastPage.pagination.page + 1
-          : undefined,
+      initialPageParam: null,
+      getNextPageParam: (page) => ('nextCursor' in page ? page.nextCursor : undefined),
     }),
     enabled: isAuthenticated && open && activeTab === 'messages',
   })
 
   const noticesQuery = useInfiniteQuery({
     ...orpc.notifications.listNotices.infiniteOptions({
-      input: (page: number) => ({
-        page,
+      input: (cursor: string | null) => ({
+        cursor,
         pageSize: 20,
         unreadOnly: unreadNoticesOnly || undefined,
       }),
-      initialPageParam: 1,
-      getNextPageParam: (lastPage) =>
-        lastPage.pagination.page < lastPage.pagination.totalPages
-          ? lastPage.pagination.page + 1
-          : undefined,
+      initialPageParam: null,
+      getNextPageParam: (page) => ('nextCursor' in page ? page.nextCursor : undefined),
     }),
     enabled: isAuthenticated && open && activeTab === 'notices',
   })

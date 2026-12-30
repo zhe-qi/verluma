@@ -8,6 +8,7 @@ import { outcome } from '#shared/outcome'
 import {
   keywordFilter,
   requireReturningRow,
+  offsetPageOrder,
   resolveWindowPage,
   windowTotalCountSql,
 } from '#shared/sql-filters'
@@ -76,7 +77,7 @@ export const listParamsOffsetRepo = Effect.fnUntraced(function* (input: ListPara
     keywordFilter(input.keyword, [params.key, params.name]),
   )
   const orderCol = PARAM_SORT_COLUMNS[input.sortBy ?? 'key']
-  const orderExpr = input.sortOrder === 'desc' ? desc(orderCol) : asc(orderCol)
+  const { orderBy, offset } = offsetPageOrder(input, orderCol, params.id)
 
   const entries = yield* db.use((d) =>
     d
@@ -86,9 +87,9 @@ export const listParamsOffsetRepo = Effect.fnUntraced(function* (input: ListPara
       })
       .from(params)
       .where(whereClause)
-      .orderBy(orderExpr, asc(params.id))
+      .orderBy(...orderBy)
       .limit(input.pageSize)
-      .offset((input.page - 1) * input.pageSize),
+      .offset(offset),
   )
 
   return yield* resolveWindowPage(entries, input.page, () =>

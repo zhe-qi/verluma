@@ -9,7 +9,7 @@ export const importsComments = [
     table: '异步数据导入任务表',
     columns: {
       ...baseColumnComments,
-      ...extractSchemaComments(ImportJobSchema),
+      ...extractSchemaComments(ImportJobSchema, { omit: ['columnOrder'] }),
       retiredValidation: '停用列，保留历史记录',
       sourceObjectKey: '上传凭证绑定的源对象键',
       sourceSize: '上传凭证绑定的字节数',
