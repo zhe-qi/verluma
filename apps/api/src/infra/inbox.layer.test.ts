@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { INBOX_CHANNEL_KEY, APPROVAL_INBOX_CHANNEL } from '#shared/approval-bindings'
+import { INBOX_CHANNEL_KEY, APPROVAL_INBOX_CHANNEL } from '#shared/inbox-channel'
 
 import { inboxNotificationValues } from './inbox.layer.ts'
 

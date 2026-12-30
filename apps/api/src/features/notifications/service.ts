@@ -1,7 +1,6 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { APPROVAL_INBOX_CHANNEL } from '#shared/approval-bindings'
 import {
   cachedJson,
   invalidateCacheKeys,
@@ -9,6 +8,7 @@ import {
   unreadSummaryCacheKey,
 } from '#shared/cache'
 import { appError } from '#shared/errors'
+import { APPROVAL_INBOX_CHANNEL } from '#shared/inbox-channel'
 import { CurrentActor } from '#shared/request-context'
 import {
   buildOffsetPage,

@@ -18,11 +18,8 @@ import {
   runTransferStage,
   transferTimedOut,
 } from '#infra/transfer-policy'
-import {
-  ApprovalWithdrawn,
-  lockApprovalBusinessActor,
-  requiresApproval,
-} from '#shared/approval-bindings'
+import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
+import { ApprovalWithdrawn } from '#shared/approval-withdrawn'
 import type { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
 import {
@@ -33,8 +30,8 @@ import {
 import { resolveDataScope } from '#shared/data-scope/plan'
 import { AppError, appError, isAppErrorLike } from '#shared/errors'
 import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
+import { digest } from '#shared/json-digest'
 import { reauthorizeActor } from '#shared/principal-loader'
-import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
 import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import { SseHubService } from '#shared/sse-hub'

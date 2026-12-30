@@ -30,7 +30,7 @@ pnpm verify --changed
 ### 提交前检查
 
 - `pnpm test` 跑根目录 Vitest 配置收集的全部单测。管理台浏览器和端到端测试需要[单独运行](#browser-mode-视觉回归)。
-- `pnpm check` 先检查注册表、类型、lint、格式和未使用代码，再跑根单测。管理台类型检查、类型感知 lint 和 Knip 会等待 Paraglide 的消息文件生成完毕。
+- `pnpm check` 先检查注册表、类型、lint、[运行时依赖图](ai-workflow.md#定位跨文件架构违规)、格式和未使用代码，再跑根单测。管理台类型检查、依赖图、类型感知 lint 和 Knip 会等待 Paraglide 的消息文件生成完毕。
 - `pnpm check:ci` 还会运行 `pnpm agent:check`、数据库 DDL 和 Cedar 校验。它不包含浏览器测试、变异测试或真实模型评估。主 CI 另用 PostgreSQL 18 和 Valkey 检查相关集成场景，并在普通 PR 和主分支推送时扫描新增提交。每周、发布、手动触发、扫描配置变更或无法确定提交范围时扫描完整历史。
 
 如果怀疑某一步复用了旧结果，用 `pnpm exec vp run --dry-run --json check:graph` 查看每个任务的缓存状态。比如改了共享契约，`check:types` 和 `check:admin:types` 都应该重新检查。要排除缓存影响，可用 `pnpm exec vp run --no-cache check:graph` 强制重跑。配置了可选测试服务或启用了负载测试时，全量单测会自动禁用结果缓存。

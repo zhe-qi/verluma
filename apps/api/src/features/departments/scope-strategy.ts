@@ -2,7 +2,6 @@ import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
-import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import type { ScopeStrategy } from '#shared/module-manifest'
 import {
   departmentLeaders,
@@ -14,15 +13,7 @@ import {
   users,
 } from '@verluma/db/schema'
 
-const activeDepartment = and(isNull(departments.deletedAt), eq(departments.status, 'active'))
-
-export function visibleUsers(scope: DataScopePlan) {
-  return and(
-    isNull(users.deletedAt),
-    activeDepartment,
-    toScopeSql(scope, { ownerIdCol: users.id, departmentIdCol: userDepartments.departmentId }),
-  )
-}
+import { activeDepartment, visibleUsers } from './queries.ts'
 
 const principalScopeSql: ScopeStrategy['principalScopeSql'] = (userId) => ({
   // 按适用部门聚合，避免将一项操作的子树串到另一条任职上。

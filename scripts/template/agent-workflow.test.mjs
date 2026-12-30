@@ -46,6 +46,26 @@ const plan = (...files) =>
     domainIndex,
   )
 
+it('定向验证只扫描一次依赖图，全量检查由静态任务图负责', () => {
+  const files = [
+    'apps/api/src/features/users/service.ts',
+    'apps/admin/src/features/system/users/index.tsx',
+    'libs/runtime/src/wide-event.ts',
+  ]
+  for (const file of files) {
+    expect(plan(file).steps).toContainEqual(['arch'])
+  }
+  expect(plan(...files).steps.filter(([cmd]) => cmd === 'arch')).toHaveLength(1)
+  const full = plan(...files, 'pnpm-lock.yaml').steps
+  expect(full).toContainEqual(['check:static'])
+  expect(full).not.toContainEqual(['arch'])
+  expect(plan('docs/testing.md').steps).not.toContainEqual(['arch'])
+  expect(plan('scripts/verify/arch.ts').steps).toContainEqual([
+    'test',
+    'scripts/verify/arch.test.mjs',
+  ])
+})
+
 it('快速验证保留管理台类型和 lint，混合改动与 CI 保留界面测试', () => {
   const page = 'apps/admin/src/features/system/users/index.tsx'
   const button = 'apps/admin/src/components/ui/button.tsx'

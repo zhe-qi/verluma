@@ -7,7 +7,7 @@ const { scripts } = packageJson
 const hasOptionalTests = Object.values(readTestEnv(import.meta.dirname)).some(Boolean)
 
 // TypeScript 7 原生进程读取的源码可能漏出自动跟踪范围。两种工作目录都以仓库根为基准。
-function typecheckCache(app: 'api' | 'admin') {
+function typecheckCache(...apps: ('api' | 'admin')[]) {
   const inputs = [
     'package.json',
     'pnpm-lock.yaml',
@@ -17,7 +17,10 @@ function typecheckCache(app: 'api' | 'admin') {
     '.oxfmtrc.json',
     'libs/*/{package.json,*.ts,src/**}',
     'scripts/**/*.{ts,mjs}',
-    `apps/${app}/{package.json,tsconfig*.json,*.ts,src/**,messages/*.json,project.inlang/*.ts}`,
+    ...apps.map(
+      (app) =>
+        `apps/${app}/{package.json,tsconfig*.json,*.ts,src/**,messages/*.json,project.inlang/*.ts}`,
+    ),
   ]
   return {
     input: [{ auto: true }, ...inputs.map((pattern) => ({ pattern, base: 'workspace' as const }))],
@@ -34,6 +37,7 @@ export default defineConfig({
           'check:types',
           'check:admin:types',
           'check:lint',
+          'check:arch',
           'check:format',
           'check:knip',
         ],
@@ -56,6 +60,11 @@ export default defineConfig({
       'check:lint': {
         command: scripts.lint,
         dependsOn: ['check:messages'],
+      },
+      'check:arch': {
+        command: scripts.arch,
+        dependsOn: ['check:messages'],
+        cache: typecheckCache('api', 'admin'),
       },
       'check:format': {
         command: scripts['format:check'],

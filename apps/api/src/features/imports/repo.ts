@@ -39,7 +39,7 @@ import {
 } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
-import { type prepareUserProvisioning } from '../users/provisioning.ts'
+import type { prepareUserProvisioning } from '../users/provisioning.ts'
 import {
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
   IMPORT_PROTOCOL_VERSION,

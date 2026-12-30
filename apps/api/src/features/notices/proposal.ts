@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 
+import { NOTICE_PROPOSAL_PERMISSIONS } from '#features/proposals/logic'
 import { requiresApproval } from '#shared/approval-bindings'
 import { appError } from '#shared/errors'
 import type { ProposalDiff, ProposedChange } from '@verluma/contract'
@@ -10,7 +11,7 @@ import { updateNotice } from './service.ts'
 
 // 预览仅返回管理台。审批版本还包括受众、类型、置顶等不允许提案修改的字段。
 export const noticeProposal = {
-  permissions: ['notice:read', 'notice:write'] as const,
+  permissions: NOTICE_PROPOSAL_PERMISSIONS,
   preview: Effect.fnUntraced(function* (change: Extract<ProposedChange, { kind: 'notice' }>) {
     const approvalRequired = yield* requiresApproval('notice.publish')
     const row = yield* findNoticeByIdRepo(change.id, true)

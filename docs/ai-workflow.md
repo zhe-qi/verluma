@@ -116,6 +116,25 @@ pnpm verify --changed
 
 想检查整个分支时，用 `pnpm verify --changed --base origin/main --plan` 切换比较起点。还没初始化 Git 的项目可以用 `pnpm verify apps/api/src/features/users/logic.ts` 直接指定文件。多个路径可以一起传，系统会合并各自的检查。例如同时改了用户查询和运行时健康检查，两边的用例都会保留。
 
+### 定位跨文件架构违规
+
+`pnpm arch` 用 [dependency-cruiser](https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md) 解析 API、管理台和工作区库的生产源码。Oxlint 继续检查直接导入和调用。修改公共模块也可能改变其他切片的依赖，因此定向验证仍分析整张图。CI、全量验证和模板装配共用 `check:static` 中的 `check:arch`。
+
+先看规则名和最短示例路径。例如 `logic.ts → proposal.ts → repo.ts`，如果第一步只想读取权限常量，就把常量放在所属切片的纯逻辑模块，让调用方和执行适配器共用它。仅需类型时用 `import type` 或 `export type`。Node 擦除 `import { type T }` 中的类型后仍会加载目标模块，管理台的 Vite 则会移除整个导入。检查按两种运行方式分别建图，跨工作区的依赖方向由 Oxlint 约束。
+
+| 规则                                     | 检查范围与处理方式                                                                                                    |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `logic-no-io`                            | API 的 `logic.ts` 和 `ai.logic.ts` 不得沿运行时依赖到达数据库、基础设施、服务、仓储、路由或任务等。改为接收普通数据。 |
+| `repo-no-effects`                        | 仓储不得通过辅助模块加载服务、路由、鉴权或其他基础设施。到达数据库端口或生成的数据范围策略入口时停止沿该路径追踪。    |
+| `private-repo`、`shared-no-feature-io`   | 限制解析后的直接依赖，包括转发。仓储仅供本切片使用。共享模块不直接加载切片的仓储、服务、路由和任务。                  |
+| `router-no-storage`、`service-no-router` | 路由不直接使用仓储和数据库。服务不能反向依赖路由。服务可获取 `DbService` 管理事务，也可经仓储访问数据库。             |
+| `no-static-cycle`                        | 阻断同步加载循环，生成入口同样检查。含动态导入的循环需复核加载时机，特别是顶层等待。                                  |
+| `no-unresolved`                          | 检查运行时依赖解析。先核对包的 imports、exports 和路径大小写，再检查安装与生成物。                                    |
+
+默认按规则、源文件和第一跳分组。`pnpm arch --json` 输出全部 `findings`，每条含 `rule`、`path` 和 `advice`。可达性检查为每对起点和目标保留一条路径，修复后重新检查其余路径。退出码 0 表示通过，1 表示违规，2 表示检查未完成。
+
+保留字面量 `import()`，不推断运行时拼接的模块名、函数实际执行分支或第三方包内部依赖。模块只要在加载时引入副作用层，即使只使用其中的常量也会报告。仅凭公共函数使用了 `node:path`、Effect 的纯工具或其他切片的纯计算，不能判定它有副作用。新增阻断条件时先补合法反例。类型解析由 TypeScript 检查。变更[规则和报告](../scripts/verify/arch.ts)后用 `pnpm test scripts/verify/arch.test.mjs` 运行隔离工程正反例。
+
 ### 复核新增的规则豁免
 
 `pnpm verify --changed --plan --json` 的 `debt` 比较当前文件和 Git 基线中的真实注释。范围随显式路径或 `--changed` 变化。报告识别 TypeScript 忽略指令、ESLint 和 Oxlint 禁用指令、格式化忽略指令。它不改变验证退出码。

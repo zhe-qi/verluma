@@ -47,6 +47,7 @@ const testRequirements = {
   // `resolveDataScope()` 不再读全局安装开关，因此这两份文件在所有矩阵场景里都保留。
   'apps/api/src/testing/ai-quota-scripts.ts': ['ai'],
   'apps/api/src/testing/ai-department-fixture.ts': ['ai', 'departments', 'exports'],
+  'apps/api/src/testing/http-routers.ts': ['exports'],
   'apps/api/src/testing/user-membership.ts': ['departments'],
   'libs/authz/src/ai-actions.test.ts': ['ai'],
   'libs/contract/src/contracts.test.ts': [
@@ -176,6 +177,12 @@ export function anyOfModules(path) {
   if (file === 'libs/db/src/migrated-test-db.ts') {
     return ['external', 'exports']
   }
+  if (file === 'apps/api/src/shared/spreadsheet-formats.ts') {
+    return ['exports', 'imports']
+  }
+  if (file === 'apps/api/src/shared/approval-withdrawn.ts') {
+    return ['approvals', 'exports']
+  }
   if (sharedSkillFiles.includes(file)) {
     return ['ai', 'external']
   }
@@ -188,6 +195,7 @@ export function anyOfModules(path) {
       'apps/api/src/features/notices/proposal.ts',
       'apps/api/src/features/users/queries.ts',
       'apps/api/src/shared/agent-query.ts',
+      'apps/api/src/shared/proposal-digest.ts',
       'apps/admin/src/features/proposals/**',
       'libs/contract/src/domains/proposals/**',
       'libs/db/src/schema/proposals*.ts',
@@ -196,7 +204,7 @@ export function anyOfModules(path) {
     return ['ai', 'external']
   }
   if (
-    ['apps/api/src/shared/controlled-export.ts', 'apps/api/src/shared/proposal-digest.ts'].includes(
+    ['apps/api/src/shared/controlled-export.ts', 'apps/api/src/shared/json-digest.ts'].includes(
       file,
     )
   ) {

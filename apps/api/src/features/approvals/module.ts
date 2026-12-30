@@ -1,7 +1,7 @@
 import { Effect, Layer } from 'effect'
 
 import { CurrentTx, DbService } from '#infra/db.layer'
-import { ApprovalWithdrawn } from '#shared/approval-bindings'
+import { ApprovalWithdrawn } from '#shared/approval-withdrawn'
 import { ModuleRegistry, type ModuleManifest } from '#shared/module-manifest'
 import { approvalBusinessExecutions } from '@verluma/db/schema'
 

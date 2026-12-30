@@ -10,6 +10,7 @@
 - 标识符、路径、环境变量和提交前缀用英文。注释、文档、错误提示、Scalar 说明、PG 注释和默认文案用简体中文。
 - 编写 Effect 前先安装依赖并完整阅读 `apps/api/node_modules/effect/AGENTS.md`。事务、补偿和并发见[后端写入与中断](docs/ai-workflow.md#后端写入与中断)。
 - 遵循 `.oxlintrc.json` 中的 `verluma/*` 架构规则：后端禁止裸 `new Date()` / `Temporal.Now`、`Effect.gen` 内 `try/catch`。保持 `logic.ts` / `service.ts` / `repo.ts` 分层边界。完整映射联合类型时用穷举 `switch` 或 `match(...).exhaustive()`。
+- [依赖图检查](docs/ai-workflow.md#定位跨文件架构违规)覆盖重新导出、函数包装和字面量动态导入。纯逻辑只用类型时写 `import type`。用 `pnpm run arch` 定位首跳，`pnpm run arch --json` 查看完整诊断。验证计划已含 `arch` 或 `check:static` 时不必另跑。
 - 高精度计算统一直接使用 `effect/BigDecimal`，不做二次封装。优先从十进制字符串或 `bigint` 构造，避免用 `number` 做中间运算。除法和舍入须明确业务精度与舍入规则。
 - 符号引用和重命名用本地 TypeScript MCP，批量语法迁移用 `pnpm run codemod`。
 

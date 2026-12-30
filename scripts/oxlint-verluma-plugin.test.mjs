@@ -375,6 +375,8 @@ it('任务状态写入同时检查旧状态、返回行及结果消费', async (
 it('纯逻辑禁止经相对路径、动态导入或全局函数直接执行副作用', async () => {
   const rule = 'verluma(no-io-in-logic)'
   const examples = [
+    ["import type { DrizzleDb } from '#infra/db.layer'"],
+    ['export type Db = DrizzleDb'],
     ["import { client } from '../../infra/redis.layer.ts'", rule],
     ["export const load = () => import('./repo.ts')", rule],
     ['export const run = () => fetch(client.url)', rule],

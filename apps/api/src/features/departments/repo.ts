@@ -26,7 +26,7 @@ import {
   users,
 } from '@verluma/db/schema'
 
-import { visibleUsers } from './scope-strategy.ts'
+import { visibleUsers } from './queries.ts'
 
 // 在每个部门内聚合，保证负责人数量不会改变分页或树节点个数。
 const leaders = sql<Department['leaders']>`coalesce((

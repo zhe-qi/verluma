@@ -8,11 +8,13 @@ export const projectedFiles = [
   'apps/api/vite.config.ts',
   'apps/api/src/features/proposals/service.ts',
   'apps/api/src/features/roles/agent.ts',
+  'apps/api/src/infra/audit.layer.ts',
   'apps/api/src/shared/agent-query.ts',
   'apps/api/src/shared/principal-loader.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/src/app/modules/exports.installed.ts',
+  'apps/admin/src/features/settings/two-factor-dialogs.tsx',
   'libs/csv/package.json',
   'Dockerfile',
   'apps/admin/Dockerfile',
@@ -82,9 +84,11 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'apps/api/vite.config.ts':
     case 'apps/api/src/features/proposals/service.ts':
     case 'apps/api/src/features/roles/agent.ts':
+    case 'apps/api/src/infra/audit.layer.ts':
     case 'apps/api/src/shared/agent-query.ts':
     case 'apps/api/src/shared/principal-loader.ts':
     case 'apps/admin/src/app/modules/exports.installed.ts':
+    case 'apps/admin/src/features/settings/two-factor-dialogs.tsx':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':
     case 'scripts/deploy/bundle.mjs':

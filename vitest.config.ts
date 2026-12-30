@@ -21,6 +21,7 @@ export default defineConfig(() => ({
       'scripts/ai/ai-eval.test.mjs',
       'scripts/ai/ai-eval-dialogues.test.mjs',
       'scripts/oxlint-verluma-plugin.test.mjs',
+      'scripts/verify/arch.test.mjs',
       'libs/*/src/**/*.test.ts',
       'apps/api/dev/**/*.test.ts',
       'apps/api/src/**/*.test.ts',

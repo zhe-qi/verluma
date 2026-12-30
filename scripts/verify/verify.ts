@@ -202,6 +202,9 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
   if (assembly || global || db || contracts || changes.some((c) => c.status === 'D')) {
     steps.push(['check:static'])
   } else {
+    if (touches(/^(?:apps\/(?:api|admin)|libs\/[^/]+)\/src\/|^scripts\/verify\/arch\./)) {
+      steps.push(['arch'])
+    }
     if (admin) {
       steps.push(['exec', 'vp', 'run', 'check:admin:types'])
     }
@@ -243,6 +246,9 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     }
   }
   extraTests.forEach(addTest)
+  if (has(/^scripts\/verify\/arch\.ts$/)) {
+    addTest('scripts/verify/arch.test.mjs')
+  }
   if (has(manifest)) {
     for (const file of [
       'apps/api/src/features/slices.test.ts',

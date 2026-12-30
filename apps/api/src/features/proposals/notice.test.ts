@@ -7,6 +7,7 @@ import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterEach, beforeAll, beforeEach, describe, vi } from 'vitest'
 
+import { noticeProposal } from '#features/notices/proposal'
 import { noticeVersion } from '#features/notices/queries'
 import { createNotice, getNoticeById, updateNotice } from '#features/notices/service'
 import { AuditService } from '#infra/audit.layer'
@@ -28,6 +29,7 @@ import { ALL_PERMISSIONS } from '@verluma/contract/permissions'
 import { auditLogs, notices, proposals, roles, userRoles, users } from '@verluma/db/schema'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
+import { requiredActions } from './logic.ts'
 import { DelegationCheck } from './ports.ts'
 import { listProposals, proposalCapabilities, propose, reviewProposal } from './service.ts'
 
@@ -157,6 +159,14 @@ function decide(
 ) {
   return reviewProposal(id, { id, digest, version, decision: { action } })
 }
+
+it('公告提案发起和复核保留读写权限顺序，追加助手权限不污染后续请求', () => {
+  assert.deepEqual(noticeProposal.permissions, ['notice:read', 'notice:write'])
+  const actions = requiredActions('notice', false)
+  assert.deepEqual(actions, [...noticeProposal.permissions])
+  actions.push('ai:use')
+  assert.deepEqual(requiredActions('notice', true), ['notice:read', 'notice:write'])
+})
 
 const url = process.env['VERLUMA_PROPOSAL_TEST_DATABASE_URL']
 describe('修改已有公告草稿', () => {

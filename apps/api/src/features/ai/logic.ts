@@ -1,7 +1,7 @@
 import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { type AiPageCapability } from '#shared/ai/capabilities'
+import type { AiPageCapability } from '#shared/ai/capabilities'
 import { isScopeSubsumedBy, redactAiFields } from '#shared/ai/snapshot-projection'
 import { type DataScopePlan } from '#shared/data-scope/plan'
 import { createRowMapper } from '#shared/row-types'

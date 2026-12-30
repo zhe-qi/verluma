@@ -198,6 +198,9 @@ function createImportGuardRule(filePattern, forbiddenImports) {
         return {}
       }
       function checkImport(node) {
+        if (node.importKind === 'type' && forbiddenImports === LOGIC_FORBIDDEN_IMPORTS) {
+          return
+        }
         const source = node.source.value
         if (typeof source !== 'string') {
           return

@@ -35,7 +35,7 @@ export const CurrentAuditLogCollector = Context.Reference<string[] | undefined>(
 )
 
 /** 仅在同一写入批次内收集外发事件。所有审计行仍在原事务内逐条落库。 */
-export function createAuditDrainBatch() {
+function createAuditDrainBatch() {
   const rows: (typeof auditLogs.$inferSelect)[] = []
   let flush: Effect.Effect<void> | undefined
   return {
@@ -116,3 +116,6 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
     }),
   )
 }
+// module:enterprise-identity
+export { createAuditDrainBatch }
+// endmodule

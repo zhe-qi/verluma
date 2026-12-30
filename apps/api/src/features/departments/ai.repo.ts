@@ -7,7 +7,7 @@ import { resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import type { ListUsersInput } from '@verluma/contract'
 import { departments, userDepartments, users } from '@verluma/db/schema'
 
-import { visibleUsers } from './scope-strategy.ts'
+import { visibleUsers } from './queries.ts'
 
 export type DepartmentPage = Pick<ListUsersInput, 'page' | 'pageSize'>
 export type MemberPage = DepartmentPage & Pick<ListUsersInput, 'status'> & { departmentId: string }

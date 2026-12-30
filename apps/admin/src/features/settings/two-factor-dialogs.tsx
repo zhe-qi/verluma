@@ -49,7 +49,7 @@ async function copyText(text: string, label: string) {
   }
 }
 
-export function RecoveryCodes({
+function RecoveryCodes({
   codes,
   hint,
 }: {
@@ -498,3 +498,6 @@ export function RegenerateRecoveryCodesDialog({ onClose }: { readonly onClose: (
     </Dialog>
   )
 }
+// module:enterprise-identity
+export { RecoveryCodes }
+// endmodule

@@ -1,19 +1,14 @@
-import { and, asc, eq, isNull, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, isNull, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
-import { Context, Effect, Option } from 'effect'
+import { Effect, Option } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import type { Permission } from '@verluma/contract/permissions'
-import { roles, userNotifications, userRoles, users } from '@verluma/db/schema'
+import { roles, userRoles, users } from '@verluma/db/schema'
 
 import type { AppError } from './errors.ts'
 import { ModuleRegistry, type CoreRouterServices } from './module-manifest.ts'
 import { reauthorizeLockedActor } from './principal-loader.ts'
-
-/** 仅已撤回的审批允许取消其绑定业务。模块裁剪后不能推定存量申请已撤回。 */
-export const ApprovalWithdrawn = Context.Reference<
-  (instanceId: string) => Effect.Effect<boolean, AppError, DbService>
->('@verluma/api/ApprovalWithdrawn', { defaultValue: () => () => Effect.succeed(false) })
 
 export interface ApprovalBusinessRegistration {
   readonly businessType: string
@@ -88,13 +83,3 @@ export const requiresApproval = Effect.fnUntraced(function* (businessType: strin
   const policy = Option.getOrUndefined(registry)?.approvalRequirement
   return policy ? yield* policy(businessType) : false
 })
-
-export const INBOX_CHANNEL_KEY = '_inboxChannel'
-export const APPROVAL_INBOX_CHANNEL = 'approval'
-
-export function inboxChannelFilter(channel: 'default' | typeof APPROVAL_INBOX_CHANNEL = 'default') {
-  const storedChannel = sql`${userNotifications.meta}->>${INBOX_CHANNEL_KEY}`
-  return channel === APPROVAL_INBOX_CHANNEL
-    ? sql`${storedChannel} = ${APPROVAL_INBOX_CHANNEL}`
-    : sql`${storedChannel} is distinct from ${APPROVAL_INBOX_CHANNEL}`
-}

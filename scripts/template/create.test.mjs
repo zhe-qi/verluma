@@ -368,6 +368,37 @@ it('数据库核心、公告和并发测试始终交付，导入导出和 AI 的
   ])
 })
 
+it('表格、审批撤回和摘要按实际消费者交付，升级补丁与新建工程一致', () => {
+  const transfers = [
+    'apps/api/src/shared/spreadsheet-formats.ts',
+    'apps/api/src/testing/http-routers.ts',
+  ]
+  const withdrawn = 'apps/api/src/shared/approval-withdrawn.ts'
+  const digest = 'apps/api/src/shared/json-digest.ts'
+  const proposal = 'apps/api/src/shared/proposal-digest.ts'
+  const files = [...transfers, withdrawn, digest, proposal]
+  const changes = files.map((path) => ({ path, before: null, after: describeTemplateFile(path) }))
+  for (const ids of [
+    [],
+    ['ai', 'departments'],
+    ['external'],
+    ['approvals'],
+    ['exports', 'imports'],
+    fullModules,
+  ]) {
+    const selected = new Set(ids)
+    const proposals = selected.has('ai') || selected.has('external')
+    const expected = new Set([
+      ...(selected.has('exports') ? transfers : []),
+      ...(selected.has('approvals') || selected.has('exports') ? [withdrawn] : []),
+      ...(proposals || selected.has('exports') ? [digest] : []),
+      ...(proposals ? [proposal] : []),
+    ])
+    expect(new Set(selectTemplateFiles(files, selected))).toEqual(expected)
+    expect(fixFiles({ commits: [{ files: changes }] }, selected).paths).toEqual(expected)
+  }
+})
+
 it('独立模块分别验收，跨域能力须在同一份派生工程验收', () => {
   const changes = [
     'apps/api/src/features/departments/service.ts',
@@ -1037,15 +1068,28 @@ it('共享代码只为实际安装的入口导出辅助函数和类型', async (
     ['apps/api/src/shared/agent-query.ts', 'aiPaginationShape', 'ai'],
     ['apps/api/src/shared/agent-query.ts', 'PublishQuery', 'external'],
     ['apps/api/src/shared/principal-loader.ts', 'reauthorizeActor', 'exports'],
+    ['apps/api/src/infra/audit.layer.ts', 'createAuditDrainBatch', 'enterprise-identity'],
+    [
+      'apps/admin/src/features/settings/two-factor-dialogs.tsx',
+      'RecoveryCodes',
+      'enterprise-identity',
+    ],
   ]
   await Promise.all(
     helpers.map(async ([path, name, consumer]) => {
       const content = await readFile(join(root, path))
-      for (const ids of [[], ['ai'], ['external'], ['ai', 'external'], ['exports', 'imports']]) {
+      for (const ids of [
+        [],
+        ['ai'],
+        ['external'],
+        ['ai', 'external'],
+        ['exports', 'imports'],
+        fullModules,
+      ]) {
         const source = projectTemplateFile(path, content, new Set(ids)).toString()
         const exported = source
           .split('\n')
-          .some((line) => line.startsWith('export ') && line.includes(name))
+          .some((line) => line.startsWith('export ') && line.split(/\W+/).includes(name))
         expect(exported).toBe(ids.includes(consumer))
         expect(source).toContain(name)
       }

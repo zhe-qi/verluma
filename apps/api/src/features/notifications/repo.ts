@@ -2,12 +2,19 @@ import { and, asc, count, desc, eq, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
-import { inboxChannelFilter } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
+import { APPROVAL_INBOX_CHANNEL, INBOX_CHANNEL_KEY } from '#shared/inbox-channel'
 import { buildVisibleNoticeWhere, type NoticeVisibilityContext } from '#shared/notice-visibility'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { type ListInboxNoticesInput, type ListNotificationsInput } from '@verluma/contract'
 import { noticeReads, notices, userNotifications, users } from '@verluma/db/schema'
+
+function inboxChannelFilter(channel: 'default' | typeof APPROVAL_INBOX_CHANNEL = 'default') {
+  const storedChannel = sql`${userNotifications.meta}->>${INBOX_CHANNEL_KEY}`
+  return channel === APPROVAL_INBOX_CHANNEL
+    ? sql`${storedChannel} = ${APPROVAL_INBOX_CHANNEL}`
+    : sql`${storedChannel} is distinct from ${APPROVAL_INBOX_CHANNEL}`
+}
 
 /** 两类未读数使用同一条语句的快照，各自按接收人或公告受众过滤。 */
 export const getUnreadCountsRepo = Effect.fnUntraced(function* (ctx: NoticeVisibilityContext) {

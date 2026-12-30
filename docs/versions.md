@@ -12,6 +12,7 @@
 | :----------------------------------------------------- | :------------------------------- | :------------------------------------------------------------------------------------------------------------------------------ |
 | Node.js / pnpm                                         | `>=26`（Active LTS） / `12.31.0` | 直接使用内置 `Temporal`。Node.js 运行 TypeScript 时移除类型标注，脚本须满足 `erasableSyntaxOnly: true`                          |
 | `typescript`                                           | `7.1.2`                          | 用 Go 编写的原生编译器执行 `tsc --noEmit`，注册表和 lint 使用 `typescript/ast` 及 `typescript/async`、`typescript/sync`         |
+| `dependency-cruiser`                                   | `18.9.1`                         | `pnpm arch` 检查运行时传递依赖、同步循环和无法解析的导入                                                                        |
 | `vite-plus`                                            | `1.12.0`                         | 用 `vp run`、`vp lint`、`vp fmt` 和 `vp test`。内置 Oxlint `1.99`、Oxfmt `0.84`、tsrs `7.1.0`、tsdown `0.23.11` 和 Vite `8.4.5` |
 | `vitest` / `@vitest/browser-playwright` / `@vitest/ui` | `5.1.2`                          | 根单测和管理台 Browser Mode 分开运行                                                                                            |
 | `playwright` / `@playwright/test`                      | `1.66.1`                         | 浏览器与测试包保持版本匹配，见[测试指南](testing.md#browser-mode-视觉回归)                                                      |

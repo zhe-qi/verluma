@@ -1,9 +1,9 @@
 import { Context, Effect, Layer, Option } from 'effect'
 
-import { APPROVAL_INBOX_CHANNEL, INBOX_CHANNEL_KEY } from '#shared/approval-bindings'
 import { invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { currentInstant } from '#shared/current-instant'
 import { type AppError } from '#shared/errors'
+import { APPROVAL_INBOX_CHANNEL, INBOX_CHANNEL_KEY } from '#shared/inbox-channel'
 import { requireReturningRow } from '#shared/sql-filters'
 import { SseHubService } from '#shared/sse-hub'
 import { type NotificationCategory } from '@verluma/contract/enums'
