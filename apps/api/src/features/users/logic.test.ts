@@ -147,6 +147,10 @@ describe('users 纯函数核心', () => {
       kind: 'deny',
       why: '修改本人密码请使用个人密码修改入口',
     })
+    expect(evaluateUserSelfMutation(superAdmin, 'u-1', { kind: 'remove' })).toEqual({
+      kind: 'deny',
+      why: '禁止删除当前登录账号自身',
+    })
     expect(evaluateUserSelfMutation(deptAdmin, 'u-3', { kind: 'reset_password' })).toEqual({
       kind: 'allow',
     })
@@ -207,11 +211,23 @@ describe('users 纯函数核心', () => {
     expect(shouldInvalidateAuthzCacheOnUserUpdate({})).toBe(false)
     expect(shouldInvalidateAuthzCacheOnUserUpdate({ status: 'disabled' })).toBe(true)
     expect(shouldInvalidateAuthzCacheOnUserUpdate({ departmentId: null })).toBe(true)
+    expect(
+      shouldInvalidateAuthzCacheOnUserUpdate({ addDepartmentIds: [BASE_USER.departmentId!] }),
+    ).toBe(true)
+    expect(
+      shouldInvalidateAuthzCacheOnUserUpdate({ removeDepartmentIds: [BASE_USER.departmentId!] }),
+    ).toBe(true)
+    expect(shouldInvalidateAuthzCacheOnUserUpdate({ username: 'renamed' })).toBe(true)
     expect(shouldInvalidateAuthzCacheOnUserUpdate({ name: '新昵称' })).toBe(true)
     expect(shouldInvalidateAuthzCacheOnUserUpdate({ email: 'new@verluma.dev' })).toBe(true)
   })
 
   it('evaluateSuperAdminDisableGuard 仅在扣减后启用超管归零时拒绝', () => {
+    // 当前没有启用超管时，禁用普通用户不应被误判为停用最后一名超管。
+    expect(
+      evaluateSuperAdminDisableGuard({ activeSuperAdminIds: [], disablingUserIds: ['member-x'] }),
+    ).toEqual({ kind: 'allow' })
+
     // 仍有两名启用超管时禁用其一，剩余 1 名，放行
     expect(
       evaluateSuperAdminDisableGuard({

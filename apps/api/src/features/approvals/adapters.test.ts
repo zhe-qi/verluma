@@ -192,7 +192,7 @@ describe('审批示例与站内信集成', () => {
   let harness: PgliteTestHarness
 
   beforeAll(async () => {
-    harness = await createPgliteTestHarness()
+    harness = await createPgliteTestHarness({ rollbackIsolationLevel: 'repeatable read' })
     await Effect.runPromise(
       Effect.gen(function* () {
         const db = yield* DbService

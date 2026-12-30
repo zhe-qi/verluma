@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm'
 import {
   check,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -86,6 +87,7 @@ export const aiConversations = pgTable(
       .on(table.userId, table.lastMessageAt.desc())
       .where(sql`${table.deletedAt} IS NULL`),
     index('ai_conversations_dept_created_idx').on(table.departmentId, table.createdAt.desc()),
+    index('ai_conversations_retention_idx').on(table.lastMessageAt, table.id),
     index('ai_conversations_created_at_idx').on(table.createdAt.desc()),
   ],
 )
@@ -118,6 +120,7 @@ export const aiMessages = pgTable(
     check('ai_messages_input_tokens_non_negative', sql`${table.inputTokens} >= 0`),
     check('ai_messages_output_tokens_non_negative', sql`${table.outputTokens} >= 0`),
     check('ai_messages_latency_ms_non_negative', sql`${table.latencyMs} >= 0`),
+    unique('ai_messages_owner_uq').on(table.conversationId, table.id),
     unique('ai_messages_conversation_sequence_uq').on(table.conversationId, table.sequence),
     index('ai_messages_trace_id_idx').on(table.traceId),
     index('ai_messages_dept_created_idx').on(table.departmentId, table.createdAt.desc()),
@@ -160,6 +163,11 @@ export const aiToolExecutions = pgTable(
     updatedAt: baseColumns.updatedAt,
   },
   (table) => [
+    foreignKey({
+      name: 'ai_tool_executions_message_owner_fk',
+      columns: [table.conversationId, table.messageId],
+      foreignColumns: [aiMessages.conversationId, aiMessages.id],
+    }),
     check('ai_tool_executions_duration_ms_non_negative', sql`${table.durationMs} >= 0`),
     unique('ai_tool_executions_conversation_tool_call_uq').on(
       table.conversationId,

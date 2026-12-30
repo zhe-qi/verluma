@@ -45,3 +45,28 @@ it('导出任务移除旧范围列，导入任务要求提供 ETag 或对象版�
     constraint,
   })
 }, 10_000)
+
+it('新协议拒绝非法阶段、负进度和缺失完成时间的终态', async () => {
+  const pg = getPg()
+  await pg.exec(`
+ insert into "user"(name,username) values ('测试','fixture');
+ insert into import_jobs(owner_id,job_type,source_etag,source_object_key,original_filename,protocol_version)
+ select id,'users','v','key','file',1 from "user";
+ insert into export_jobs(owner_id,job_type,protocol_version) select id,'users',1 from "user";
+ `)
+  const checkJob = async (table: string) => {
+    await Promise.all(
+      ["stage='unknown'", 'attempts=-1', "status='succeeded',stage='done'"].map(async (patch) => {
+        await expect(pg.exec(`update ${table} set ${patch}`)).rejects.toMatchObject({
+          code: '23514',
+        })
+      }),
+    )
+    await pg.exec(`update ${table} set status='succeeded',stage='done',completed_at=now()`)
+  }
+  await checkJob('import_jobs')
+  await checkJob('export_jobs')
+  await expect(pg.exec('update import_jobs set checkpoint=-1')).rejects.toMatchObject({
+    code: '23514',
+  })
+})

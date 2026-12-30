@@ -1,4 +1,3 @@
-import { normalizeTabKey } from '@/app/routing/route-tabs'
 import type { AiListSearchProps } from '@/config/ai-search'
 import { readListSearch } from '@/lib/list-search'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
@@ -10,6 +9,7 @@ import { OffsetPaginationMetaSchema } from '@verluma/contract'
 
 import { AdminAiPathnameSchema, type AiNavigationPath } from './navigation'
 import { AI_KEYWORD_SEARCH_PATHNAMES, AI_STATUS_SEARCH_PATHNAMES } from './navigation.gen'
+import { useAiPageKey } from './use-ai-page-key'
 
 const paginated = z.object({ pagination: OffsetPaginationMetaSchema.optional() })
 
@@ -42,7 +42,7 @@ export function useAiListSearch(
   query?: AiListSearchProps['query'],
   blocked?: boolean,
 ) {
-  const currentPath = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
+  const currentPath = useAiPageKey()
   const search = useLocation({ select: (location) => location.search })
   const activationId = useLocation({ select: (location) => location.state.aiActivationId })
   const { keyword, status, view, page, pageSize } = readListSearch(search)

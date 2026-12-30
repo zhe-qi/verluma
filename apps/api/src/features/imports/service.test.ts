@@ -55,6 +55,7 @@ import { prepareUserProvisioning } from '../users/provisioning.ts'
 import { USER_IMPORT_HEADERS } from './logic.ts'
 import { moduleManifest } from './module.ts'
 import {
+  pruneImportRecordsRepo,
   claimImportJobAtomicRepo,
   updateImportJobRepo,
   commitImportRowRepo,
@@ -1744,6 +1745,62 @@ describe('imports 服务失败路径与内容校验回归', () => {
     expect(sse.events.some((event) => event.event === 'import.failed')).toBe(false)
   })
 
+  effectIt.effect('终态明细仅保留当前问题行，重复巡检跳过已裁剪任务', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const now = yield* currentInstant
+          const old = now.subtract({ hours: 48 })
+          const cutoff = now.subtract({ hours: 24 })
+          const validationId = randomUUID()
+          const [job] = yield* db.use((d) =>
+            d
+              .insert(importJobs)
+              .values({
+                ...moduleJobInput,
+                status: 'partial_failed',
+                completedAt: old,
+                validationId,
+              })
+              .returning({ id: importJobs.id }),
+          )
+          const row = {
+            jobId: job!.id,
+            validationId,
+            createdAt: old,
+            sheet: '用户',
+            line: 2,
+            accepted: false,
+            code: 'invalid',
+          }
+          yield* db.use((d) =>
+            d.insert(importRecords).values([
+              { ...row, ordinal: 1 },
+              { ...row, ordinal: 2, accepted: true, code: null },
+              { ...row, ordinal: 3, validationId: randomUUID() },
+            ]),
+          )
+          assert.strictEqual(yield* pruneImportRecordsRepo(cutoff), 2)
+          assert.strictEqual(yield* pruneImportRecordsRepo(cutoff), 0)
+          assert.deepEqual(
+            yield* db.use((d) =>
+              d
+                .select({ ordinal: importRecords.ordinal })
+                .from(importRecords)
+                .where(eq(importRecords.jobId, job!.id)),
+            ),
+            [{ ordinal: 1 }],
+          )
+          const [updated] = yield* db.use((d) =>
+            d.select().from(importJobs).where(eq(importJobs.id, job!.id)),
+          )
+          assert.isOk(updated?.recordsPrunedAt)
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
   effectIt.effect('定时清理只删除超过保留期的终态任务并为对应产物入队', () =>
     harness
       .runInRollbackTx(() =>
@@ -1777,8 +1834,8 @@ describe('imports 服务失败路径与内容校验回归', () => {
                   completedAt: old,
                   errorResourceId: artifact!.id,
                 },
-                { ...moduleJobInput, status: 'succeeded', completedAt: cutoff },
-                { ...moduleJobInput, status: 'running', completedAt: old },
+                { ...moduleJobInput, stage: 'done', status: 'succeeded', completedAt: cutoff },
+                { ...moduleJobInput, status: 'running', stage: 'commit' },
               ])
               .returning({ id: importJobs.id }),
           )
@@ -1862,14 +1919,56 @@ describe('imports 服务失败路径与内容校验回归', () => {
           }
           yield* db.use((d) =>
             d.insert(importJobs).values([
-              { ...moduleJobInput, status: 'partial_failed', createdAt: at(999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(1_000) },
-              { ...moduleJobInput, status: 'partial_failed', createdAt: at(2_999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(3_000) },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'partial_failed',
+                completedAt: at(999),
+                createdAt: at(999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(1_000),
+                createdAt: at(1_000),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'partial_failed',
+                completedAt: at(2_999),
+                createdAt: at(2_999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(3_000),
+                createdAt: at(3_000),
+              },
               { ...moduleJobInput, status: 'running', createdAt: at(3_999) },
-              { ...moduleJobInput, status: 'partial_failed', createdAt: at(4_000) },
-              { ...moduleJobInput, status: 'partial_failed', createdAt: at(4_999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(5_000) },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'partial_failed',
+                completedAt: at(4_000),
+                createdAt: at(4_000),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'partial_failed',
+                completedAt: at(4_999),
+                createdAt: at(4_999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(5_000),
+                createdAt: at(5_000),
+              },
             ]),
           )
           const rows = yield* moduleManifest.contributes.dashboardMetrics.asyncTasks(window)

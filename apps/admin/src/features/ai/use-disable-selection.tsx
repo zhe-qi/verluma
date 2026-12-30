@@ -15,7 +15,6 @@ import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
-import { useLocation } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
@@ -27,6 +26,7 @@ import {
 } from '@verluma/contract'
 
 import { createPageRegistry } from './page-registry'
+import { useAiPageKey } from './use-ai-page-key'
 
 type Task = z.output<typeof DisableSelectionHandoffSchema>
 type Page = {
@@ -103,7 +103,7 @@ function previousTask(key: string) {
 
 export function useDisableSelection(ids: readonly string[], blocked: boolean) {
   const actor = useAuthStore((state) => state.auth.user)
-  const pathname = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
+  const pathname = useAiPageKey()
   const allowed =
     actor &&
     !actor.mustChangePassword &&

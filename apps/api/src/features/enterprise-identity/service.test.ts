@@ -7,11 +7,16 @@ import { Effect, Layer } from 'effect'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { updateDepartment } from '#features/departments/service'
-import { assignUserRoles, updateUser } from '#features/users/service'
+import { assignUserRoles, removeUser, updateUser } from '#features/users/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
+import {
+  LogDrainService,
+  DEFAULT_LOG_DRAIN_SOURCE,
+  type SecurityLogEvent,
+} from '#infra/log-drain.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
 import { canAccessRow, resolveDataScope } from '#shared/data-scope/plan'
@@ -91,6 +96,19 @@ describe('企业身份预览、授权与撤权', () => {
   }, 60000)
   for (const platform of ['dingtalk', 'feishu', 'wecom'] as const) {
     it(`${platform} 从跨部门入职到离职`, async () => {
+      const deliveries: (readonly SecurityLogEvent[])[] = []
+      const drain = LogDrainService.layerLive({
+        source: DEFAULT_LOG_DRAIN_SOURCE,
+        adapters: [
+          {
+            name: 'test',
+            deliver: (events) =>
+              Effect.sync(() => {
+                deliveries.push(events)
+              }),
+          },
+        ],
+      })
       const runLifecycle = Effect.gen(function* () {
         const db = yield* DbService
         const actor = yield* loadPrincipalFromDb(ids.userSuperAdmin, true)
@@ -792,13 +810,17 @@ describe('企业身份预览、授权与撤权', () => {
                 ENTERPRISE_SYNC_BATCH_SIZE: 1,
               })),
               Effect.provideService(AuditService, {
-                record: (resource, details) =>
+                record: (resource, details, batch) =>
                   ++writes === 2
                     ? Effect.fail(appError('INTERNAL_SERVER_ERROR'))
-                    : audit.record(resource, details),
+                    : audit.record(resource, details, batch),
               }),
             )
+          deliveries.length = 0
           const broken = yield* interruptSecond(localMapping)
+          expect(
+            deliveries.flat().filter((event) => event.action === 'user:assign-roles'),
+          ).toHaveLength(1)
           expect(broken.state).toBe('blocked')
           const run = withCurrentTenant(
             db.use((d) =>
@@ -959,7 +981,15 @@ describe('企业身份预览、授权与撤权', () => {
           expect((yield* loadPrincipalFromDb(moved.userId, true))?.departmentIds).toEqual([
             ids.deptRd,
           ])
+          deliveries.length = 0
           const rejoinA = yield* confirm({ ...localMapping, reactivate: ['a'] }, plusTwo)
+          const assignments = deliveries.filter((batch) =>
+            batch.some((event) => event.action === 'user:assign-roles'),
+          )
+          expect(assignments).toHaveLength(1)
+          expect(assignments[0]!.map((event) => event.target?.id)).toEqual(
+            complete.filter((item) => item.subjectId !== 'linked').map((item) => item.userId),
+          )
           expect(rejoinA).toMatchObject({
             state: 'applied',
             summary: expect.arrayContaining([
@@ -1139,6 +1169,12 @@ describe('企业身份预览、授权与撤权', () => {
             }),
           )
           expect(cancelled).toBe(true)
+          // 删除不自动转移企业身份，管理员仍可通过预览和确认释放旧绑定。
+          yield* removeUser(first.userId)
+
+          const detachDeleted = { ...cleared, excluded: ['a'] }
+          expect((yield* confirm(detachDeleted, plusTwo)).state).toBe('applied')
+          expect((yield* bindings).map((b) => b.subjectId)).toEqual(['b', 'employee-1', 'linked'])
         }).pipe(
           Effect.provideService(CurrentActor, actor),
           Effect.provideService(CurrentRequestContext, ctx),
@@ -1152,7 +1188,7 @@ describe('企业身份预览、授权与撤权', () => {
         env,
         AuthzService.layer.pipe(Layer.provide(redis)),
         SessionStoreService.layer.pipe(Layer.provide(database)),
-        AuditService.layerLive.pipe(Layer.provide(database)),
+        AuditService.layerLive.pipe(Layer.provide(Layer.merge(database, drain))),
       )
       await Effect.runPromise(
         runLifecycle.pipe(

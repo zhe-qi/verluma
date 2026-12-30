@@ -784,12 +784,7 @@ function UsersList({ userId }: { readonly userId: string }) {
           setDepartmentFilterSearch('')
         }}
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
         selectionActions={
           canWrite && selectedIds.length > 0 ? (
             <Can permission="user:write">

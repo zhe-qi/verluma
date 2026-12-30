@@ -34,11 +34,29 @@ export const CurrentAuditLogCollector = Context.Reference<string[] | undefined>(
   { defaultValue: () => undefined },
 )
 
+/** 仅在同一写入批次内收集外发事件。所有审计行仍在原事务内逐条落库。 */
+export function createAuditDrainBatch() {
+  const rows: (typeof auditLogs.$inferSelect)[] = []
+  let flush: Effect.Effect<void> | undefined
+  return {
+    append(service: LogDrainService['Service'], row: typeof auditLogs.$inferSelect) {
+      rows.push(row)
+      flush ??= Effect.suspend(() =>
+        service.emitBatch(rows.map((item) => toAuditSecurityLogEvent(item, service.source))),
+      )
+    },
+    get flush() {
+      return flush
+    },
+  }
+}
+
 export interface AuditServiceShape {
   /** 从首参推导可选动作；动态资源先收窄，以免将其他资源的动作写入日志。 */
   readonly record: <Resource extends AuditResource>(
     resourceType: Resource,
     details: IsUnion<Resource> extends true ? never : AuditDetails<NoInfer<Resource>>,
+    batch?: ReturnType<typeof createAuditDrainBatch>,
   ) => Effect.Effect<string, AppError>
 }
 
@@ -54,6 +72,7 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
       const record = Effect.fnUntraced(function* <Resource extends AuditResource>(
         resourceType: Resource,
         entry: AuditDetails<Resource>,
+        batch?: ReturnType<typeof createAuditDrainBatch>,
       ) {
         const reqCtx = yield* CurrentRequestContext
         const collector = yield* CurrentAuditLogCollector
@@ -80,9 +99,15 @@ export class AuditService extends Context.Service<AuditService, AuditServiceShap
         collector?.push(id)
         if (Option.isSome(maybeLogDrain) && maybeLogDrain.value.enabled) {
           const logDrain = maybeLogDrain.value
-          yield* db.onAfterCommit(
-            Effect.suspend(() => logDrain.emit(toAuditSecurityLogEvent(inserted, logDrain.source))),
-          )
+          if (batch) {
+            batch.append(logDrain, inserted)
+          } else {
+            yield* db.onAfterCommit(
+              Effect.suspend(() =>
+                logDrain.emit(toAuditSecurityLogEvent(inserted, logDrain.source)),
+              ),
+            )
+          }
         }
         return id
       })

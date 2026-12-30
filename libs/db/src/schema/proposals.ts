@@ -1,4 +1,5 @@
-import { index, integer, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { check, index, integer, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
 
 import type { ProposalDiff, ProposalResult, ProposedChange } from '@verluma/contract'
 
@@ -40,6 +41,11 @@ export const proposals = pgTable(
     expiresAt: pgInstant('expires_at').notNull(),
   },
   (t) => [
+    check('proposals_source_ck', sql`${t.source} in ('embedded','external')`),
+    check(
+      'proposals_state_ck',
+      sql`${t.state} in ('pending','review','confirmed','approved','cancelled','rejected','invalid')`,
+    ),
     index('proposals_actor_idx').on(t.actorId, t.id),
     index('proposals_reviewer_idx').on(t.reviewerId, t.id),
     index('proposals_decider_idx').on(t.decidedBy),

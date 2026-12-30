@@ -6,7 +6,7 @@ import { DEFAULT_PAGE, DEFAULT_PAGE_SIZE } from '@verluma/contract'
 
 import { useListPagination } from './use-pagination'
 
-export function useKeywordPagination(initialPageSize = 20, initialKeyword = '') {
+export function useKeywordPagination(initialPageSize?: number, initialKeyword = '') {
   const listPagination = useListPagination(initialPageSize)
   const [keyword, setKeyword] = useState(initialKeyword)
 

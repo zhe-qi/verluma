@@ -380,7 +380,7 @@ export const lockMappingRoles = Effect.fnUntraced(function* (ids: string[]) {
       .for('share'),
   )
 })
-export const lockAccounts = Effect.fnUntraced(function* (ids: string[]) {
+export const lockAccounts = Effect.fnUntraced(function* (ids: string[], includeDeleted = false) {
   if (!ids.length) {
     return []
   }
@@ -393,9 +393,10 @@ export const lockAccounts = Effect.fnUntraced(function* (ids: string[]) {
         sessionEpoch: users.sessionEpoch,
         isSuperAdmin: users.isSuperAdmin,
         enterpriseManaged: users.enterpriseManaged,
+        deletedAt: users.deletedAt,
       })
       .from(users)
-      .where(and(inArray(users.id, ids), isNull(users.deletedAt)))
+      .where(and(inArray(users.id, ids), includeDeleted ? undefined : isNull(users.deletedAt)))
       .orderBy(asc(users.id))
       .for('no key update'),
   )
@@ -475,17 +476,11 @@ export const bindingAccounts = Effect.fnUntraced(function* ({ id, tenantId }: Co
       .select({
         subjectId: identities.subjectId,
         userId: identities.userId,
-        canUnlink: sql<boolean>`not ${users.enterpriseManaged} and not ${users.isSuperAdmin}`,
+        canUnlink: sql<boolean>`(${users.deletedAt} is not null or not ${users.enterpriseManaged}) and not ${users.isSuperAdmin}`,
       })
       .from(identities)
       .innerJoin(users, eq(users.id, identities.userId))
-      .where(
-        and(
-          eq(identities.tenantId, tenantId),
-          eq(identities.connectorId, id),
-          isNull(users.deletedAt),
-        ),
-      ),
+      .where(and(eq(identities.tenantId, tenantId), eq(identities.connectorId, id))),
   )
 })
 export const deleteBinding = Effect.fnUntraced(function* (

@@ -2,7 +2,7 @@ import { createServer, type Socket } from 'node:net'
 
 import { assert, describe, it } from '@effect/vitest'
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Scope } from 'effect'
-import { TestClock } from 'effect/testing'
+import { Spy, TestClock } from 'effect/testing'
 import { LockAcquisitionError, MemoryAdapter, type RedisAdapter } from 'redlock-universal'
 import { vi } from 'vitest'
 import { z } from 'zod'
@@ -14,6 +14,7 @@ import { redisLayerStub } from '#testing/stubs/index'
 import {
   buildPrincipalCacheKey,
   isLockContentionError,
+  makeCommonRedisHelpers,
   NULL_CACHE_VALUE,
   RedisService,
   resolveCacheServerVersion,
@@ -241,6 +242,37 @@ async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<v
 }
 
 describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock-universal 分布式锁）', () => {
+  it.effect.each(['空键', '脏值'])('读取%s后其他实例已回填，不能覆盖新值或再次回源', (stale) =>
+    Effect.gen(function* () {
+      const redis = yield* RedisService
+      const key = 'cache:race'
+      yield* redis.set(key, '"fresh"')
+      let first = true
+      const instance = makeCommonRedisHelpers({
+        ...redis,
+        get: (k) =>
+          Effect.suspend(() => {
+            if (!first) {
+              return redis.get(k)
+            }
+            first = false
+            return Effect.succeed(stale === '空键' ? null : 'dirty')
+          }),
+        fillCache: () => Effect.succeed(false),
+      })
+      const result = yield* instance
+        .getOrSetJson(
+          key,
+          z.string(),
+          { ttlSeconds: 30, canStore: () => true },
+          Effect.fail('不应回源'),
+        )
+        .pipe(Effect.exit)
+      assert.strictEqual(yield* redis.get(key), '"fresh"')
+      assert.deepStrictEqual(result, Exit.succeed('fresh'))
+    }).pipe(Effect.provide(redisLayerStub())),
+  )
+
   it.effect('getOrSetJson 缓存 NULL_CACHE_VALUE 防穿透，并在 TestClock 过期后重新回源', () =>
     Effect.gen(function* () {
       const redis = yield* RedisService
@@ -1174,6 +1206,14 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
   })
 
   it('withLock 续期失锁/异常、maxHoldMs 超时与外部 Fiber 中断时，均立即中断临界区并安全释放锁', async () => {
+    function assertInterruptedOnce(task: Effect.Effect<never>) {
+      const runs = Spy.runs(task)
+      assert.lengthOf(runs, 1)
+      const exit = runs[0]!.exit
+      assert.isDefined(exit)
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+    }
+
     // 场景 1：atomicExtend 返回失锁（resultCode=-1）-> signal.abort() 中断临界区并返回 409 CONFLICT
     const baseLost = new MemoryAdapter()
     const lostAdapter: RedisAdapter = {
@@ -1197,28 +1237,18 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        let lostInterrupted = false
-        const lostEntered = yield* Deferred.make<void>()
+        const task = Spy.effect(Effect.never)
         const redis = yield* RedisService
 
         const fiber = yield* Effect.forkChild(
           redis.withLock(
             'job:lock-stolen',
             { ttlMs: 200, renewIntervalMs: 40, retryAttempts: 0 },
-            Effect.gen(function* () {
-              yield* Deferred.succeed(lostEntered, undefined)
-              return yield* Effect.never
-            }).pipe(
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  lostInterrupted = true
-                }),
-              ),
-            ),
+            task,
           ),
         )
 
-        yield* Deferred.await(lostEntered)
+        yield* Spy.awaitRuns(task, 1)
         const exit = yield* Fiber.await(fiber)
         if (Exit.isSuccess(exit)) {
           throw new Error('期望失锁时中断临界区并失败')
@@ -1226,7 +1256,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         const err = Cause.squash(exit.cause) as { code: string; status: number }
         assert.strictEqual(err.code, 'CONFLICT')
         assert.strictEqual(err.status, 409)
-        assert.isTrue(lostInterrupted)
+        assertInterruptedOnce(task)
       }).pipe(Effect.provide(redisLayerStub({ lockAdapter: lostAdapter }))),
     )
 
@@ -1248,28 +1278,18 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        let extendErrInterrupted = false
-        const errEntered = yield* Deferred.make<void>()
+        const task = Spy.effect(Effect.never)
         const redis = yield* RedisService
 
         const fiber = yield* Effect.forkChild(
           redis.withLock(
             'job:extend-boom',
             { ttlMs: 200, renewIntervalMs: 40, retryAttempts: 0 },
-            Effect.gen(function* () {
-              yield* Deferred.succeed(errEntered, undefined)
-              return yield* Effect.never
-            }).pipe(
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  extendErrInterrupted = true
-                }),
-              ),
-            ),
+            task,
           ),
         )
 
-        yield* Deferred.await(errEntered)
+        yield* Spy.awaitRuns(task, 1)
         const exit = yield* Fiber.await(fiber)
         if (Exit.isSuccess(exit)) {
           throw new Error('期望续期故障时中断临界区并失败')
@@ -1277,35 +1297,25 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         const err = Cause.squash(exit.cause) as { code: string; status: number }
         assert.strictEqual(err.code, 'INTERNAL_SERVER_ERROR')
         assert.strictEqual(err.status, 500)
-        assert.isTrue(extendErrInterrupted)
+        assertInterruptedOnce(task)
       }).pipe(Effect.provide(redisLayerStub({ lockAdapter: failingExtendAdapter }))),
     )
 
     // 场景 3：配置 maxHoldMs 超时护栏 -> 超限时中断临界区并释放锁
     await Effect.runPromise(
       Effect.gen(function* () {
-        let timeoutInterrupted = false
-        const timeoutEntered = yield* Deferred.make<void>()
+        const task = Spy.effect(Effect.never)
         const redis = yield* RedisService
 
         const fiber = yield* Effect.forkChild(
           redis.withLock(
             'job:max-hold',
             { ttlMs: 500, renewIntervalMs: 100, maxHoldMs: 90, retryAttempts: 0 },
-            Effect.gen(function* () {
-              yield* Deferred.succeed(timeoutEntered, undefined)
-              return yield* Effect.never
-            }).pipe(
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  timeoutInterrupted = true
-                }),
-              ),
-            ),
+            task,
           ),
         )
 
-        yield* Deferred.await(timeoutEntered)
+        yield* Spy.awaitRuns(task, 1)
         const exit = yield* Fiber.await(fiber)
         if (Exit.isSuccess(exit)) {
           throw new Error('期望超过 maxHoldMs 时中断临界区并失败')
@@ -1313,7 +1323,7 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
         const err = Cause.squash(exit.cause) as { code: string; status: number }
         assert.strictEqual(err.code, 'INTERNAL_SERVER_ERROR')
         assert.strictEqual(err.status, 500)
-        assert.isTrue(timeoutInterrupted)
+        assertInterruptedOnce(task)
 
         // 锁已释放，可立即重新获取
         const reacquired = yield* redis.withLock(
@@ -1351,30 +1361,20 @@ describe('infra/redis.layer（空值防穿透、鉴权版本号失效与 redlock
 
     await Effect.runPromise(
       Effect.gen(function* () {
-        let callerInterrupted = false
-        const entered = yield* Deferred.make<void>()
+        const task = Spy.effect(Effect.never)
         const redis = yield* RedisService
 
         const fiber = yield* Effect.forkChild(
           redis.withLock(
             'job:caller-cancel',
             { ttlMs: 300, renewIntervalMs: 50, retryAttempts: 0 },
-            Effect.gen(function* () {
-              yield* Deferred.succeed(entered, undefined)
-              return yield* Effect.never
-            }).pipe(
-              Effect.onInterrupt(() =>
-                Effect.sync(() => {
-                  callerInterrupted = true
-                }),
-              ),
-            ),
+            task,
           ),
         )
 
-        yield* Deferred.await(entered)
+        yield* Spy.awaitRuns(task, 1)
         yield* Fiber.interrupt(fiber)
-        assert.isTrue(callerInterrupted)
+        assertInterruptedOnce(task)
         assert.strictEqual(cancelReleaseCount, 1)
 
         // 中断后锁已释放、可立即重新获取，且不再触发续期

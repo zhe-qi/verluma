@@ -1,11 +1,10 @@
-import { normalizeTabKey } from '@/app/routing/route-tabs'
 import type { SelectionPage } from '@/features/system/users/selection-page'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { useLocation } from '@tanstack/react-router'
 import { useLayoutEffect, useMemo } from 'react'
 
 import { AI_PAGE_SELECTION_LIMIT, UuidSchema } from '@verluma/contract'
 
+import { useAiPageKey } from './use-ai-page-key'
 import { useUserSelection } from './user-selection'
 
 export function useAiPageSelection(
@@ -13,7 +12,7 @@ export function useAiPageSelection(
   selectedIds: readonly string[],
   page?: SelectionPage,
 ) {
-  const currentPath = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
+  const currentPath = useAiPageKey()
   // 布局副作用重放不代表重新勾选。按原始选择生成一次截断样本，保留每次实际改选的引用差异。
   const snapshot = useMemo(() => {
     const ids = new Set<string>()

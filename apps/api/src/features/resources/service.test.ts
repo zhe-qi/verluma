@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { parseEnv as parseDotEnv } from 'node:util'
 
 import { assert, describe, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
 import { TestClock } from 'effect/testing'
@@ -452,6 +452,7 @@ describe('资源服务访问与下载安全边界', () => {
             d.insert(exportJobs).values({
               protocolVersion: 1,
               stage: 'done',
+              completedAt: sql`now()`,
               ownerId: manager.id,
               jobType: 'dicts',
               resourceId,
@@ -463,6 +464,7 @@ describe('资源服务访问与下载安全边界', () => {
             d.insert(importJobs).values({
               protocolVersion: 1,
               stage: 'done',
+              completedAt: sql`now()`,
               reportStatus: 'succeeded',
               ownerId: manager.id,
               jobType: 'users',
@@ -531,6 +533,7 @@ describe('资源服务访问与下载安全边界', () => {
         d.insert(exportJobs).values({
           protocolVersion: 1,
           stage: 'done',
+          completedAt: sql`now()`,
           ownerId: owner.id,
           jobType: 'users',
           resourceId: file!.id,

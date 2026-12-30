@@ -2,12 +2,10 @@ import process from 'node:process'
 
 import { Effect } from 'effect'
 
+import { toError } from '#shared/to-error'
 import { migratePostgres } from '@verluma/db/migrate'
 
 import { resolveMigrationsDir } from './migration-directory.ts'
-
-const toError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error(String(cause))
 
 const runProductionMigrateCliEffect = Effect.fn('runProductionMigrateCli')(function* () {
   const migrateUrl = process.env.DATABASE_MIGRATE_URL

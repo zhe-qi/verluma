@@ -1,4 +1,3 @@
-import { normalizeTabKey } from '@/app/routing/route-tabs'
 import type { ReadingPosition } from '@/components/ai-elements/conversation'
 import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
 import { evaluateUserPermission } from '@/components/can'
@@ -8,7 +7,7 @@ import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-s
 import { useAuthStore } from '@/stores/auth-store'
 import { useChat } from '@ai-sdk/react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useLocation, useNavigate } from '@tanstack/react-router'
+import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -46,6 +45,7 @@ import { captureDictRun } from './dict-run-bridge'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
 import { captureAiPageContext, readAiPageContext, isAiPageCurrent } from './page-context'
 import { continueOnPage, canUndoAiPageFilters, undoAiPageFilters } from './page-navigation'
+import { useAiPageKey } from './use-ai-page-key'
 import { useComposerPrediction } from './use-composer-prediction'
 import { captureDisableSelection } from './use-disable-selection'
 import { captureFormRun } from './use-form-run'
@@ -116,7 +116,7 @@ export function useAssistantRuntime({
   const modelPreference = useAiAssistantStore((state) => state.selectedModelId)
   const selectedEffort = useAiAssistantStore((state) => state.selectedReasoningEffort)
   const pendingLaunch = useAiAssistantStore((state) => state.pendingLaunch)
-  const pathname = useLocation({ select: (location) => normalizeTabKey(location.pathname) })
+  const pathname = useAiPageKey()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const inputRef = useRef<HTMLTextAreaElement>(null)

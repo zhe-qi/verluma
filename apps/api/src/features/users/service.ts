@@ -31,6 +31,7 @@ import { loadPrincipalFromDb, reauthorizeLockedActor } from '#shared/principal-l
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
+import { uniqueUserIds } from '#shared/user-ids'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,
@@ -716,7 +717,7 @@ export const batchUpdateUserStatus = Effect.fn('users.batchStatus')(function* (
   const audit = yield* AuditService
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
-  const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
+  const uniqueIds = uniqueUserIds(input.ids).sort()
   if (input.status === 'disabled' && uniqueIds.includes(requestActor.id.toLowerCase())) {
     return yield* appError(
       'FORBIDDEN',
@@ -788,7 +789,7 @@ export const batchRemoveUsers = Effect.fn('users.batchRemove')(function* (
   const audit = yield* AuditService
 
   // 字典序排序统一加锁顺序，避免并发批量操作交叉等待死锁
-  const uniqueIds = [...new Set(input.ids.map((id) => id.toLowerCase()))].sort()
+  const uniqueIds = uniqueUserIds(input.ids).sort()
   if (uniqueIds.includes(requestActor.id.toLowerCase())) {
     return yield* appError(
       'FORBIDDEN',

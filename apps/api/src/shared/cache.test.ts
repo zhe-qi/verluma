@@ -1,5 +1,6 @@
 import { assert, describe, it } from '@effect/vitest'
-import { Deferred, Effect, Exit, Fiber } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber } from 'effect'
+import { Spy } from 'effect/testing'
 import { z } from 'zod'
 
 import { CurrentTx } from '#infra/db.layer'
@@ -68,16 +69,15 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
     Effect.gen(function* () {
       const redis = yield* cacheMissRedis
       const gate = yield* Deferred.make<void>()
-      let calls = 0
-      const request = read(
-        redis,
-        'cancel',
+      let sequence = 0
+      const loader = Spy.effect(
         Effect.gen(function* () {
-          const index = ++calls
+          const index = ++sequence
           yield* Deferred.await(gate)
           return String(index)
         }),
       )
+      const request = read(redis, 'cancel', loader)
       const leader = yield* Effect.forkChild(request, { startImmediately: true })
       const follower = yield* Effect.forkChild(request, { startImmediately: true })
       const another = yield* Effect.forkChild(request, { startImmediately: true })
@@ -90,7 +90,14 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
       const expected = target === '首请求' ? 2 : 1
       assert.strictEqual(yield* Fiber.join(remaining), String(expected))
       assert.strictEqual(yield* Fiber.join(another), String(expected))
-      assert.strictEqual(calls, expected)
+      const runs = Spy.runs(loader)
+      assert.lengthOf(runs, expected)
+      if (target === '首请求') {
+        const first = runs[0]!.exit
+        assert.isDefined(first)
+        assert.isTrue(Exit.isFailure(first) && Cause.hasInterruptsOnly(first.cause))
+      }
+      assert.strictEqual(runs.at(-1)?.exit?._tag, 'Success')
       assert.strictEqual(yield* request, String(expected + 1))
     }),
   )
@@ -177,15 +184,15 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
 
   it.effect('同 key 并发未命中时 Singleflight 仅回源一次且结束后释放', () =>
     Effect.gen(function* () {
-      let loadCount = 0
       const schema = z.object({ value: z.string() })
       const gate = Promise.withResolvers<void>()
 
-      const loader = Effect.gen(function* () {
-        loadCount += 1
-        yield* Effect.promise(() => gate.promise)
-        return { value: 'ok' }
-      })
+      const loader = Spy.effect(
+        Effect.gen(function* () {
+          yield* Effect.promise(() => gate.promise)
+          return { value: 'ok' }
+        }),
+      )
 
       const [results] = yield* Effect.all(
         [
@@ -203,7 +210,10 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
         { concurrency: 2 },
       )
 
-      assert.strictEqual(loadCount, 1)
+      assert.deepStrictEqual(
+        Spy.runs(loader).map(({ exit }) => exit?._tag),
+        ['Success'],
+      )
       assert.strictEqual(results.length, 20)
       for (const item of results) {
         assert.deepStrictEqual(item, { value: 'ok' })
@@ -213,15 +223,15 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
 
   it.effect('Singleflight 回源失败时并发请求共享同一次失败且不泄漏挂起状态', () =>
     Effect.gen(function* () {
-      let loadCount = 0
       const schema = z.object({ value: z.string() })
       const gate = Promise.withResolvers<void>()
 
-      const failingLoader = Effect.gen(function* () {
-        loadCount += 1
-        yield* Effect.promise(() => gate.promise)
-        return yield* Effect.fail('DB_DOWN' as const)
-      })
+      const failingLoader = Spy.effect(
+        Effect.gen(function* () {
+          yield* Effect.promise(() => gate.promise)
+          return yield* Effect.fail('DB_DOWN' as const)
+        }),
+      )
 
       const [errors] = yield* Effect.all(
         [
@@ -244,7 +254,10 @@ describe('shared/cache（Singleflight 与 TTL 随机抖动）', () => {
         { concurrency: 2 },
       )
 
-      assert.strictEqual(loadCount, 1)
+      assert.deepStrictEqual(
+        Spy.runs(failingLoader).map(({ exit }) => exit?._tag),
+        ['Failure'],
+      )
       assert.deepStrictEqual(errors, ['DB_DOWN', 'DB_DOWN', 'DB_DOWN', 'DB_DOWN', 'DB_DOWN'])
 
       // 失败完成后应已从 inFlight 清理，后续恢复正常的请求可以重新回源

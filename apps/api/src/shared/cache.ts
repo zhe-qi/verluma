@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { Effect, Exit, Option } from 'effect'
 import { type z } from 'zod'
 
@@ -6,7 +8,11 @@ import { RedisService, type CacheJsonOptions } from '#infra/redis.layer'
 
 const MAX_INFLIGHT_SINGLEFLIGHT_KEYS = 1024
 type SharedResult = Exit.Exit<unknown, unknown> | undefined
-const loadsByRedis = new WeakMap<RedisService['Service'], Map<string, Promise<SharedResult>>>()
+interface InFlightLoad {
+  readonly variant?: string
+  readonly result: Promise<SharedResult>
+}
+const loadsByRedis = new WeakMap<RedisService['Service'], Map<string, InFlightLoad>>()
 // 不同运行时不共享结果，但仍共用整个进程的在途键额度。
 let inFlightKeyCount = 0
 
@@ -39,7 +45,7 @@ function withJitteredOptions(options: CacheJsonOptions): CacheJsonOptions {
 export const cachedJson = <T, E, R>(
   key: string,
   schema: z.ZodType<T>,
-  options: CacheJsonOptions,
+  options: CacheJsonOptions & { readonly variant?: string },
   loader: Effect.Effect<T | null, E, R>,
 ): Effect.Effect<T | null, E, R> =>
   Effect.gen(function* () {
@@ -83,10 +89,10 @@ export const cachedJson = <T, E, R>(
     // 首请求被中断时，等待者重新竞争同一个键，避免全部绕开合并并发回源。
     for (;;) {
       const existing = inFlightCacheLoads.get(key)
-      if (!existing) {
+      if (!existing || existing.variant !== options.variant) {
         break
       }
-      const sharedExit = yield* Effect.promise(() => existing)
+      const sharedExit = yield* Effect.promise(() => existing.result)
       if (sharedExit !== undefined) {
         return yield* sharedExit as Exit.Exit<T | null, E>
       }
@@ -98,10 +104,10 @@ export const cachedJson = <T, E, R>(
     }
 
     const deferred = Promise.withResolvers<SharedResult>()
-    inFlightCacheLoads.set(key, deferred.promise)
+    inFlightCacheLoads.set(key, { variant: options.variant, result: deferred.promise })
     inFlightKeyCount += 1
 
-    const current = () => inFlightCacheLoads.get(key) === deferred.promise
+    const current = () => inFlightCacheLoads.get(key)?.result === deferred.promise
     return yield* execute(current).pipe(
       Effect.onExit((exit) =>
         Effect.sync(() => {
@@ -149,8 +155,36 @@ export const invalidateCachePrefix = Effect.fnUntraced(function* (prefix: string
   }
 })
 
-export const NOTIFICATIONS_UNREAD_CACHE_PREFIX = 'cache:notifications:unread:'
+const NOTICE_VERSION_KEY = 'cache:notifications:notice-version'
+
+/** 版本键被淘汰时生成全新值，防止旧汇总重新命中。事务内和共享状态不可用时直接查库。 */
+export const readNoticeVersion = Effect.gen(function* () {
+  if (yield* CurrentTx) {
+    return null
+  }
+  const redis = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
+  if (!redis) {
+    return null
+  }
+  const current = yield* redis.get(NOTICE_VERSION_KEY)
+  if (current) {
+    return current
+  }
+  const version = randomUUID()
+  yield* redis.set(NOTICE_VERSION_KEY, version)
+  return version
+}).pipe(Effect.catch(() => Effect.succeed(null)))
+
+export const invalidateNoticeSummaries = Effect.gen(function* () {
+  const redis = Option.getOrUndefined(yield* Effect.serviceOption(RedisService))
+  if (redis) {
+    // 写入失败时尝试删除，下一次读取会创建新版本。两者都失败则由提交后钩子记录。
+    yield* redis
+      .set(NOTICE_VERSION_KEY, randomUUID())
+      .pipe(Effect.catch(() => redis.del(NOTICE_VERSION_KEY)))
+  }
+})
 
 export function unreadSummaryCacheKey(userId: string): string {
-  return `${NOTIFICATIONS_UNREAD_CACHE_PREFIX}${userId}`
+  return `cache:notifications:unread:${userId}`
 }

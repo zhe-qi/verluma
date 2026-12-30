@@ -170,6 +170,37 @@ PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
 - **权限发生变化**时，先写入数据，再撤权、停用角色、软删部门或收紧脱敏规则。重新读取业务接口和审计记录，确认旧数据也遵守新权限。
 - **第三方接口**保留小范围的真实 SDK 测试。用 `@aws-sdk/client-s3` 对照非空上传的签名参数，验证模型 SDK 在 `onAbort` 后如何结算用量。配置通过校验后还要能让 Fastify `ready()` 成功。表格解析覆盖业务允许的最大行列数及刚超限的情况。
 
+### 用 Spy 验证 Effect 副作用
+
+当需求涉及「确认前不能写入」「失败后只重试一次」或「停机时中断所有在途任务」时，用 `effect/testing` 的 `Spy.effect` 包住实际执行副作用的服务替身。每个用例单独创建 Spy。普通同步函数和 Promise 接口仍可用 `vi.fn` 或 `vi.spyOn`。
+
+函数被调用时可能只创建了一个 Effect。同一个 Effect 可以一次都不执行，也可以被重试多次。下面的例子把 Spy 放在重试内部，能看到每次尝试。若包在整个重试流程外面，只能看到流程的最终结果。
+
+```ts
+import { assert, it } from '@effect/vitest'
+import { Effect } from 'effect'
+import { Spy } from 'effect/testing'
+
+it.effect('投递失败后只重试一次', () =>
+  Effect.gen(function* () {
+    const deliver = Spy.effect(() => Effect.fail('投递失败'))
+    const task = deliver()
+    assert.isEmpty(Spy.runs(deliver))
+
+    yield* Effect.flip(Effect.retry(task, { times: 1 }))
+    assert.lengthOf(Spy.calls(deliver), 1)
+    assert.deepStrictEqual(
+      Spy.runs(deliver).map(({ exit }) => exit?._tag),
+      ['Failure', 'Failure'],
+    )
+  }),
+)
+```
+
+- **重试与幂等**。按事件或审批实例 ID 筛选执行记录，核对每次尝试的参数和结果。确认前检查零次执行，重复确认后检查成功次数未增加。保留数据库、审计和外部投递断言。例如 [Webhook 重投](../apps/api/src/infra/webhook.layer.test.ts)允许处理器执行两次，但只应落库一份业务副作用。
+- **并发与中断**。`Spy.awaitRuns` 只等到执行开始，此时 `exit` 可能仍为 `undefined`。用 `Deferred` 控制放行，等 Fiber 或作用域结束后再核对全部记录。`Spy.awaitExit` 会匹配已有结果，不能用同一次匹配证明多项任务都结束了。若要求纯中断，检查 `Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)`，避免漏掉清理异常。参见 [Outbox 停机](../apps/api/src/infra/outbox.test.ts)与[缓存回源](../apps/api/src/shared/cache.test.ts)。
+- **验证断言**。怀疑原测试漏检时，在隔离副本中让处理器多执行一次，或让中断清理额外报错。确认新增断言因目标行为失败，再用正常实现复测。
+
 ## Property Test（`fast-check`）
 
 把 `*.property.test.ts` 放在被测代码旁边。优先验证能用一句话说明的性质。例如，游标编码再解码应得到原值，状态变更应与 `*_TRANSITIONS` 逐项一致，PATCH 结果不应包含白名单以外的字段。用另一份相同的实现计算期望值，会把同一个错误复制进测试。
@@ -178,19 +209,22 @@ v5 使用 `import * as fc from 'fast-check'`。同步和异步判断都用 `fc.p
 
 ## 增量变异测试（Stryker）
 
-想知道某个判断条件写反后，现有测试能否发现，可以先预览变异范围，再运行对应命令。
+先预览变异目标和关联测试，再按需跑基线或实际变异。默认检查相对 HEAD 改动的源码及关联测试，包含未跟踪文件。可用 `--since origin/main` 加上分支差异。
 
 ```bash
 pnpm mutation --dry-run
 pnpm mutation
-pnpm mutation --since origin/main
 pnpm mutation --files apps/api/src/features/users/logic.ts
+pnpm mutation --files apps/api/src/features/approvals/logic.ts:171-179
+pnpm mutation:all --check
 pnpm mutation:all
 ```
 
-`pnpm mutation` 默认只处理相对 HEAD 改过的目标文件。`--since` 指定比较基线，`--files` 限定文件，`mutation:all` 运行全部目标。打开 `reports/mutation.html`，优先检查标为 **Survived** 的变更。若变更确实不影响行为，在对应测试或 `logic.ts` 说明原因，保留全局规则。机器报告与增量记录分别是 `reports/mutation.json` 和 `reports/stryker-incremental.json`。
+`--files` 接受逗号分隔的目标源码路径，可限定行范围。`--dry-run` 仅打印选测清单。`--check` 会启动 Stryker 并在沙箱运行基线测试，不执行变异。日志分别记录初始化（含基线）和变异执行耗时。
 
-维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/data-scope/plan.ts` 和 `libs/contract/src/core/**/*.ts`。Stryker 10.2 已支持 TypeScript 7，默认读取根目录的 `tsconfig.json`。
+在 `scripts/codegen/mutation-scope.ts` 维护范围和关联测试。功能目录的 `logic.ts` 和 `ai.logic.ts` 默认选同目录逻辑单测和属性测试，特殊关联补到 `related`。数据权限的 `plan.ts` 同时选 SQL 测试，契约核心文件共用核心测试和 `contracts.test.ts`。独立 Vitest 配置不加载开发环境文件，禁用可选外部测试服务。
+
+打开 `reports/mutation.html` 检查 **Survived**（执行过但未检出）和 **NoCoverage**（没有测试执行到）。机器报告为 `reports/mutation.json`。增量记录在 `reports/stryker-incremental/`，按目标范围、测试内容、运行配置和锁文件隔离，源码差异由 Stryker 判断。间接依赖或测试辅助代码变化时，显式指定受影响的目标并加 `--force` 重跑。
 
 ## 可选的本地初始化对照
 

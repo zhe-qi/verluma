@@ -10,6 +10,7 @@ export const importsComments = [
     columns: {
       ...baseColumnComments,
       ...extractSchemaComments(ImportJobSchema, { omit: ['columnOrder'] }),
+      recordsPrunedAt: '终态明细已裁剪时间，保留当前预检的问题行',
       retiredValidation: '停用列，保留历史记录',
       sourceObjectKey: '上传凭证绑定的源对象键',
       sourceSize: '上传凭证绑定的字节数',

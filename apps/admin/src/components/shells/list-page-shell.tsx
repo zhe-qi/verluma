@@ -53,9 +53,7 @@ import {
   type ReactNode,
 } from 'react'
 
-import { type OffsetPaginationMeta } from '@verluma/contract/pagination'
-
-const DEFAULT_PAGE_SIZE = 20
+import { DEFAULT_PAGE_SIZE, type OffsetPaginationMeta } from '@verluma/contract/pagination'
 
 export interface ListPaginationState {
   readonly page: number
@@ -133,16 +131,18 @@ export function getListQueryState(
  */
 export function toPaginationState(
   pagination: Pick<OffsetPaginationMeta, 'pageSize' | 'total'> | undefined,
-  page: number,
-  onPageChange: (nextPage: number) => void,
-  onPageSizeChange?: (nextPageSize: number) => void,
+  control: {
+    readonly page: number
+    readonly setPage: (nextPage: number) => void
+    readonly handlePageSizeChange?: (nextPageSize: number) => void
+  },
 ): ListPaginationState {
   return {
-    page,
+    page: control.page,
     pageSize: pagination?.pageSize ?? DEFAULT_PAGE_SIZE,
     total: pagination?.total,
-    onPageChange,
-    onPageSizeChange,
+    onPageChange: control.setPage,
+    onPageSizeChange: control.handlePageSizeChange,
   }
 }
 

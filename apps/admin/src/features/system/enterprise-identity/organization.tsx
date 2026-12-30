@@ -3,9 +3,10 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { useFocusedRangeExtractor } from '@/hooks/use-focused-range-extractor'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
-import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   Building2,
   Check,
@@ -131,16 +132,7 @@ function DepartmentTree({
     estimateSize: () => 44,
     gap: 4,
     overscan: 5,
-    rangeExtractor: useCallback(
-      (range) => {
-        const indexes = defaultRangeExtractor(range)
-        if (focused !== null && focused < range.count && !indexes.includes(focused)) {
-          return [...indexes, focused].sort((a, b) => a - b)
-        }
-        return indexes
-      },
-      [focused],
-    ),
+    rangeExtractor: useFocusedRangeExtractor(focused),
   })
   return (
     <section className="min-w-0 space-y-2">

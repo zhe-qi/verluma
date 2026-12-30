@@ -27,6 +27,42 @@ for (const [backend, connection] of [
           ? postgresStateLayer(connection!)
           : RedisService.layerLive(connection!),
       ).pipe(Effect.map((context) => Context.get(context, RedisService)))
+    it.live('两个实例同时命中空键或脏值时，迟到的回源不能覆盖先完成的结果', () =>
+      Effect.gen(function* () {
+        const a = yield* build()
+        const b = yield* build()
+        const key = 'cache:test:' + randomUUID()
+        for (const dirty of [false, true]) {
+          if (dirty) {
+            yield* a.set(key, 'dirty')
+          }
+          const started = yield* Deferred.make<void>()
+          const release = yield* Deferred.make<void>()
+          const options = { ttlSeconds: 60 }
+          const slow = yield* Effect.forkChild(
+            a.getOrSetJson(
+              key,
+              z.string(),
+              options,
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as('old'),
+              ),
+            ),
+          )
+          yield* Deferred.await(started)
+          assert.strictEqual(
+            yield* b.getOrSetJson(key, z.string(), options, Effect.succeed('new')),
+            'new',
+          )
+          yield* Deferred.succeed(release, undefined)
+          assert.strictEqual(yield* Fiber.join(slow), 'old')
+          assert.strictEqual(yield* b.get(key), '"new"')
+          yield* a.del(key)
+        }
+      }).pipe(Effect.scoped),
+    )
+
     it.live('跨实例失效后，先开始的旧查询不能回填，也不能覆盖新的缓存', () =>
       Effect.gen(function* () {
         const a = yield* build()

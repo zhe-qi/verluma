@@ -76,6 +76,7 @@ export const importJobs = pgTable(
       onDelete: 'set null',
     }),
     errorMessage: text('error_message'),
+    recordsPrunedAt: pgInstant('records_pruned_at'),
     completedAt: pgInstant('completed_at'),
   },
   (table) => [
@@ -94,6 +95,21 @@ export const importJobs = pgTable(
       sql`${table.totalRows} IS NULL
         OR COALESCE(${table.successRows}, 0) + COALESCE(${table.failedRows}, 0) <= ${table.totalRows}`,
     ),
+    check(
+      'import_jobs_progress_ck',
+      sql`${table.attempts}>=0 and ${table.checkpoint}>=0 and (${table.validatedRows} is null or ${table.validatedRows}>=0) and (${table.sourceSize} is null or ${table.sourceSize}>=0)`,
+    ),
+    check(
+      'import_jobs_lifecycle_ck',
+      sql`${table.protocolVersion} is distinct from 1 or (
+      ${table.stage} in ('preflight','confirmation','commit','report','done','cancelled')
+      and ${table.reportStatus} in ('none','pending','running','succeeded','failed')
+      and (${table.status} in ('succeeded','partial_failed','failed')) = (${table.completedAt} is not null)
+      and (${table.completedAt} is null or ${table.stage} in ('done','cancelled')))`,
+    ),
+    index('import_jobs_prune_idx')
+      .on(table.completedAt, table.id)
+      .where(sql`${table.recordsPrunedAt} is null and ${table.stage} in ('done','cancelled')`),
     index('import_jobs_owner_id_idx').on(table.ownerId),
     index('import_jobs_department_id_idx').on(table.departmentId),
     index('import_jobs_source_resource_id_idx').on(table.sourceResourceId),
@@ -162,5 +178,8 @@ export const importAttempts = pgTable(
     errorCode: text('error_code'),
     endedAt: pgInstant('ended_at'),
   },
-  (table) => [index('import_attempts_job_idx').on(table.jobId)],
+  (table) => [
+    check('import_attempts_stage_ck', sql`${table.stage} in ('preflight','commit','report')`),
+    index('import_attempts_job_idx').on(table.jobId),
+  ],
 )

@@ -57,21 +57,6 @@ export const ORPC_ERROR_STATUS_MAP: Record<string, number> = {
 /** 显式标记已由 `recordAndNormalizeOrpcError` 规范化并记录宽事件的 `ORPCError`，避免拦截器重复记账 */
 const NORMALIZED_WIDE_EVENT_ERRORS = new WeakSet<ORPCError<string, ErrorData>>()
 
-/** 强制改密期间仍允许访问的认证接口（末级过程名） */
-const PASSWORD_CHANGE_ALLOWED_ACTIONS = new Set(['me', 'changePassword'])
-
-/**
- * 判断当前过程是否属于强制改密白名单：既兼容 `['auth','me']`，也兼容带作用域前缀的 `['admin','auth','me']`。
- */
-function isPasswordChangeAllowedPath(path: readonly string[]): boolean {
-  if (path.length < 2) {
-    return false
-  }
-  const action = path[path.length - 1]
-  const resource = path[path.length - 2]
-  return resource === 'auth' && action !== undefined && PASSWORD_CHANGE_ALLOWED_ACTIONS.has(action)
-}
-
 /** 延迟身份解析结果（会话 ID 与数据库加载的完整主体） */
 export interface ResolvedIdentity {
   readonly sessionId: string | null
@@ -251,7 +236,7 @@ function toVerlumaOrpcError(error: unknown, traceId?: string): ORPCError<string,
   }
 
   if (error instanceof CapacityUnavailable) {
-    return new ORPCError('SERVICE_UNAVAILABLE', {
+    return new ORPCError(error.code, {
       message: INFRA_ERROR_CATALOG.SERVICE_UNAVAILABLE.message,
       data: compactDefined({ traceId }),
     })
@@ -328,6 +313,7 @@ function recordAndNormalizeOrpcError(
       })
     } else if (error instanceof Error) {
       options.wideEvent.recordError({
+        ...(error instanceof CapacityUnavailable && { errorCode: error.code }),
         errorTag: error.name || 'Error',
         why: error.message,
       })
@@ -479,10 +465,9 @@ export function createAccessMetaInterceptor<
       }
 
       const env = Option.getOrUndefined(Context.getOption(effectContext, EnvService))
+      const allowSetup = access.permission === 'self' && access.allowDuringAccountSetup === true
       const enrollmentBlocked = (user: AuthenticatedUser) =>
-        !user.twoFactorEnabled &&
-        requiresTwoFactor(user, env) &&
-        !isPasswordChangeAllowedPath(options.path)
+        !user.twoFactorEnabled && requiresTwoFactor(user, env) && !allowSetup
       const initialRequestContext = options.context.requestContext
       const resolveIdentity = options.context.resolveIdentity
 
@@ -496,10 +481,7 @@ export function createAccessMetaInterceptor<
         if (initialRequestContext.user.isDisabled) {
           throw recordAndNormalizeOrpcError(appError('ACCOUNT_DISABLED'), errorCtx)
         }
-        if (
-          initialRequestContext.user.mustChangePassword === true &&
-          !isPasswordChangeAllowedPath(options.path)
-        ) {
+        if (initialRequestContext.user.mustChangePassword === true && !allowSetup) {
           throw recordAndNormalizeOrpcError(appError('PASSWORD_CHANGE_REQUIRED'), errorCtx)
         }
         if (enrollmentBlocked(initialRequestContext.user)) {
@@ -515,12 +497,8 @@ export function createAccessMetaInterceptor<
         const guardEffect = Effect.gen(function* () {
           let requestContext = initialRequestContext
           if (requestContext.user === null && resolveIdentity !== undefined) {
-            // AI 会话、身份复核与受保护操作都读取最新主体，避免流式回答与历史回放使用不同授权。
             const identity = yield* resolveIdentity(
-              access.stepUp !== undefined ||
-                options.path.at(-1) === 'verifyStepUp' ||
-                options.path.at(-2) === 'ai' ||
-                (options.path.at(-2) === 'auth' && options.path.at(-1) === 'me'),
+              access.stepUp !== undefined || access.freshIdentity === true,
             )
             requestContext = {
               ...requestContext,
@@ -537,7 +515,7 @@ export function createAccessMetaInterceptor<
             return yield* appError('ACCOUNT_DISABLED')
           }
 
-          if (user.mustChangePassword === true && !isPasswordChangeAllowedPath(options.path)) {
+          if (user.mustChangePassword === true && !allowSetup) {
             return yield* appError('PASSWORD_CHANGE_REQUIRED')
           }
 

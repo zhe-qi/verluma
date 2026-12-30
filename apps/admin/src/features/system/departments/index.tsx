@@ -69,6 +69,10 @@ const deptFormSchema = CreateDepartmentInputSchema.pick({
 
 type DeptFormValues = z.infer<typeof deptFormSchema>
 
+function createDepartmentDefaults(parentId = ROOT_PARENT_VALUE): z.input<typeof deptFormSchema> {
+  return { parentId, code: '', name: '', sortOrder: 0, status: 'active', leaderUserIds: [] }
+}
+
 /** 树节点：在原部门数据上挂 `subRows` 供 TanStack 折叠使用。 */
 type DepartmentNode = Department & { hasChildren?: boolean; subRows?: DepartmentNode[] }
 
@@ -237,14 +241,7 @@ export function DepartmentsPage() {
     },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: deptFormSchema },
-    defaultValues: {
-      parentId: ROOT_PARENT_VALUE,
-      code: '',
-      name: '',
-      sortOrder: 0,
-      status: 'active',
-      leaderUserIds: [],
-    } as z.input<typeof deptFormSchema>,
+    defaultValues: createDepartmentDefaults(),
   })
 
   function openCreateDialog(parent?: Department) {
@@ -261,17 +258,7 @@ export function DepartmentsPage() {
     setUserSearch('')
     setParentSearch('')
     // keepDefaultValues：保留空模板作为默认值，避免 useForm 每帧 update 时把回填值重置回空表单。
-    form.reset(
-      {
-        parentId,
-        code: '',
-        name: '',
-        sortOrder: 0,
-        status: 'active',
-        leaderUserIds: [],
-      },
-      { keepDefaultValues: true },
-    )
+    form.reset(createDepartmentDefaults(parentId), { keepDefaultValues: true })
     create()
   }
 
@@ -676,10 +663,7 @@ export function DepartmentsPage() {
                   <Combobox
                     value={field.state.value}
                     onValueChange={field.handleChange}
-                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                      value: opt.value,
-                      label: opt.label,
-                    }))}
+                    options={RECORD_STATUS_OPTIONS}
                     className="w-full"
                   />
                 </FormControl>

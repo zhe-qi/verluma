@@ -49,7 +49,8 @@ export function createOffsetQuerySchema<const TSortBy extends readonly [string, 
   sortByWhitelist: TSortBy,
   defaults?: OffsetQueryDefaults<TSortBy[number]>,
 ) {
-  const defaultPageSize = defaults?.pageSize ?? DEFAULT_PAGE_SIZE
+  const pageSize = z.int().min(1).max(MAX_PAGE_SIZE)
+  const defaultPageSize = pageSize.parse(defaults?.pageSize ?? DEFAULT_PAGE_SIZE)
   const defaultSortOrder = defaults?.sortOrder ?? 'desc'
   const sortBySchema =
     defaults?.sortBy !== undefined
@@ -63,12 +64,7 @@ export function createOffsetQuerySchema<const TSortBy extends readonly [string, 
       .max(MAX_PAGE)
       .default(DEFAULT_PAGE)
       .meta({ description: '当前页码（从 1 开始，上限 1000000）' }),
-    pageSize: z
-      .int()
-      .min(1)
-      .max(MAX_PAGE_SIZE)
-      .default(defaultPageSize)
-      .meta({ description: '每页条数（上限 100）' }),
+    pageSize: pageSize.default(defaultPageSize).meta({ description: '每页条数（上限 100）' }),
     sortBy: sortBySchema.meta({ description: '排序字段' }),
     sortOrder: SortOrderSchema.default(defaultSortOrder).meta({
       description: '排序方向（asc / desc）',
@@ -206,7 +202,8 @@ export function createCursorQuerySchema<const TSortBy extends readonly [string, 
   sortByWhitelist: TSortBy,
   defaults?: CursorQueryDefaults<TSortBy[number]>,
 ) {
-  const defaultLimit = defaults?.limit ?? DEFAULT_CURSOR_LIMIT
+  const limit = z.int().min(1).max(MAX_CURSOR_LIMIT)
+  const defaultLimit = limit.parse(defaults?.limit ?? DEFAULT_CURSOR_LIMIT)
   const defaultSortOrder = defaults?.sortOrder ?? 'desc'
   const sortBySchema =
     defaults?.sortBy !== undefined
@@ -215,12 +212,7 @@ export function createCursorQuerySchema<const TSortBy extends readonly [string, 
 
   return z.object({
     cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional().meta({ description: '下一页游标' }),
-    limit: z
-      .int()
-      .min(1)
-      .max(MAX_CURSOR_LIMIT)
-      .default(defaultLimit)
-      .meta({ description: '单次拉取条数（上限 100）' }),
+    limit: limit.default(defaultLimit).meta({ description: '单次拉取条数（上限 100）' }),
     sortBy: sortBySchema.meta({ description: '排序字段' }),
     sortOrder: SortOrderSchema.default(defaultSortOrder).meta({
       description: '排序方向（asc / desc）',

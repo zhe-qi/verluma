@@ -8,6 +8,8 @@ import {
   canAccessRow,
   resolveDataScope,
   evaluateGrantAuthority,
+  evaluateTargetUserAuthority,
+  explainScopeGrants,
   prepareGrantActor,
 } from './plan.ts'
 
@@ -81,6 +83,22 @@ describe('缓存主体数据范围的可达性', () => {
     const valid = { ...actor, roles: [{ ...grant, subtreeDepartmentIds: ['rd'] }] }
     expect(isDataScopeReachable(valid, true)).toBe(true)
     expect(isDataScopeReachable(valid, false)).toBe(false)
+    expect(isDataScopeReachable({ ...actor, roles: [...valid.roles, grant] }, true)).toBe(false)
+    const overridden = {
+      ...grant,
+      dataScope: 'DEPT_ONLY',
+      permissions: ['user:read'],
+      scopeOverrides: [
+        { permission: 'user:read', dataScope: 'DEPT_AND_CHILDREN', customDepartmentIds: [] },
+      ],
+    } as const
+    expect(isDataScopeReachable({ ...actor, roles: [overridden] }, true)).toBe(false)
+    expect(
+      isDataScopeReachable(
+        { ...actor, roles: [{ ...overridden, subtreeDepartmentIds: ['rd'] }] },
+        true,
+      ),
+    ).toBe(true)
   })
 })
 
@@ -210,6 +228,217 @@ describe('同一员工的多个任职与授权来源', () => {
     isDisabled: false,
     isSuperAdmin: false,
   } as const
+
+  it('诊断按任职过滤授权，逐项标出来源、覆盖和多部门命中情况', () => {
+    const delegated = {
+      ...supervisor,
+      source: 'position',
+      sourceId: 'lead',
+      scopeOverrides: [
+        { permission: 'user:read', dataScope: 'DEPT_ONLY', customDepartmentIds: [] },
+      ],
+    } as const
+    const principal = {
+      ...actor,
+      roles: [delegated, reader, { ...reader, departmentId: 'former' }],
+    }
+    expect(
+      explainScopeGrants(principal, 'user:read', { departmentIds: ['ops', 'product'] }),
+    ).toEqual([
+      {
+        permission: 'user:read',
+        roleCode: 'supervisor',
+        departmentId: 'rd',
+        source: 'position',
+        sourceId: 'lead',
+        dataScope: 'DEPT_ONLY',
+        overridden: true,
+        matched: false,
+      },
+      {
+        permission: 'user:read',
+        roleCode: 'reader',
+        departmentId: 'product',
+        source: 'manual',
+        sourceId: 'manual',
+        dataScope: 'DEPT_ONLY',
+        overridden: false,
+        matched: true,
+      },
+    ])
+    expect(explainScopeGrants(principal, 'user:write', { departmentId: 'rd-1' })).toMatchObject([
+      { dataScope: 'DEPT_AND_CHILDREN', overridden: false, matched: true },
+    ])
+    expect(
+      explainScopeGrants(principal, 'user:read', { departmentId: 'rd-1' }).map(
+        (row) => row.matched,
+      ),
+    ).toEqual([false, false])
+    expect(
+      explainScopeGrants(principal, 'user:read', { ownerId: actor.id }).map((row) => row.matched),
+    ).toEqual([true, true])
+  })
+
+  it('全局授权仅接受手工来源，多项全局权限取交集后仍可访问任意行', () => {
+    const global = {
+      ...membership('ALL').roles[0]!,
+      permissions: ['user:read', 'user:write'],
+      source: 'manual',
+    } as const
+    const principal = { ...actor, roles: [global] }
+    const actions = ['user:read', 'user:write'] as const
+    expect(resolveDataScope(principal, actions)).toEqual({ kind: 'ALL' })
+    expect(canAccessRow(principal, actions, {})).toBe(true)
+    expect(explainScopeGrants(principal, 'user:read', {})).toMatchObject([
+      { departmentId: null, matched: true },
+    ])
+    expect(
+      resolveDataScope({ ...actor, roles: [{ ...global, source: 'position' }] }, actions),
+    ).toEqual({ kind: 'NONE' })
+    expect(
+      resolveDataScope({ ...actor, roles: [global, supervisor] }, ['user:read', 'role:read']),
+    ).toEqual({ kind: 'NONE' })
+  })
+
+  it('单部门和交集均按目标的全部任职判断，任一匹配即可', () => {
+    const local = { ...actor, roles: [reader] }
+    expect(resolveDataScope(local, ['user:read'])).toEqual({
+      kind: 'DEPT',
+      ownerId: actor.id,
+      departmentId: 'product',
+    })
+    expect(canAccessRow(local, ['user:read'], { departmentIds: ['ops', 'product'] })).toBe(true)
+    expect(canAccessRow(local, ['user:read'], { departmentIds: ['ops'] })).toBe(false)
+    expect(
+      canAccessRow(actor, ['user:write', 'user:read'], { departmentIds: ['ops', 'rd-1'] }),
+    ).toBe(true)
+    expect(canAccessRow(actor, ['user:write', 'user:read'], { departmentIds: ['product'] })).toBe(
+      false,
+    )
+  })
+
+  it('停用超管和缺少操作权限的本人均不能通过目标用户检查', () => {
+    const target = { id: actor.id, isSuperAdmin: false, roles: [] }
+    const check = (principal: Parameters<typeof prepareGrantActor>[0]) =>
+      evaluateTargetUserAuthority(prepareGrantActor(principal), target, 'user:write')
+    const denied = { allowed: false, reason: '当前账号无权执行该管理操作' }
+    expect(check({ ...actor, isDisabled: true, isSuperAdmin: true })).toEqual(denied)
+    expect(check({ ...actor, roles: [reader] })).toEqual(denied)
+    expect(check(actor)).toEqual({ allowed: true })
+  })
+
+  it('超管转授权仍受停用状态和部门绑定约束', () => {
+    const admin = { ...actor, isSuperAdmin: true }
+    const grant = prepareGrantActor(admin)
+    const role = { ...reader, targetDepartmentId: null }
+    expect(evaluateGrantAuthority(grant, role, 'user:write')).toEqual({
+      allowed: false,
+      reason: '本部门和部门子树角色必须指定适用部门',
+    })
+    expect(
+      evaluateGrantAuthority(
+        grant,
+        { ...role, dataScope: 'ALL', targetDepartmentId: 'rd' },
+        'user:write',
+      ).allowed,
+    ).toBe(false)
+    const global = { ...role, dataScope: 'ALL' } as const
+    expect(evaluateGrantAuthority(grant, global, 'user:write')).toEqual({ allowed: true })
+    expect(
+      evaluateGrantAuthority(
+        prepareGrantActor({ ...admin, isDisabled: true }),
+        global,
+        'user:write',
+      ),
+    ).toEqual({ allowed: false, reason: '账号已停用' })
+  })
+
+  it('裁剪部门模块后维护角色时部门范围降为本人，全局范围仍不可越权授予', () => {
+    const role = { permissions: ['user:read'], dataScope: 'SELF_ONLY', scopeOverrides: [] } as const
+    const principal = {
+      ...actor,
+      departmentId: null,
+      departmentIds: [],
+      roles: [{ ...membership('SELF_ONLY').roles[0]!, ...role }],
+    }
+    const grantor = { ...prepareGrantActor(principal), departmentsInstalled: false }
+    expect(
+      evaluateGrantAuthority(grantor, { ...role, dataScope: 'DEPT_ONLY' }, 'user:read').allowed,
+    ).toBe(true)
+    expect(
+      evaluateGrantAuthority(grantor, { ...role, dataScope: 'ALL' }, 'user:read').allowed,
+    ).toBe(false)
+    expect(evaluateGrantAuthority(grantor, role, 'user:write')).toEqual({
+      allowed: false,
+      reason: '当前账号无权执行该管理操作',
+    })
+  })
+
+  it('转授权检查每个权限的覆盖范围，空角色按管理操作检查默认范围', () => {
+    const grantor = prepareGrantActor(actor)
+    const role = {
+      dataScope: 'SELF_ONLY',
+      permissions: ['user:read', 'user:write'],
+      scopeOverrides: [],
+    } as const
+    expect(evaluateGrantAuthority(grantor, role, 'user:write')).toEqual({ allowed: true })
+    expect(
+      evaluateGrantAuthority(
+        grantor,
+        {
+          ...role,
+          scopeOverrides: [
+            { permission: 'user:read', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+            { permission: 'user:write', dataScope: 'ALL', customDepartmentIds: [] },
+          ],
+        },
+        'user:write',
+      ).allowed,
+    ).toBe(false)
+    expect(
+      evaluateGrantAuthority(grantor, { ...role, permissions: [], dataScope: 'ALL' }, 'user:write')
+        .allowed,
+    ).toBe(false)
+    expect(
+      evaluateGrantAuthority(
+        grantor,
+        { ...role, permissions: ['user:read', 'role:write'] },
+        'user:write',
+      ),
+    ).toEqual({ allowed: false, reason: '禁止授予当前账号未持有的权限点：role:write' })
+  })
+
+  it.runIf(hasDepartmentScope)(
+    '目标用户的自定义角色须明确部门且全部可见，不能只检查首个角色',
+    () => {
+      const grantor = prepareGrantActor(actor)
+      const check = (customDepartmentIds: string[]) =>
+        evaluateTargetUserAuthority(
+          grantor,
+          {
+            id: 'other',
+            isSuperAdmin: false,
+            roles: [
+              { permissions: ['user:write'], dataScope: 'SELF_ONLY', scopeOverrides: [] },
+              {
+                permissions: ['user:write'],
+                dataScope: 'CUSTOM',
+                customDepartmentIds,
+                scopeOverrides: [],
+              },
+            ],
+          },
+          'user:write',
+        )
+      expect(check(['rd', 'rd-1'])).toEqual({ allowed: true })
+      for (const ids of [[], ['rd', 'product']]) {
+        expect(check(ids)).toEqual({
+          allowed: false,
+          reason: '禁止操作持有超出当前账号可见范围自定义部门角色的目标用户',
+        })
+      }
+    },
+  )
 
   it('研发主管兼产品成员，查看按操作合并，写入、交集和转授权只覆盖研发子树', () => {
     expect(resolveDataScope(actor, 'user:read')).toEqual({

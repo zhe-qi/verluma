@@ -126,11 +126,10 @@ export function emitDevSummary(event: WideEventPayload) {
     txDurationMs,
     warnings,
     errorTag,
-    errorCode: recordedCode,
+    errorCode,
     jobName,
     fields,
   } = event
-  const errorCode = errorTag === 'CapacityUnavailable' ? 'SERVICE_UNAVAILABLE' : recordedCode
   const error = errorCode ? errors.get(errorCode) : undefined
   const outboxId = fields['outboxEventId']
   const origin =

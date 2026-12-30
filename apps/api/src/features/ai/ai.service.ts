@@ -335,13 +335,15 @@ const predictLatest = Effect.fnUntraced(function* (input: PredictAiMessageInput)
     model.egressPolicyId,
     context,
   ])
+  let skipped = false
   const prediction = yield* redis.getOrSetJson(
     'ai:prediction:' + key,
     predictionSchema,
-    { ttlSeconds: 120 },
+    { ttlSeconds: 120, canStore: () => !skipped },
     Effect.gen(function* () {
       // 同一条回答只领取一次，切页、并发打开或中止后均不重复发起付费调用。
       if ((yield* redis.incrWithExpire('ai:prediction:claim:' + latest.id, 120)) !== 1) {
+        skipped = true
         return null
       }
       return yield* generatePrediction(actor.id, env, model, context)

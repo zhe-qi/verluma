@@ -276,7 +276,7 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       assert.isNull(yield* redis.get(cacheKey))
       assert.strictEqual((yield* getUnreadSummary()).personalUnreadCount, 0)
 
-      // 4. 发布公告后应按前缀失效未读缓存
+      // 4. 公告版本变化后，即使个人缓存仍在，也要读取新计数
       const notice = yield* createNotice({
         title: '缓存测试公告',
         content: '公告正文',
@@ -288,7 +288,7 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
         publishNow: false,
       })
       yield* publishNotice(notice.id, (yield* getNoticeById(notice.id)).version)
-      assert.isNull(yield* redis.get(cacheKey))
+      assert.isNotNull(yield* redis.get(cacheKey))
 
       const afterPublish = yield* getUnreadSummary()
       assert.strictEqual(afterPublish.noticeUnreadCount, initial.noticeUnreadCount + 1)
@@ -299,7 +299,7 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
       assert.strictEqual((yield* getUnreadSummary()).noticeUnreadCount, initial.noticeUnreadCount)
 
       yield* revokeNotice(notice.id)
-      assert.isNull(yield* redis.get(cacheKey))
+      assert.strictEqual((yield* getUnreadSummary()).noticeUnreadCount, initial.noticeUnreadCount)
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

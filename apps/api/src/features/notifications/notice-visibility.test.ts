@@ -6,7 +6,9 @@ import { createNotice, getNoticeById, publishNotice, revokeNotice } from '#featu
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
+import { invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
 import { currentInstant } from '#shared/current-instant'
+import { appError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
@@ -62,6 +64,11 @@ it.effect('直接发布和草稿发布均在推送前刷新收件人的未读汇
         { id: admin.id, username: 'admin', name: '发布人', isSuperAdmin: true },
       ]),
     )
+    const redis = yield* RedisService
+    // 模拟扫描在找到该用户前已达到上限。
+    const unlink = vi
+      .spyOn(redis, 'unlinkByPrefix')
+      .mockReturnValue(Effect.succeed({ deletedCount: 1000, truncated: true }))
     const summary = getUnreadSummary().pipe(
       Effect.provideService(CurrentActor, member),
       Effect.provideService(DbService, db),
@@ -80,11 +87,48 @@ it.effect('直接发布和草稿发布均在推送前刷新收件人的未读汇
     })
     const input = CreateNoticeInputSchema.parse({ title: '通知', content: '正文' })
     assert.equal((yield* summary).noticeUnreadCount, 0)
+    // 旧查询已读到零，在发布之后才回填。推送触发的请求不能等待它或复用旧结果。
+    yield* invalidateCacheKeys(unreadSummaryCacheKey(member.id))
+    const started = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const original = redis.getOrSetJson
+    using delayed = vi
+      .spyOn(redis, 'getOrSetJson')
+      .mockImplementationOnce((key, schema, options, load) =>
+        original(
+          key,
+          schema,
+          options,
+          load.pipe(
+            Effect.tap(() =>
+              Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            ),
+          ),
+        ),
+      )
+    const prior = yield* Effect.forkChild(summary)
+    yield* Deferred.await(started)
     const direct = yield* createNotice({ ...input, publishNow: true }).pipe(onPublish)
+    yield* Deferred.succeed(release, undefined)
+    assert.equal((yield* Fiber.join(prior)).noticeUnreadCount, 0)
+    assert.equal((yield* summary).noticeUnreadCount, 1)
+    assert.isAtLeast(delayed.mock.calls.length, 2)
+
     const draft = yield* createNotice(input)
     yield* publishNotice(draft.id, (yield* getNoticeById(draft.id)).version).pipe(onPublish)
+    assert.equal(unlink.mock.calls.length, 0)
     assert.deepEqual(received, [1, 2])
+    // 写版本失败时删除旧版本，读取共享状态失败时直接查库。
+    using set = vi
+      .spyOn(redis, 'set')
+      .mockReturnValueOnce(Effect.fail(appError('INTERNAL_SERVER_ERROR')))
     yield* revokeNotice(direct.id)
+    assert.equal(set.mock.calls.length, 1)
+    using get = vi
+      .spyOn(redis, 'get')
+      .mockReturnValueOnce(Effect.fail(appError('INTERNAL_SERVER_ERROR')))
+    assert.equal((yield* summary).noticeUnreadCount, 1)
+    assert.isAtLeast(get.mock.calls.length, 1)
     assert.equal((yield* summary).noticeUnreadCount, 1)
   }).pipe(
     Effect.ensuring(Effect.promise(harness.truncateAllTables)),

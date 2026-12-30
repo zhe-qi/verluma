@@ -7,6 +7,8 @@ import { DeleteResultSchema } from '#core/primitives'
 
 import * as schema from './schema.ts'
 
+const approvalWriteErrors = pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION'])
+
 export const contract = {
   catalog: adminProcedure('approval:design')
     .meta(
@@ -48,7 +50,7 @@ export const contract = {
     .output(schema.ApprovalDefinitionSchema),
   saveDraft: audited(
     adminProcedure('approval:design')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -78,7 +80,7 @@ export const contract = {
   ),
   publish: audited(
     adminProcedure('approval:design')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -132,7 +134,7 @@ export const contract = {
     .output(schema.ApprovalSimulationSchema),
   start: audited(
     adminProcedure('approval:start')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -169,7 +171,7 @@ export const contract = {
     .output(schema.ApprovalDetailSchema),
   vote: audited(
     adminProcedure('approval:vote')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -184,7 +186,7 @@ export const contract = {
   ),
   withdraw: audited(
     adminProcedure('approval:read')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -199,7 +201,7 @@ export const contract = {
   ),
   remind: audited(
     adminProcedure('approval:read')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',
@@ -214,7 +216,7 @@ export const contract = {
   ),
   retry: audited(
     adminProcedure('approval:retry')
-      .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY', 'UNIQUE_VIOLATION']))
+      .errors(approvalWriteErrors)
       .meta(
         contractRoute({
           method: 'POST',

@@ -4,7 +4,7 @@ import process from 'node:process'
 import { assert, describe, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
-import { beforeAll } from 'vitest'
+import { beforeAll, expect } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -167,6 +167,29 @@ describe('PGlite', () => {
   beforeAll(async () => {
     harness = await createPgliteTestHarness()
     return () => harness.close()
+  })
+  it('跨定义不能重复起单，当前节点和事件均须属于本实例', async () => {
+    const pg = harness.pg
+    await pg.exec(`
+      insert into "user"(name,username) values ('测试','fixture');
+      insert into approval_definitions(key,name,business_type,graph) values ('a','a','order','{}'),('b','b','order','{}');
+      insert into approval_versions(definition_id,version,graph) select id,1,graph from approval_definitions;
+      insert into approval_instances(definition_id,version_id,version,definition_name,business_type,business_id,business_version,summary,fields,applicant_id)
+        select definition_id,v.id,1,d.name,d.business_type,d.name,'1','test','{}',u.id from approval_versions v join approval_definitions d on d.id=v.definition_id cross join "user" u;
+      insert into approval_nodes(instance_id,step_id,title,quorum,deadline_at) select id,'s','s',1,now() from approval_instances;
+      update approval_instances i set current_node_id=n.id from approval_nodes n where n.instance_id=i.id;
+    `)
+    await expect(
+      pg.exec("update approval_instances set business_id='a' where business_id='b'"),
+    ).rejects.toMatchObject({ code: '23505' })
+    await Promise.all(
+      [
+        'update approval_instances i set current_node_id=n.id from approval_nodes n where n.instance_id<>i.id',
+        "insert into approval_events(instance_id,node_id,kind) select i.id,n.id,'approved' from approval_instances i join approval_nodes n on n.instance_id<>i.id",
+        "insert into approval_active_definitions select 'other',id from approval_definitions limit 1",
+      ].map((statement) => expect(pg.exec(statement)).rejects.toMatchObject({ code: '23503' })),
+    )
+    await harness.truncateAllTables()
   })
   it.effect('校验修订号冲突、满值删除和审计', () =>
     harness

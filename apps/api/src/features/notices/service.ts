@@ -4,7 +4,7 @@ import { match } from 'ts-pattern'
 import { AuditService } from '#infra/audit.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
-import { invalidateCachePrefix, NOTIFICATIONS_UNREAD_CACHE_PREFIX } from '#shared/cache'
+import { invalidateNoticeSummaries } from '#shared/cache'
 import { appError } from '#shared/errors'
 import {
   CurrentActor,
@@ -95,7 +95,7 @@ const noticePublishedEvent = (notice: Notice): SseEventMessage => ({
 
 /** 提交后先清理未读缓存，避免收到推送的客户端立即回查到旧计数。 */
 const schedulePublishBroadcast = Effect.fnUntraced(function* (db: DbServiceShape, notice: Notice) {
-  yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
+  yield* db.onAfterCommit(invalidateNoticeSummaries)
   const maybeHub = yield* Effect.serviceOption(SseHubService)
   if (Option.isNone(maybeHub)) {
     return
@@ -379,7 +379,7 @@ export const revokeNotice = Effect.fn('notices.revoke')(function* (id: string) {
         resourceId: dto.id,
         afterSnapshot: dto,
       })
-      yield* db.onAfterCommit(invalidateCachePrefix(NOTIFICATIONS_UNREAD_CACHE_PREFIX))
+      yield* db.onAfterCommit(invalidateNoticeSummaries)
       return dto
     }),
   )

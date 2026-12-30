@@ -1,14 +1,21 @@
 import { ORPCError } from '@orpc/client'
 import { call, os } from '@orpc/server'
+import { RPCHandler } from '@orpc/server/fetch'
 import { Context, Effect } from 'effect'
 import { describe, expect, it } from 'vitest'
 
 import { mapPgError } from '#infra/db.layer'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
+import { accessMeta } from '@verluma/contract'
 import { createWideEventCollector, type WideEventCollector } from '@verluma/runtime'
 
-import { appError, type AppError } from './errors.ts'
-import { createOrpcEffectContextFromBase, handlerGen } from './orpc.ts'
+import { appError, CapacityUnavailable, type AppError } from './errors.ts'
+import {
+  createAccessMetaInterceptor,
+  createOrpcEffectContextFromBase,
+  handlerGen,
+  ORPC_ERROR_STATUS_MAP,
+} from './orpc.ts'
 import { CurrentActor, type AuthenticatedUser } from './request-context.ts'
 
 const USER: AuthenticatedUser = {
@@ -73,7 +80,66 @@ async function callAndCatch(
   return call(procedure, undefined, { context }).catch((error: unknown) => error)
 }
 
+it.each([true, false])(
+  '账号设置例外由元数据控制，不随路由名称变化（预解析=%s）',
+  async (preloaded) => {
+    const base = createContext(createCountingCollector().collector)
+    const user = { ...USER, mustChangePassword: true }
+    const fresh: boolean[] = []
+    const context: AppRouterContext = {
+      ...base,
+      requestContext: { ...base.requestContext, user: preloaded ? user : null },
+      resolveIdentity: (refresh) => {
+        fresh.push(refresh === true)
+        return Effect.succeed({ sessionId: 'sess', user })
+      },
+    }
+    const self = { auth: 'authenticated', scope: 'admin', permission: 'self' } as const
+    const procedure = os.$context<AppRouterContext>()
+    const handler = new RPCHandler<AppRouterContext>(
+      {
+        auth: { me: procedure.meta(accessMeta(self)).handler(() => true) },
+        renamed: procedure
+          .meta(accessMeta({ ...self, freshIdentity: true, allowDuringAccountSetup: true }))
+          .handler(() => true),
+      },
+      {
+        errorStatuses: ORPC_ERROR_STATUS_MAP,
+        clientInterceptors: [createAccessMetaInterceptor('rpc')],
+      },
+    )
+    const request = async (path: string) => {
+      const { response } = await handler.handle(
+        new Request('http://localhost/' + path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ json: {} }),
+        }),
+        { context },
+      )
+      return response?.json()
+    }
+    expect(await request('auth/me')).toMatchObject({ json: { code: 'PASSWORD_CHANGE_REQUIRED' } })
+    expect(await request('renamed')).toEqual({ json: true })
+    expect(fresh).toEqual(preloaded ? [] : [false, true])
+  },
+)
+
 describe('wrapEffectWithWideEvent 双层包裹', () => {
+  it('容量不足的响应和宽事件使用同一标准错误码', async () => {
+    const { collector, recordErrorCalls } = createCountingCollector()
+    const procedure = createProcedure(function* () {
+      return yield* new CapacityUnavailable({ message: '容量不足' })
+    })
+    const error = await callAndCatch(procedure, createContext(collector))
+    expect(error).toMatchObject({ code: 'SERVICE_UNAVAILABLE' })
+    expect(collector.finalize(0)).toMatchObject({
+      errorTag: 'CapacityUnavailable',
+      errorCode: 'SERVICE_UNAVAILABLE',
+    })
+    expect(recordErrorCalls()).toBe(1)
+  })
+
   it.each([false, true])(
     '23505 宽事件只记录 SQLSTATE、操作和约束名（DB 已映射=%s）',
     async (mapped) => {

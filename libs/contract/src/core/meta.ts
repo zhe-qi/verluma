@@ -10,17 +10,24 @@ export type PermissionKey = Permission | 'self'
 
 export type StepUp = 'required' | 'always' | 'mfa'
 
+interface IdentityOptions {
+  /** 延迟解析身份时跳过主体缓存。危险操作复验始终使用最新身份。 */
+  readonly freshIdentity?: true
+  /** 强制改密或绑定验证器期间，仅允许完成账号设置所需的本人接口。 */
+  readonly allowDuringAccountSetup?: true
+}
+
 export type AccessMeta =
   | {
       readonly auth: 'public'
       readonly scope: PublicContractScope
     }
-  | {
+  | (IdentityOptions & {
       readonly auth: 'authenticated'
       readonly scope: AuthenticatedContractScope
       readonly permission: PermissionKey
       readonly stepUp?: StepUp
-    }
+    })
 
 const [accessMeta, getAccessMeta] = defineMeta(
   'verluma:access',
@@ -75,20 +82,25 @@ export const publicProcedure = oc
 export function scopedProcedure<TScope extends AuthenticatedContractScope>(
   scope: TScope,
   permission: PermissionKey,
+  identity?: IdentityOptions,
 ) {
-  return oc.errors(AUTH_BASE_ERRORS).meta(accessMeta({ auth: 'authenticated', scope, permission }))
+  return oc
+    .errors(AUTH_BASE_ERRORS)
+    .meta(accessMeta({ ...identity, auth: 'authenticated', scope, permission }))
 }
 
-export function clientProcedure(permission: PermissionKey) {
-  return scopedProcedure('client', permission)
+export function clientProcedure(permission: PermissionKey, identity?: IdentityOptions) {
+  return scopedProcedure('client', permission, identity)
 }
 
-export function adminProcedure(permission: PermissionKey, options?: { readonly stepUp: StepUp }) {
-  const procedure = scopedProcedure('admin', permission)
-  if (!options) {
-    return procedure
+export function adminProcedure(
+  permission: PermissionKey,
+  options?: IdentityOptions & { readonly stepUp?: StepUp },
+) {
+  if (!options?.stepUp) {
+    return scopedProcedure('admin', permission, options)
   }
-  return procedure
+  return scopedProcedure('admin', permission)
     .errors(pickOrpcErrors(['STEP_UP_REQUIRED']))
-    .meta(accessMeta({ auth: 'authenticated', scope: 'admin', permission, stepUp: options.stepUp }))
+    .meta(accessMeta({ ...options, auth: 'authenticated', scope: 'admin', permission }))
 }

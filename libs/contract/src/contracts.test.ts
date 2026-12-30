@@ -305,6 +305,23 @@ describe('contract routers & purity invariants', () => {
     }
   })
 
+  it('身份刷新和账号设置例外由契约显式声明', () => {
+    for (const { router } of CONTRACT_SCOPE_ENTRIES) {
+      for (const { key, procedure } of collectProcedures(router)) {
+        const access = getAccessMeta(procedure)
+        if (access?.auth !== 'authenticated') {
+          continue
+        }
+        expect(access.allowDuringAccountSetup === true).toBe(
+          key === 'auth.me' || key === 'auth.changePassword',
+        )
+        expect(access.freshIdentity === true).toBe(
+          key === 'auth.me' || key === 'auth.verifyStepUp' || key.startsWith('ai.'),
+        )
+      }
+    }
+  })
+
   it('enforces public access metadata on every public contract', () => {
     const publicEntries = CONTRACT_SCOPE_ENTRIES.filter((entry) => entry.auth === 'public')
     expect(publicEntries.length).toBeGreaterThan(0)

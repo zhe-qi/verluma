@@ -3,6 +3,7 @@ import process from 'node:process'
 import { Context, Effect, Layer } from 'effect'
 import { z } from 'zod'
 
+import { toError } from '#shared/to-error'
 import {
   HealthRegistry,
   ShutdownController,
@@ -52,7 +53,7 @@ function buildServerLayer(
       const startedAtMs = performance.now()
       const env = yield* Effect.try({
         try: () => parseEnv(),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        catch: toError,
       })
       const health = yield* HealthRegistry
       const shutdown = yield* ShutdownController
@@ -93,7 +94,7 @@ function buildServerLayer(
                 )
               },
             }),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          catch: toError,
         }),
         // 忽略原因：释放阶段的关闭异常不能覆盖服务退出原因。
         (close) => Effect.tryPromise(close).pipe(Effect.ignore),

@@ -3,8 +3,8 @@ import { defineRelations, eq, sql } from 'drizzle-orm'
 import { boolean, jsonb, pgTable, uuid } from 'drizzle-orm/pg-core'
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect'
 import { SqlError, UniqueViolation } from 'effect/sql/SqlError'
-import { TestClock } from 'effect/testing'
-import { afterAll, beforeAll } from 'vitest'
+import { Spy, TestClock } from 'effect/testing'
+import { afterAll, beforeAll, vi } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { assertTenantIsolation } from '#testing/tenant-isolation'
@@ -715,6 +715,125 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     }).pipe(Effect.provide(harness.dbLayer)),
   )
 
+  it.effect('保存点不能提升隔离级别，外层已开启可重复读时允许显式或隐式继承', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const options = { isolationLevel: 'repeatable read' } as const
+      let runs = 0
+      const inner = db.withTransaction(
+        Effect.sync(() => ++runs),
+        options,
+      )
+      const rejected = yield* db.withTransaction(Effect.exit(inner))
+      assert.include(Cause.squash(requireFailureCause(rejected)), { code: 'UNPROCESSABLE_ENTITY' })
+      assert.equal(runs, 0)
+      assert.equal(yield* db.withTransaction(db.withTransaction(inner), options), 1)
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('显式分组最多并发五项，整组等待超过单项时限后仍执行余项，再进入下一组', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const event = createWideEventCollector({ kind: 'http', traceId: 'batch', startedAtMs: 0 })
+      const hook = Spy.effect((index: number) => {
+        if (index < 5) {
+          return Effect.never
+        }
+        if (index === 5) {
+          return Effect.die('本项失败')
+        }
+        return Effect.void
+      })
+      const hooks = Array.from({ length: 7 }, (_, index) => hook(index))
+      const tx = yield* Effect.forkChild(
+        withWideEvent(
+          event,
+          db.withTransaction(
+            Effect.gen(function* () {
+              yield* db.onAfterCommit(hooks)
+              yield* db.onAfterCommit(hook(7))
+            }),
+          ),
+        ),
+      )
+      yield* Spy.awaitRuns(hook, 5)
+      assert.lengthOf(Spy.runs(hook), 5)
+      yield* TestClock.adjust(AFTER_COMMIT_HOOK_TIMEOUT_MS + 10)
+      yield* Fiber.join(tx)
+      const runs = Spy.runs(hook)
+      const started = runs.map(({ args: [index] }) => index)
+      assert.deepStrictEqual(
+        started.toSorted((a, b) => a - b),
+        [0, 1, 2, 3, 4, 5, 6, 7],
+      )
+      assert.strictEqual(started.at(-1), 7)
+      for (const {
+        args: [index],
+        exit,
+      } of runs) {
+        assert.isDefined(exit)
+        if (index < 5) {
+          assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+        } else if (index === 5) {
+          assert.isTrue(Exit.isFailure(exit) && Cause.hasDies(exit.cause))
+        } else {
+          assert.isTrue(Exit.isSuccess(exit))
+        }
+      }
+      const fields = event.finalize(6000).fields
+      assert.strictEqual(fields.afterCommitHookTimeoutCount, 5)
+      assert.strictEqual(fields.afterCommitHookFailureCount, 1)
+      assert.isAtLeast(Number(fields.afterCommitDurationMs), AFTER_COMMIT_HOOK_TIMEOUT_MS)
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('BEGIN 长时间等待后失败，不记录慢事务', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const event = createWideEventCollector({ kind: 'http', traceId: 'no-begin', startedAtMs: 0 })
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      using exec = vi.spyOn(harness.pg, 'exec').mockImplementationOnce(async () => {
+        entered.resolve()
+        await release.promise
+        throw new Error('模拟开启事务失败')
+      })
+      const transaction = yield* Effect.forkChild(
+        withWideEvent(event, db.withTransaction(Effect.void)),
+      )
+      yield* Effect.promise(() => entered.promise)
+      yield* TestClock.adjust(500)
+      release.resolve()
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(transaction)))
+      assert.strictEqual(exec.mock.calls[0]?.[0], 'BEGIN')
+      assert.strictEqual(event.finalize(500).txDurationMs, 0)
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
+  it.effect('排队等待连接不计入事务耗时，提交后等待也不计入', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const acquired = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const first = yield* Effect.forkChild(
+        db.withTransaction(
+          Deferred.succeed(acquired, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        ),
+      )
+      yield* Deferred.await(acquired)
+      const event = createWideEventCollector({ kind: 'http', traceId: 'queue', startedAtMs: 0 })
+      const second = yield* Effect.forkChild(
+        withWideEvent(event, db.withTransaction(db.onAfterCommit(Effect.void))),
+        { startImmediately: true },
+      )
+      yield* TestClock.adjust(500)
+      yield* Deferred.succeed(release, undefined)
+      yield* Fiber.join(first)
+      yield* Fiber.join(second)
+      assert.strictEqual(event.finalize(500).txDurationMs, 0)
+    }).pipe(Effect.provide(harness.dbLayer)),
+  )
+
   it.effect('单条 onAfterCommit 钩子超时或失败均不阻塞后续钩子，并记录宽事件告警字段', () =>
     Effect.gen(function* () {
       const db = yield* DbService
@@ -750,6 +869,7 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
                     hooksFired.push('after-timeout')
                   }),
                 )
+                yield* db.onAfterCommit(Effect.fail(new Error('hook-first')))
                 yield* db.onAfterCommit(Effect.fail(new Error('hook-boom')))
                 yield* db.onAfterCommit(
                   Effect.sync(() => {
@@ -770,6 +890,11 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
         const finalized = wideEvent.finalize(1_500)
         assert.strictEqual(finalized.fields.afterCommitHookTimedOut, true)
         assert.strictEqual(finalized.fields.afterCommitHookTimeoutMs, AFTER_COMMIT_HOOK_TIMEOUT_MS)
+        assert.strictEqual(finalized.fields.afterCommitHookFailureCount, 2)
+        assert.strictEqual(finalized.fields.afterCommitHookTimeoutCount, 1)
+        assert.include(JSON.stringify(finalized.fields.afterCommitHookErrors), 'hook-first')
+        assert.include(JSON.stringify(finalized.fields.afterCommitHookErrors), 'hook-boom')
+        assert.strictEqual(finalized.txDurationMs, 0)
         assert.strictEqual(finalized.fields.afterCommitHookFailed, true)
       }).pipe(Effect.ensuring(Effect.promise(() => harness.truncateAllTables())))
     }).pipe(Effect.provide(harness.dbLayer)),
@@ -780,7 +905,8 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
     () =>
       Effect.gen(function* () {
         const db = yield* DbService
-        const hooksFired: string[] = []
+        const outerHook = Spy.effect(Effect.void)
+        const innerHook = Spy.effect(Effect.void)
 
         yield* Effect.gen(function* () {
           yield* db.withTransaction(
@@ -792,11 +918,7 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
                   value: 'outer-ok',
                 }),
               )
-              yield* db.onAfterCommit(
-                Effect.sync(() => {
-                  hooksFired.push('outer-hook')
-                }),
-              )
+              yield* db.onAfterCommit(outerHook)
 
               // 子事务先写数据并注册提交后钩子，随后触发 SQL 错误（23505）却被业务吞错返回成功；
               // 此时 PG 连接已进入 25P02 中止态，RELEASE SAVEPOINT 必败
@@ -810,11 +932,7 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
                         value: 'inner',
                       }),
                     )
-                    yield* db.onAfterCommit(
-                      Effect.sync(() => {
-                        hooksFired.push('inner-hook-should-never-fire')
-                      }),
-                    )
+                    yield* db.onAfterCommit(innerHook)
                     // 故意触发 23505 唯一冲突并吞错返回成功，使子保存点停留在 25P02 状态
                     yield* db
                       .use((d) =>
@@ -849,7 +967,11 @@ describe('infra/db.layer（PGlite 非特权快照、SAVEPOINT、跨 Fiber 拦截
             'tx.outer.after_recovery',
             'tx.outer.survive',
           ])
-          assert.deepStrictEqual(hooksFired, ['outer-hook'])
+          assert.deepStrictEqual(
+            Spy.runs(outerHook).map(({ exit }) => exit?._tag),
+            ['Success'],
+          )
+          assert.isEmpty(Spy.runs(innerHook))
         }).pipe(Effect.ensuring(Effect.promise(() => harness.truncateAllTables())))
       }).pipe(Effect.provide(harness.dbLayer)),
   )

@@ -2,7 +2,12 @@ import { Effect } from 'effect'
 import { z } from 'zod'
 
 import { APPROVAL_INBOX_CHANNEL } from '#shared/approval-bindings'
-import { cachedJson, invalidateCacheKeys, unreadSummaryCacheKey } from '#shared/cache'
+import {
+  cachedJson,
+  invalidateCacheKeys,
+  readNoticeVersion,
+  unreadSummaryCacheKey,
+} from '#shared/cache'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
@@ -39,20 +44,23 @@ const cachedUnreadSchema = z.object({ audience: z.string(), summary: UnreadSumma
 export const getUnreadSummary = Effect.fn('notifications.unreadSummary')(function* () {
   const actor = yield* CurrentActor
   const ctx = extractNoticeVisibilityContext(actor)
-  // 站内信按用户失效，公告还依赖实时的部门和角色。保留原键，在缓存值中核对受众。
-  const audience = JSON.stringify([ctx.departmentIds.toSorted(), ctx.roleIds.toSorted()])
   const load = getUnreadCountsRepo(ctx).pipe(
     Effect.map(({ personalUnreadCount, noticeUnreadCount }) =>
       buildUnreadSummary(personalUnreadCount, noticeUnreadCount),
     ),
   )
+  const version = yield* readNoticeVersion
+  if (version === null) {
+    return yield* load
+  }
+  // 保留个人单键删除语义。版本和受众同时约束缓存命中与在途请求合并。
+  const audience = JSON.stringify([version, ctx.departmentIds.toSorted(), ctx.roleIds.toSorted()])
   const cached = yield* cachedJson(
     unreadSummaryCacheKey(actor.id),
     cachedUnreadSchema.refine((entry) => entry.audience === audience),
-    { ttlSeconds: UNREAD_SUMMARY_CACHE_TTL_SECONDS },
+    { ttlSeconds: UNREAD_SUMMARY_CACHE_TTL_SECONDS, variant: audience },
     load.pipe(Effect.map((summary) => ({ audience, summary }))),
   )
-  // 同键在途请求可能复用了旧归属的结果，不能直接返回。
   return cached?.audience === audience ? cached.summary : yield* load
 })
 

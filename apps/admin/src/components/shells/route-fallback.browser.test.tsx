@@ -68,12 +68,11 @@ function LoadingTableHarness() {
       }
       isLoading={loading}
       isEmpty={!loading && items.length === 0}
-      pagination={toPaginationState(
-        loading ? undefined : { pageSize: 20, total: 1 },
-        1,
-        () => {},
-        () => {},
-      )}
+      pagination={toPaginationState(loading ? undefined : { pageSize: 20, total: 1 }, {
+        page: 1,
+        setPage: () => {},
+        handlePageSizeChange: () => {},
+      })}
     >
       <DataTable table={table} />
     </ListPageShell>
@@ -123,7 +122,10 @@ function LastPageHarness({ total }: { total: number }) {
           },
           rows,
         )}
-        pagination={toPaginationState({ pageSize: 20, total: count }, current, setCurrent)}
+        pagination={toPaginationState(
+          { pageSize: 20, total: count },
+          { page: current, setPage: setCurrent },
+        )}
       >
         当前记录 {rows}
       </ListPageShell>

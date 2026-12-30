@@ -3,6 +3,7 @@ import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
+import { auditLogScopeColumns, loginLogScopeColumns } from '#shared/data-scope/logs'
 import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import {
   roles,
@@ -27,20 +28,6 @@ import {
   type LoginBucketStatRow,
   type UserCountSnapshot,
 } from './logic.ts'
-
-function auditScopeSql(scope: DataScopePlan) {
-  return toScopeSql(scope, {
-    departmentIdCol: auditLogs.departmentId,
-    ownerIdCol: auditLogs.actorId,
-  })
-}
-
-function loginScopeSql(scope: DataScopePlan) {
-  return toScopeSql(scope, {
-    departmentIdCol: loginLogs.departmentId,
-    ownerIdCol: loginLogs.userId,
-  })
-}
 
 /**
  * 将 `timestamptz` 列投影为本期时间桶下标（`0 .. bucketCount - 1`）。
@@ -85,7 +72,7 @@ export const getAuditBucketCountsRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = auditScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, auditLogScopeColumns)
   const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
   const bucketExpr = windowBucketIndexSql(auditLogs.createdAt, window)
@@ -113,7 +100,7 @@ export const getAuditTopModulesRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = auditScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, auditLogScopeColumns)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
   const countExpr = sql<number>`count(*)::int`
@@ -141,7 +128,7 @@ export const listRecentAuditRowsRepo = Effect.fnUntraced(function* (
   limit: number,
 ) {
   const db = yield* DbService
-  const scopeFilter = auditScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, auditLogScopeColumns)
   return yield* db.use((d) =>
     d
       .select({
@@ -164,7 +151,7 @@ export const getLoginBucketStatsRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = loginScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
   const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
   const bucketExpr = windowBucketIndexSql(loginLogs.createdAt, window)
@@ -196,7 +183,7 @@ export const getLoginClientDistributionRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = loginScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
   const where = and(
@@ -234,7 +221,7 @@ export const listRecentFailedLoginRowsRepo = Effect.fnUntraced(function* (
   limit: number,
 ) {
   const db = yield* DbService
-  const scopeFilter = loginScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
   return yield* db.use((d) =>
     d
       .select({
@@ -260,7 +247,7 @@ export const getActiveUserCountsRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = loginScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
   const previousStart = Temporal.Instant.fromEpochMilliseconds(window.previousStartMs)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
@@ -311,7 +298,7 @@ export const getActiveUserBucketCountsRepo = Effect.fnUntraced(function* (
   window: DashboardWindow,
 ) {
   const db = yield* DbService
-  const scopeFilter = loginScopeSql(scope)
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
   const currentStart = Temporal.Instant.fromEpochMilliseconds(window.currentStartMs)
   const end = Temporal.Instant.fromEpochMilliseconds(window.endMs)
 

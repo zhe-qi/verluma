@@ -243,12 +243,7 @@ function OperationLogsTab({ tabBar }: { tabBar: ReactNode }) {
           </>
         }
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <AuditDrawerContext value={{ sharedLogId, show: logDrawer.show }}>
           <DataTable table={table} getRowProps={logDrawer.getRowProps} />
@@ -445,12 +440,7 @@ function LoginLogsTab({ tabBar }: { tabBar: ReactNode }) {
       {...getListQueryState(listQuery, items.length)}
       emptyTitle={m.audit_logs_login_empty_title()}
       emptyDescription={m.audit_logs_login_empty_description()}
-      pagination={toPaginationState(
-        listQuery.data?.pagination,
-        listPagination.page,
-        listPagination.setPage,
-        listPagination.handlePageSizeChange,
-      )}
+      pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
     >
       <DataTable table={table} />
     </ListPageShell>

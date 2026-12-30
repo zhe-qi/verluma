@@ -12,6 +12,7 @@ import {
 } from 'effect'
 import { z } from 'zod'
 
+import { toError } from '#shared/to-error'
 import {
   HealthRegistry,
   WideEventSink,
@@ -69,7 +70,7 @@ export function buildWorkerLayer<R = CoreAppServices>(
         options?.env ??
         (yield* Effect.try({
           try: () => parseEnv(),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          catch: toError,
         }))
       const health = yield* HealthRegistry
       const writeStdout =

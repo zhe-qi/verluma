@@ -119,15 +119,10 @@ export type AvatarPresignUploadOutput = z.infer<typeof AvatarPresignUploadOutput
  */
 export const AUTH_PROFILE_PATCH_FIELDS = ['name', 'email'] as const
 
-const profileFields = {
-  name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
-  email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
-} as const
-
 export const UpdateProfileInputSchema = z
   .object({
-    name: patchField(profileFields.name),
-    email: patchField(profileFields.email),
+    name: patchField(AuthUserSchema.shape.name),
+    email: patchField(AuthUserSchema.shape.email),
   })
   .refine((data) => hasProvidedField(data, AUTH_PROFILE_PATCH_FIELDS), {
     message: '更新请求至少需要提供一个有效字段',

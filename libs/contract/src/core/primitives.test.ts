@@ -16,12 +16,14 @@ import {
   NonNegativeDecimalAmountSchema,
   NonNegativeNumericDecimalSchema,
   NumericDecimalSchema,
+  PasswordSchema,
   PositiveCentsSchema,
   UnsignedBigIntStringSchema,
   UsernameSchema,
   UuidSchema,
   UuidV7Schema,
   centsToDecimal,
+  compareIsoDateTimes,
   decimalToCents,
   escapeLike,
   hasProvidedField,
@@ -39,6 +41,57 @@ describe('primitives', () => {
       expect(schema.parse(id.replace('b4e', 'B4e'))).toBe(id)
       expect(z.toJSONSchema(schema)).toMatchObject({ type: 'string', format: 'uuid' })
     }
+  })
+
+  describe('新设密码的字符与规范化边界', () => {
+    it('允许首尾空格和长度边界，按 Unicode 码点检查最短长度', () => {
+      for (const value of [
+        ' 五月的清晨沿着河岸慢慢散步 ',
+        '🌲'.repeat(14) + '木',
+        '松竹'.repeat(64),
+      ]) {
+        expect(PasswordSchema.parse(value)).toBe(value)
+      }
+      for (const value of [
+        '🌲'.repeat(13) + '木',
+        '松竹'.repeat(64) + '林',
+        'e\u0301'.repeat(7) + '月',
+      ]) {
+        expect(PasswordSchema.safeParse(value).success).toBe(false)
+      }
+    })
+
+    it('长度不足时只报告一次最短长度错误，兼容字符折叠后同样适用', () => {
+      for (const value of ['短'.repeat(14), 'e\u0301'.repeat(8)]) {
+        expect(PasswordSchema.safeParse(value)).toMatchObject({
+          success: false,
+          error: {
+            issues: [
+              {
+                code: 'too_small',
+                minimum: 15,
+                inclusive: true,
+                origin: 'string',
+                message: expect.stringContaining('15'),
+              },
+            ],
+          },
+        })
+      }
+    })
+
+    it('拒绝不完整字符、规范化后的公开示例、单字符重复和循环序列', () => {
+      for (const value of [
+        '松竹'.repeat(8) + '\ud800',
+        'ＰＡＳＳＷＯＲＤpassword',
+        '山'.repeat(15),
+        '山'.repeat(128),
+        '123456789012345',
+        'QWERTYqwertyqwe',
+      ]) {
+        expect(PasswordSchema.safeParse(value).success).toBe(false)
+      }
+    })
   })
 
   describe('money amounts (cents, 2-decimal, numeric(18,6)) & bigint strings', () => {
@@ -83,6 +136,11 @@ describe('primitives', () => {
       expect(BigIntStringSchema.parse('-9223372036854775808')).toBe('-9223372036854775808')
       expect(UnsignedBigIntStringSchema.parse('18446744073709551615')).toBe('18446744073709551615')
 
+      expect(UnsignedBigIntStringSchema.parse('0')).toBe('0')
+      expect(BigIntStringSchema.safeParse('-9223372036854775809').success).toBe(false)
+      expect(BigIntStringSchema.safeParse('9223372036854775808').success).toBe(false)
+      expect(UnsignedBigIntStringSchema.safeParse('18446744073709551616').success).toBe(false)
+      expect(UnsignedBigIntStringSchema.safeParse('12.34').success).toBe(false)
       expect(BigIntStringSchema.safeParse('0123').success).toBe(false)
       expect(BigIntStringSchema.safeParse('12.34').success).toBe(false)
       expect(UnsignedBigIntStringSchema.safeParse('-1').success).toBe(false)
@@ -111,6 +169,9 @@ describe('primitives', () => {
       expect(decimalToCents('-0.00')).toBe(0)
       expect(Object.is(decimalToCents('-0.00'), 0)).toBe(true)
 
+      for (const cents of [Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1]) {
+        expect(() => centsToDecimal(cents)).toThrow(/安全整数/)
+      }
       expect(() => centsToDecimal(1.5)).toThrow(RangeError)
       expect(() => decimalToCents('90071992547409.92')).toThrow(RangeError)
       expect(() => decimalToCents('-90071992547409.92')).toThrow(RangeError)
@@ -119,6 +180,15 @@ describe('primitives', () => {
   })
 
   describe('ISO date, datetime & half-open [start, end) ranges', () => {
+    it('日期和时间戳都允许单独给出起点或终点', () => {
+      for (const key of ['start', 'end']) {
+        expect(IsoDateRangeSchema.safeParse({ [key]: '2026-01-01' }).success).toBe(true)
+        expect(IsoDateTimeRangeSchema.safeParse({ [key]: '2026-01-01T00:00:00Z' }).success).toBe(
+          true,
+        )
+      }
+    })
+
     it('keeps ISO datetime as pure JSON string and requires timezone offset', () => {
       const utc = IsoDateTimeSchema.parse('2026-11-25T06:30:00Z')
       const offset = IsoDateTimeSchema.parse('2026-11-25T14:30:00+08:00')
@@ -140,6 +210,12 @@ describe('primitives', () => {
         vi.stubGlobal('Temporal', undefined)
       }
       try {
+        expect(
+          compareIsoDateTimes('2026-01-01T00:00:00.1Z', '2026-01-01T08:00:00.100000000+08:00'),
+        ).toBe(0)
+        expect(
+          compareIsoDateTimes('2026-01-01T00:00:00.1Z', '2026-01-01T00:00:00.099999999Z'),
+        ).toBe(1)
         const start = '1969-12-31T23:59:59.999999998Z'
         const end = '1970-01-01T07:59:59.999999999+08:00'
         expect(IsoDateTimeRangeSchema.safeParse({ start, end }).success).toBe(true)
@@ -236,6 +312,21 @@ describe('primitives', () => {
 
   describe('PATCH undefined vs null helpers', () => {
     const PATCH_FIELDS = ['name', 'description'] as const
+
+    it('PATCH 漏传和显式 undefined 均不应用内层默认值，显式 null 仍可清空', () => {
+      const field = z.string().min(1).default('默认').meta({ description: '说明' })
+      const schema = z.object({ a: patchField(field), b: nullablePatchField(field) })
+      expect(schema.parse({})).toStrictEqual({})
+      expect(schema.parse({ a: undefined, b: undefined })).toStrictEqual({
+        a: undefined,
+        b: undefined,
+      })
+      expect(schema.parse({ a: '值', b: null })).toStrictEqual({ a: '值', b: null })
+      expect(schema.safeParse({ a: null }).success).toBe(false)
+      expect(schema.safeParse({ b: '' }).success).toBe(false)
+      expect(schema.shape.b.meta()?.description).toBe('说明')
+      expect(() => z.toJSONSchema(schema)).not.toThrow()
+    })
 
     it('distinguishes omitted (undefined) from explicit null clear', () => {
       const schema = z.object({

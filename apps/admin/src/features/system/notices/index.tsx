@@ -527,12 +527,7 @@ export function NoticesPage() {
             </Button>
           )
         }
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable table={table} getRowProps={detailDrawer.getRowProps} />
       </ListPageShell>

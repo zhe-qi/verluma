@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Effect, Option } from 'effect'
 import { z } from 'zod'
 
-import { AuditService, withAuditActor } from '#infra/audit.layer'
+import { AuditService, createAuditDrainBatch, withAuditActor } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { assertOutsideTransaction, DbService } from '#infra/db.layer'
 import { loadEnterpriseConfig } from '#infra/enterprise-identity/config'
@@ -164,7 +164,10 @@ const planSync = Effect.fnUntraced(function* (
   )
   const userIds = [...links.values()].map((l) => l.userId)
   const bindings = yield* findBindings(connector, { subjects: [...subjects], userIds })
-  const accounts = yield* lockAccounts([...new Set([...bindings.map((b) => b.userId), ...userIds])])
+  const accounts = yield* lockAccounts(
+    [...new Set([...bindings.map((b) => b.userId), ...userIds])],
+    true,
+  )
   const roles = yield* lockMappingRoles([...new Set(mapping.rules.map((r) => r.roleId))])
   const departments = yield* lockReferencedDepartments(
     mapping.departments.map((d) => d.departmentId),
@@ -186,11 +189,11 @@ const planSync = Effect.fnUntraced(function* (
       const account = byAccount.get(binding.userId)
       return (
         excluded.has(binding.subjectId) &&
-        (!account || account.enterpriseManaged || account.isSuperAdmin)
+        (!account || (!account.deletedAt && account.enterpriseManaged) || account.isSuperAdmin)
       )
     })
   ) {
-    return yield* invalid('仅可解绑已关联的普通本地账号')
+    return yield* invalid('仅可解绑已删除账号或普通本地账号')
   }
   const mapMember = createMemberMapper(connector.id, mapping)
   const changes = members.map((member) => {
@@ -200,7 +203,11 @@ const planSync = Effect.fnUntraced(function* (
     const userId = binding?.userId ?? link?.userId
     const account = userId ? byAccount.get(userId) : undefined
     const boundUserId = binding?.userId
-    const canUnlink = !!binding && !!account && !account.enterpriseManaged && !account.isSuperAdmin
+    const canUnlink =
+      !!binding &&
+      !!account &&
+      (!!account.deletedAt || !account.enterpriseManaged) &&
+      !account.isSuperAdmin
     // 旧映射异常时，绝不以该映射发放、续期或推断人员变更。只处理来源明确证实的已绑定离职。
     if (invalidTargets && (!binding || member.status !== 'left')) {
       return { subjectId, boundUserId, canUnlink, conflict: '部门映射失效，暂停核对' }
@@ -217,6 +224,7 @@ const planSync = Effect.fnUntraced(function* (
       !!binding &&
       mapped.status === 'active' &&
       account?.status === 'disabled' &&
+      !account.deletedAt &&
       account.enterpriseManaged &&
       !account.isSuperAdmin &&
       (!link || link.userId === binding.userId)
@@ -227,7 +235,10 @@ const planSync = Effect.fnUntraced(function* (
       releasing || (canReactivate && mapping.reactivate?.includes(subjectId) === true)
     const conflict = account?.isSuperAdmin
       ? '保护超级管理员'
-      : userId && (!account || (account.status !== 'active' && !reactivating && !withdrawing))
+      : userId &&
+          (!account ||
+            (account.deletedAt && !unlinking) ||
+            (account.status !== 'active' && !reactivating && !withdrawing))
         ? '账号不存在或已停用'
         : !withdrawing &&
             link &&
@@ -387,6 +398,9 @@ const writeChanges = Effect.fnUntraced(function* (
   const authz = yield* AuthzService
   const sessions = yield* SessionStoreService
   const sse = Option.getOrUndefined(yield* Effect.serviceOption(SseHubService))
+  const disconnect = new Set<string>()
+  const invalidate = new Set<string>()
+  const batch = createAuditDrainBatch()
   for (const change of changes) {
     if (change.conflict !== null) {
       continue
@@ -425,7 +439,7 @@ const writeChanges = Effect.fnUntraced(function* (
       // 即使保留主部门等人工核对，也必须同步已确认的离职，保留来源拥有的任职供复职时比对。
       yield* saveBinding(connector, change.subjectId, userId, change.status, change.owned)
     }
-    if (change.status === 'left' && change.managed) {
+    if (!change.unlinking && change.status === 'left' && change.managed) {
       yield* disableManagedAccount(userId)
     }
     if (
@@ -434,11 +448,9 @@ const writeChanges = Effect.fnUntraced(function* (
       (change.status !== 'active' && change.previous === 'active')
     ) {
       yield* sessions.revokeUserSessions(userId)
-      if (sse) {
-        yield* db.onAfterCommit(sse.disconnectUser(userId))
-      }
+      disconnect.add(userId)
     }
-    yield* db.onAfterCommit(authz.invalidateUserCache(userId))
+    invalidate.add(userId)
     if (
       change.unlinking ||
       change.reactivating ||
@@ -449,28 +461,47 @@ const writeChanges = Effect.fnUntraced(function* (
       change.current.toSorted().join() !== change.departmentIds.join()
     ) {
       yield* audit
-        .record('user', {
-          action: 'user:assign-roles',
-          resourceId: userId,
-          beforeSnapshot: {
-            departmentIds: change.current,
-            removed: change.remove.map((g) => g.sourceId),
+        .record(
+          'user',
+          {
+            action: 'user:assign-roles',
+            resourceId: userId,
+            beforeSnapshot: {
+              departmentIds: change.current,
+              removed: change.remove.map((g) => g.sourceId),
+            },
+            afterSnapshot: {
+              connectorId: id,
+              trigger,
+              platform,
+              version: String(connector.version),
+              status: change.status,
+              ...(change.unlinking && { unlinked: true, subjectId: change.subjectId }),
+              ...(change.reactivating && {
+                reactivated: true,
+                releasedManualHold: change.releasing,
+              }),
+              paused,
+              grants,
+              departmentIds: paused ? change.current : change.departmentIds,
+            },
           },
-          afterSnapshot: {
-            connectorId: id,
-            trigger,
-            platform,
-            version: String(connector.version),
-            status: change.status,
-            ...(change.unlinking && { unlinked: true, subjectId: change.subjectId }),
-            ...(change.reactivating && { reactivated: true, releasedManualHold: change.releasing }),
-            paused,
-            grants,
-            departmentIds: paused ? change.current : change.departmentIds,
-          },
-        })
+          batch,
+        )
         .pipe(withAuditActor(actor))
     }
+  }
+  // 按原顺序先断开已撤权的连接，再刷新主体缓存，最后一次性投递本批审计。
+  if (sse && disconnect.size) {
+    yield* db.onAfterCommit(Array.from(disconnect, (userId) => sse.disconnectUser(userId)))
+  }
+  if (invalidate.size) {
+    yield* db.onAfterCommit(
+      Array.from(invalidate, (userId) => Effect.asVoid(authz.invalidateUserCache(userId))),
+    )
+  }
+  if (batch.flush) {
+    yield* db.onAfterCommit(batch.flush)
   }
 })
 
@@ -846,11 +877,10 @@ const syncLocked = Effect.fnUntraced(function* (
       const plans = yield* Effect.forEach(batches, (batch) =>
         withCurrentTenant(inspectBatch(batch)),
       )
-      if (plans.includes(null)) {
+      if (!plans.every((plan) => plan !== null)) {
         return null
       }
-      const selected = plans.filter((plan) => plan !== null)
-      let expansions = selected.reduce((count, p) => count + p.expansions, 0)
+      let expansions = plans.reduce((count, p) => count + p.expansions, 0)
       if (selection && expansions > 0) {
         const rest = members.filter((member) => !selection.has(member.subjectId))
         for (const batch of batchesOf(rest, size)) {
@@ -865,9 +895,9 @@ const syncLocked = Effect.fnUntraced(function* (
         }
       }
       return {
-        proofs: selected.map((p) => p.proof),
-        invalidTargets: selected.some((p) => p.invalidTargets),
-        summary: selected.flatMap((p) => p.summary),
+        proofs: plans.map((p) => p.proof),
+        invalidTargets: plans.some((p) => p.invalidTargets),
+        summary: plans.flatMap((p) => p.summary),
         expansions,
       }
     })

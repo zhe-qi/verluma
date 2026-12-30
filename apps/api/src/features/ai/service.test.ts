@@ -7,7 +7,7 @@ import { describe, it } from '@effect/vitest'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Deferred, Effect, Fiber, Layer } from 'effect'
-import { TestClock } from 'effect/testing'
+import { Spy, TestClock } from 'effect/testing'
 import { afterAll, beforeAll, expect, vi } from 'vitest'
 import { z } from 'zod'
 
@@ -377,6 +377,28 @@ describe('AI 会话基础切片', () => {
     const filterVisibleAuditTargetIds = vi.fn<
       NonNullable<AiWriteToolCapability['filterVisibleAuditTargetIds']>
     >(() => Effect.succeed(new Set([resourceId])))
+    const execute = Spy.effect(
+      Effect.fnUntraced(function* ({ label }: { label: string }) {
+        const db = yield* DbService
+        const collector = yield* CurrentAuditLogCollector
+        const [audit] = yield* db.use((d) =>
+          d
+            .insert(auditLogs)
+            .values({
+              actorId: userSuperAdmin,
+              actorName: '测试管理员',
+              action: 'widget:update',
+              resourceType: 'widget',
+              resourceId,
+              traceId: 'custom-widget',
+              afterSnapshot: { label },
+            })
+            .returning({ id: auditLogs.id }),
+        )
+        collector?.push(audit!.id)
+        return { id: resourceId }
+      }),
+    )
     const capabilities: AiCapabilityContribution = {
       pages: [{ pathname, title: '部件', permission: 'ai:use' }],
       readTools: [
@@ -415,26 +437,7 @@ describe('AI 会话基础切片', () => {
                 proposalSpec,
               ),
             ),
-          execute: Effect.fnUntraced(function* ({ label }) {
-            const db = yield* DbService
-            const collector = yield* CurrentAuditLogCollector
-            const [audit] = yield* db.use((d) =>
-              d
-                .insert(auditLogs)
-                .values({
-                  actorId: userSuperAdmin,
-                  actorName: '测试管理员',
-                  action: 'widget:update',
-                  resourceType: 'widget',
-                  resourceId,
-                  traceId: 'custom-widget',
-                  afterSnapshot: { label },
-                })
-                .returning({ id: auditLogs.id }),
-            )
-            collector?.push(audit!.id)
-            return { id: resourceId }
-          }),
+          execute,
           filterVisibleAuditTargetIds,
         }),
       ],
@@ -524,7 +527,13 @@ describe('AI 会话基础切片', () => {
             },
             0,
           )
+          expect(Spy.runs(execute)).toHaveLength(0)
           const decision = yield* approve(card, turn.conversation.id)
+          expect(
+            Spy.runs(execute).map(({ args: [input], exit }) => [input.label, exit?._tag]),
+          ).toEqual([['新名称', 'Success']])
+          expect((yield* approve(card, turn.conversation.id)).changed).toBe(false)
+          expect(Spy.runs(execute)).toHaveLength(1)
           expect((yield* aiDecisionReceipt(decision)).resultSummary).toEqual({ resourceId })
           const audit = yield* listAuditToolExecutions(
             ListAiAuditToolExecutionsInputSchema.parse({ conversationId: turn.conversation.id }),

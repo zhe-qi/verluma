@@ -127,7 +127,7 @@ function normalizeForRedaction(
 /**
  * 静态硬凭证脱敏：在日志单一出口抹除密码、令牌、Cookie、密钥与验证码字段，绝不整包泄漏敏感凭证。
  */
-export function redactCredentials<T>(value: T): T {
+export function redactCredentials(value: unknown): unknown {
   return normalizeForRedaction(
     value,
     {
@@ -135,7 +135,7 @@ export function redactCredentials<T>(value: T): T {
       seen: new WeakSet<object>(),
     },
     0,
-  ) as T
+  )
 }
 
 export type WideEventKind = 'http' | 'job' | 'system'
@@ -323,7 +323,8 @@ export function createWideEventCollector(seed: WideEventSeed): WideEventCollecto
         txDurationMs,
         warnings,
         // 未写入任何自定义字段时直接短路，避免空对象仍走归一化遍历
-        fields: fields ? redactCredentials(fields) : {},
+        // fields 由 putField 创建，根节点始终是普通对象，归一化仅改变内部值。
+        fields: fields ? (redactCredentials(fields) as Record<string, unknown>) : {},
       }
       if (seed.requestId !== undefined) {
         payload.requestId = seed.requestId
@@ -429,10 +430,18 @@ export function devSeverity(
 type WideEventSeverity = 'ERROR' | 'WARN' | 'INFO'
 
 function resolveSeverity(event: WideEventPayload): WideEventSeverity {
-  if (event.errorTag !== undefined || (event.statusCode ?? 200) >= 500) {
+  if (
+    event.errorTag !== undefined ||
+    (event.statusCode ?? 200) >= 500 ||
+    event.fields['connectionTimedOut'] === true
+  ) {
     return 'ERROR'
   }
-  return (event.statusCode ?? 200) >= 400 || event.warnings.length > 0 ? 'WARN' : 'INFO'
+  return (event.statusCode ?? 200) >= 400 ||
+    event.warnings.length > 0 ||
+    event.fields['clientAborted'] === true
+    ? 'WARN'
+    : 'INFO'
 }
 
 /**

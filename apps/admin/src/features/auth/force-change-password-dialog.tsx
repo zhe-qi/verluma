@@ -1,3 +1,4 @@
+import { CurrentPasswordField } from '@/components/current-password-field'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import {
@@ -113,25 +114,7 @@ export function ForceChangePasswordDialog() {
           }}
           className="grid gap-3"
         >
-          <FormField
-            form={form}
-            name="currentPassword"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{m.login_current_password()}</FormLabel>
-                <FormControl>
-                  <PasswordInput
-                    placeholder={m.login_current_password_prompt()}
-                    autoComplete="current-password"
-                    value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    onBlur={field.handleBlur}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          <CurrentPasswordField form={form} name="currentPassword" />
           <FormField
             form={form}
             name="newPassword"

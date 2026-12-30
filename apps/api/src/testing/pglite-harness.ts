@@ -50,6 +50,8 @@ export interface PgliteTestHarness {
  * 从模板快照克隆一个全新隔离的 PGlite 测试实例，默认运行在非特权角色 `app_user` 约束下。
  */
 export async function createPgliteTestHarness(options?: {
+  /** 包裹导出快照等业务时，外层回滚事务也必须满足业务要求的隔离级别。 */
+  readonly rollbackIsolationLevel?: TransactionOptions['isolationLevel']
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
   const snapshot = await (templateSnapshotPromise ??= getPgliteTemplateSnapshot())
@@ -72,14 +74,16 @@ export async function createPgliteTestHarness(options?: {
               return yield* Effect.die(new Error('测试事务未初始化'))
             }
             const flushAfterCommit = Effect.suspend(() =>
-              Effect.forEach(tx.afterCommitHooks.splice(0), (hook) => Effect.ignore(hook), {
+              // 回滚夹具仍持有唯一连接，模拟提交时在事务所属 Fiber 上顺序执行原任务。
+              Effect.forEach(tx.afterCommitHooks.splice(0).flat(), (hook) => Effect.ignore(hook), {
+                concurrency: 1,
                 discard: true,
               }),
             )
             const exit = yield* Effect.exit(fn({ flushAfterCommit }))
             return yield* Effect.fail({ _tag: 'TestRollback' as const, exit })
           }),
-          txOptions,
+          { isolationLevel: options?.rollbackIsolationLevel, ...txOptions },
         )
         .pipe(
           Effect.catchTag('TestRollback', (rollback) => Effect.succeed(rollback.exit)),

@@ -514,10 +514,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
         const hourOffset = 9 + Math.floor(rng() * 10)
         const minuteOffset = Math.floor(rng() * 60)
         const candidateMs =
-          nowMs -
-          daysAgo * MS_PER_DAY -
-          (18 - hourOffset) * MS_PER_HOUR +
-          minuteOffset * MS_PER_MINUTE
+          dayCenterMs - (18 - hourOffset) * MS_PER_HOUR + minuteOffset * MS_PER_MINUTE
         const eventMs = Math.min(nowMs - (slot + 1) * 3 * MS_PER_MINUTE, candidateMs)
 
         auditRows.push({
@@ -585,7 +582,7 @@ export async function seedDemoShowcaseData<TRelations extends AnyRelations = Emp
         }
 
         const minuteSpread = Math.floor(rng() * 14 * 60)
-        const candidateMs = nowMs - daysAgo * MS_PER_DAY - minuteSpread * MS_PER_MINUTE
+        const candidateMs = dayCenterMs - minuteSpread * MS_PER_MINUTE
         const eventMs = Math.min(nowMs - (slot + 1) * 5 * MS_PER_MINUTE, candidateMs)
 
         loginRows.push({

@@ -3,7 +3,7 @@ import { clientProcedure, contractRoute } from '#core/meta'
 import { AuthMeOutputSchema } from './schema.ts'
 
 export const contract = {
-  me: clientProcedure('self')
+  me: clientProcedure('self', { freshIdentity: true, allowDuringAccountSetup: true })
     .meta(
       contractRoute({
         method: 'GET',

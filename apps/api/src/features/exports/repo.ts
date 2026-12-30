@@ -21,6 +21,7 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { auditLogScopeColumns, loginLogScopeColumns } from '#shared/data-scope/logs'
 import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { appError } from '#shared/errors'
 import { requireJobTransition } from '#shared/job-attempt'
@@ -364,10 +365,7 @@ export function exportProjectionSql(
       select(
         auditLogs,
         and(
-          toScopeSql(scope, {
-            departmentIdCol: auditLogs.departmentId,
-            ownerIdCol: auditLogs.actorId,
-          }),
+          toScopeSql(scope, auditLogScopeColumns),
           f.action ? eq(auditLogs.action, f.action) : undefined,
           f.resourceType ? eq(auditLogs.resourceType, f.resourceType) : undefined,
           f.traceId ? eq(auditLogs.traceId, f.traceId) : undefined,
@@ -393,10 +391,7 @@ export function exportProjectionSql(
       select(
         loginLogs,
         and(
-          toScopeSql(scope, {
-            departmentIdCol: loginLogs.departmentId,
-            ownerIdCol: loginLogs.userId,
-          }),
+          toScopeSql(scope, loginLogScopeColumns),
           f.eventType ? eq(loginLogs.eventType, f.eventType) : undefined,
           f.status ? eq(loginLogs.status, f.status) : undefined,
           keywordFilter(f.keyword, [
@@ -826,12 +821,22 @@ export const noteExportInspectionRepo = Effect.fnUntraced(function* (
 export const cleanupExportSnapshotsRepo = Effect.fnUntraced(function* (now: Temporal.Instant) {
   const db = yield* DbService
   const deleted = yield* db.executeRows<{ removed: boolean }>(sql`
-    with removed as (
-      delete from ${exportRecords} where job_id in (
-        select id from ${exportJobs} where protocol_version=1 and status in ('failed','succeeded')
-          and snapshot_expires_at<=${now.toString()}::timestamptz
-      ) returning 1
-    ) select exists(select 1 from removed) as removed
+    with due as (
+      select id from ${exportJobs} where protocol_version=1 and status in ('failed','succeeded')
+        and snapshot_expires_at<=${now.toString()}::timestamptz
+      order by snapshot_expires_at,id limit 100 for update skip locked
+    ), victims as (
+      select r.ctid from due j cross join lateral (
+        select ctid from ${exportRecords} where job_id=j.id order by ordinal limit 5000
+      ) r limit 5000
+    ), removed as (
+      delete from ${exportRecords} where ctid in (select ctid from victims) returning 1
+    ), cleared as (
+      -- 同语句仍能看到删除前的记录，下一轮确认快照为空后才移出到期队列。
+      update ${exportJobs} j set snapshot_expires_at=null from due
+      where j.id=due.id and not exists(select 1 from ${exportRecords} where job_id=j.id)
+      returning 1
+    ) select exists(select 1 from removed) or exists(select 1 from cleared) as removed
   `)
   const reclaimed = yield* db.executeRows(sql`with abandoned as (
     select a.id,a.object_key from ${exportAttempts} a join ${exportJobs} j on j.id=a.job_id
@@ -896,6 +901,10 @@ export const deleteExpiredExportJobsBatchRepo = Effect.fnUntraced(function* (
     ), queued as (
       insert into ${storageDeleteQueue} (object_key, resource_id, reason)
       select object_key, id, 'job_retention' from retired
+      union all
+      select a.object_key,null::uuid,'job_retention' from ${exportAttempts} a join removed on removed.id=a.job_id
+      where a.outcome is distinct from 'succeeded' and a.outcome is distinct from 'reclaimed'
+        and not exists(select 1 from ${resources} r where r.object_key=a.object_key)
       on conflict (object_key) do nothing
     )
     select id from removed

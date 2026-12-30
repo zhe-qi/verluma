@@ -240,6 +240,18 @@ export const updateNoticeDraftRepo = Effect.fnUntraced(function* (
   return yield* requireReturningRow(updated, '公告草稿')
 })
 
+const findNoticeStatus = Effect.fnUntraced(function* (id: string) {
+  const db = yield* DbService
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ status: notices.status })
+      .from(notices)
+      .where(and(eq(notices.id, id), isNull(notices.deletedAt)))
+      .limit(1),
+  )
+  return row?.status
+})
+
 /** 条件原子发布：仅 `draft` 可跃迁为 `published`，命中 0 行时区分不存在与冲突。 */
 export const publishNoticeAtomicRepo = Effect.fnUntraced(function* (id: string, actorId: string) {
   const db = yield* DbService
@@ -266,17 +278,11 @@ export const publishNoticeAtomicRepo = Effect.fnUntraced(function* (id: string, 
 
   const row = updated[0]
   if (!row) {
-    const [existing] = yield* db.use((d) =>
-      d
-        .select({ status: notices.status })
-        .from(notices)
-        .where(and(eq(notices.id, id), isNull(notices.deletedAt)))
-        .limit(1),
-    )
-    if (!existing) {
+    const currentStatus = yield* findNoticeStatus(id)
+    if (!currentStatus) {
       return outcome('missing')
     }
-    return { ...outcome('conflict'), currentStatus: existing.status }
+    return { ...outcome('conflict'), currentStatus }
   }
 
   return { ...outcome('published'), row }
@@ -307,17 +313,11 @@ export const revokeNoticeAtomicRepo = Effect.fnUntraced(function* (id: string, a
 
   const row = updated[0]
   if (!row) {
-    const [existing] = yield* db.use((d) =>
-      d
-        .select({ status: notices.status })
-        .from(notices)
-        .where(and(eq(notices.id, id), isNull(notices.deletedAt)))
-        .limit(1),
-    )
-    if (!existing) {
+    const currentStatus = yield* findNoticeStatus(id)
+    if (!currentStatus) {
       return outcome('missing')
     }
-    return { ...outcome('conflict'), currentStatus: existing.status }
+    return { ...outcome('conflict'), currentStatus }
   }
 
   // UPDATE 等待已读事务的共享锁时，RETURNING 子查询仍使用等待前的快照。
@@ -351,17 +351,11 @@ export const softDeleteNoticeAtomicRepo = Effect.fnUntraced(function* (
     return outcome('deleted')
   }
 
-  const [existing] = yield* db.use((d) =>
-    d
-      .select({ status: notices.status })
-      .from(notices)
-      .where(and(eq(notices.id, id), isNull(notices.deletedAt)))
-      .limit(1),
-  )
-  if (!existing) {
+  const currentStatus = yield* findNoticeStatus(id)
+  if (!currentStatus) {
     return outcome('missing')
   }
-  return match(existing.status)
+  return match(currentStatus)
     .with('published', () => outcome('published'))
     .with('draft', 'revoked', () => outcome('missing'))
     .exhaustive()

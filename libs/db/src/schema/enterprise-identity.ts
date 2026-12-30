@@ -1,4 +1,15 @@
-import { bigint, foreignKey, index, jsonb, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import {
+  check,
+  bigint,
+  foreignKey,
+  index,
+  jsonb,
+  pgTable,
+  text,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core'
 
 import {
   pgInstant,
@@ -22,6 +33,7 @@ export const enterpriseConnectors = pgTable.withRLS(
     lastSuccessAt: pgInstant('last_success_at'),
   },
   (t) => [
+    check('enterprise_connectors_platform_ck', sql`${t.platform} in ('dingtalk','feishu','wecom')`),
     unique('enterprise_connectors_tenant_id_uq').on(t.tenantId, t.id),
     unique('enterprise_connectors_app_uq').on(t.tenantId, t.platform, t.enterpriseId, t.appId),
     tenantRlsPolicy('enterprise_connectors_tenant_isolation'),
@@ -48,6 +60,10 @@ export const enterpriseIdentities = pgTable.withRLS(
       columns: [t.tenantId, t.connectorId],
       foreignColumns: [enterpriseConnectors.tenantId, enterpriseConnectors.id],
     }),
+    check(
+      'enterprise_identities_status_ck',
+      sql`${t.status} in ('active','left','out_of_scope','pending')`,
+    ),
     unique('enterprise_identities_subject_uq').on(
       t.tenantId,
       t.connectorId,
@@ -81,6 +97,10 @@ export const enterpriseSyncRuns = pgTable.withRLS(
       columns: [t.tenantId, t.connectorId],
       foreignColumns: [enterpriseConnectors.tenantId, enterpriseConnectors.id],
     }),
+    check(
+      'enterprise_sync_runs_state_ck',
+      sql`${t.state} in ('failed','preview','applied','blocked','running')`,
+    ),
     unique('enterprise_sync_runs_version_uq').on(t.tenantId, t.connectorId, t.version),
     index('enterprise_sync_runs_actor_idx').on(t.actorId),
     tenantRlsPolicy('enterprise_sync_runs_tenant_isolation'),

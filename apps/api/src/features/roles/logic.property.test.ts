@@ -96,6 +96,19 @@ describe('roles logic（property-based）', () => {
     )
   })
 
+  it('自定义范围必须明确选中部门，重复选择只保留首次出现的顺序', () => {
+    expect(normalizeCustomDepartmentIds('CUSTOM', undefined)).toEqual({ kind: 'empty' })
+    expect(normalizeCustomDepartmentIds('CUSTOM', [])).toEqual({ kind: 'empty' })
+    expect(normalizeCustomDepartmentIds('CUSTOM', ['rd', 'ops', 'rd'])).toEqual({
+      kind: 'ok',
+      departmentIds: ['rd', 'ops'],
+    })
+    expect(normalizeCustomDepartmentIds('SELF_ONLY', ['rd'])).toEqual({
+      kind: 'ok',
+      departmentIds: [],
+    })
+  })
+
   it('normalizeCustomDepartmentIds 对非 CUSTOM 归零、对 CUSTOM 去重且空集判为 empty', async () => {
     await fc.assert(
       fc.property(

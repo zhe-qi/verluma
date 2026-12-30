@@ -139,7 +139,7 @@ export interface RedisServiceShape {
   ) => Effect.Effect<void, AppError, Scope.Scope>
   /** 仅限基础设施层（如 `@fastify/rate-limit`）复用的底层 `ioredis` 客户端，Stub 态为 `undefined` */
   readonly rawClient?: Redis
-  /** 带 `NULL_CACHE_VALUE` 防空值穿透与 Zod 结构校验的 JSON 缓存读写助手（脏缓存自动删键回源） */
+  /** 带 `NULL_CACHE_VALUE` 防空值穿透与 Zod 结构校验的 JSON 缓存读写助手（脏缓存按原值条件替换） */
   readonly getOrSetJson: <T, E, R>(
     key: string,
     schema: z.ZodType<T>,
@@ -565,7 +565,7 @@ export function makeCommonRedisHelpers(
     readonly set: RedisServiceShape['set']
     readonly fillCache: (
       key: string,
-      lease: string,
+      expected: string | null,
       value: string,
       ttlSeconds: number,
     ) => Effect.Effect<boolean, AppError>
@@ -592,35 +592,34 @@ export function makeCommonRedisHelpers(
     loader: Effect.Effect<T | null, E, R>,
   ) =>
     Effect.gen(function* () {
-      const cached = yield* base.get(key)
-      if (cached === NULL_CACHE_VALUE) {
-        return null
-      }
-      const pending = options.canStore && cached?.startsWith('loading:') ? cached : undefined
-      if (cached !== null && !pending) {
-        const parsedJson = yield* Effect.try(() => JSON.parse(cached) as unknown).pipe(
-          Effect.option,
-        )
-        if (Option.isSome(parsedJson)) {
-          const validated = schema.safeParse(parsedJson.value)
-          if (validated.success) {
-            return validated.data
+      let lease: string
+      for (let attempt = 0; ; attempt++) {
+        const cached = yield* base.get(key)
+        if (cached === NULL_CACHE_VALUE) {
+          return null
+        }
+        if (cached?.startsWith('loading:')) {
+          // 允许并发回源，共享同一凭证。删除或先完成的回填会撤销其他请求的写入资格。
+          lease = cached
+          break
+        }
+        if (cached !== null) {
+          const parsed = yield* Effect.try(() => schema.safeParse(JSON.parse(cached))).pipe(
+            Effect.option,
+          )
+          if (Option.isSome(parsed) && parsed.value.success) {
+            return parsed.value.data
           }
         }
-        if (!options.canStore) {
-          // 忽略原因：脏键清除失败仍须回源，不能返回未校验值。
-          yield* base.del(key).pipe(Effect.ignore)
+        if (options.canStore?.() === false || attempt >= 2) {
+          // 持续竞争时只为本次请求回源，避免无限重试或让等待者复用可能已失效的结果。
+          options.onLeaseLost?.()
+          return yield* loader
         }
-      }
-
-      // 仅在可失效缓存未命中时占用原键。删除键也会撤销其他实例的回填资格。
-      // 多实例并发回源共用凭证，先完成的一方写入，避免轮流覆盖占位导致持续未命中。
-      if (options.canStore?.() === false) {
-        return yield* loader
-      }
-      const lease = pending ?? (options.canStore ? `loading:${randomUUID()}` : undefined)
-      if (lease && !pending) {
-        yield* base.set(key, lease, 30)
+        lease = `loading:${randomUUID()}`
+        if (yield* base.fillCache(key, cached, lease, 30)) {
+          break
+        }
       }
       const loaded = yield* loader
       if (options.canStore?.() === false) {
@@ -631,9 +630,7 @@ export function makeCommonRedisHelpers(
         loaded === null
           ? (options.nullTtlSeconds ?? DEFAULT_NULL_CACHE_TTL_SECONDS)
           : options.ttlSeconds
-      if (!lease) {
-        yield* base.set(key, value, ttl)
-      } else if (!(yield* base.fillCache(key, lease, value, ttl))) {
+      if (!(yield* base.fillCache(key, lease, value, ttl))) {
         options.onLeaseLost?.()
       }
       return loaded
@@ -788,9 +785,12 @@ export class RedisService extends Context.Service<RedisService, RedisServiceShap
               catch: (cause) =>
                 mapRedisError(cause, `Redis SET(${redactRedisKeyForLog(key)}) 失败`),
             }),
-          fillCache: (key, lease, value, ttl) =>
+          fillCache: (key, expected, value, ttl) =>
             Effect.tryPromise({
-              try: async () => (await client.eval(FILL_CACHE_LUA, 1, key, lease, value, ttl)) === 1,
+              try: async () =>
+                expected === null
+                  ? (await client.set(key, value, 'EX', ttl, 'NX')) === 'OK'
+                  : (await client.eval(FILL_CACHE_LUA, 1, key, expected, value, ttl)) === 1,
               catch: (cause) => mapRedisError(cause, 'Redis 缓存回填失败'),
             }),
           del: (...keys) =>

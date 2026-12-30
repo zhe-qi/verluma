@@ -7,6 +7,7 @@ import {
   UuidSchema,
   entityBaseFields,
   nullableField,
+  presignedDownloadFields,
 } from '#core/primitives'
 import {
   ResourceDownloadDispositionSchema,
@@ -134,7 +135,6 @@ export type PresignDownloadInput = z.infer<typeof PresignDownloadInputSchema>
 
 export const PresignDownloadOutputSchema = z.object({
   resourceId: UuidSchema.meta({ description: '资源 ID' }),
-  downloadUrl: z.url().meta({ description: '短有效期预签名下载 URL' }),
-  expiresAt: IsoDateTimeSchema.meta({ description: '预签名 URL 过期时间（UTC）' }),
+  ...presignedDownloadFields,
 })
 export type PresignDownloadOutput = z.infer<typeof PresignDownloadOutputSchema>

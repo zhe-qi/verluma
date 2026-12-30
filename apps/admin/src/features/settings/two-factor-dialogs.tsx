@@ -1,4 +1,5 @@
 import { managedEnrollHint } from '@/app/modules/enterprise-identity.gen'
+import { CurrentPasswordField } from '@/components/current-password-field'
 import { PasswordInput } from '@/components/password-input'
 import { QrCodeSvg } from '@/components/qr-code-svg'
 import { Button } from '@/components/ui/button'
@@ -215,27 +216,7 @@ export function TwoFactorEnableDialog({
             }}
             className="grid gap-3"
           >
-            {!managed && (
-              <FormField
-                form={passwordForm}
-                name="password"
-                render={({ field }) => (
-                  <FormItem>
-                    <FormLabel>{m.login_current_password()}</FormLabel>
-                    <FormControl>
-                      <PasswordInput
-                        placeholder={m.login_current_password_prompt()}
-                        autoComplete="current-password"
-                        value={field.state.value}
-                        onChange={(e) => field.handleChange(e.target.value)}
-                        onBlur={field.handleBlur}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </FormItem>
-                )}
-              />
-            )}
+            {!managed && <CurrentPasswordField form={passwordForm} name="password" />}
             <DialogFooter>
               <Button
                 type="button"
@@ -397,25 +378,7 @@ export function TwoFactorDisableDialog({ open, onOpenChange }: TwoFactorDisableD
           }}
           className="grid gap-3"
         >
-          <FormField
-            form={form}
-            name="password"
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{m.login_current_password()}</FormLabel>
-                <FormControl>
-                  <PasswordInput
-                    placeholder={m.login_current_password_prompt()}
-                    autoComplete="current-password"
-                    value={field.state.value}
-                    onChange={(e) => field.handleChange(e.target.value)}
-                    onBlur={field.handleBlur}
-                  />
-                </FormControl>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
+          <CurrentPasswordField form={form} name="password" />
           <DialogFooter>
             <Button
               type="button"

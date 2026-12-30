@@ -16,6 +16,7 @@ import {
   CurrentWideEvent,
   HealthRegistry,
   recordWideEventDbQuery,
+  type WideEventCollector,
   recordWideEventTx,
 } from '@verluma/runtime'
 
@@ -25,16 +26,20 @@ import { makePgTypes, pgCodecs } from './pg-timestamp.ts'
 
 export type DrizzleDb = EffectPgDatabase<EmptyRelations>
 
+type AfterCommitHook = Effect.Effect<void, unknown>
+type AfterCommitEntry = AfterCommitHook | readonly AfterCommitHook[]
+
 /**
  * 当前 Fiber 绑定的活跃事务状态。
  * 记录归属 `ownerFiberId`：同 Fiber 嵌套 `withTransaction` 可重入开子 `SAVEPOINT`，
  * 跨并发 Fiber 触碰同一已开启事务直接 fail-fast 抛 Defect，杜绝连接死锁与 SAVEPOINT 错序。
  */
 interface ActiveTxState {
+  readonly isolationLevel?: TransactionOptions['isolationLevel']
   readonly ownerFiberId: number
   readonly tenantId?: string
   readonly savepointCounter: { current: number }
-  readonly afterCommitHooks: Array<Effect.Effect<void, unknown>>
+  readonly afterCommitHooks: AfterCommitEntry[]
 }
 
 export const CurrentTx = Context.Reference<ActiveTxState | undefined>('@verluma/api/CurrentTx', {
@@ -107,8 +112,8 @@ export interface DbServiceShape {
     tenantId: string,
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<A, E | AppError, R>
-  /** 注册事务提交后副作用（外部 HTTP/SMS/S3/队列通知）；若回滚则丢弃，非事务环境立即执行 */
-  readonly onAfterCommit: (effect: Effect.Effect<void, unknown>) => Effect.Effect<void>
+  /** 按注册顺序在提交后执行，回滚丢弃，事务外立即执行。仅显式分组的独立任务有界并发、逐项超时。 */
+  readonly onAfterCommit: (effect: AfterCommitEntry) => Effect.Effect<void>
 }
 
 interface PgErrorShape {
@@ -232,6 +237,93 @@ export function mapPgError(error: unknown): AppError {
 /** 单条事务提交后钩子的有界超时（5s），防止外部依赖抖动在不可中断区无限阻塞进程优雅停机 */
 export const AFTER_COMMIT_HOOK_TIMEOUT_MS = 5_000
 
+// 同一请求可以分多次提交。计数累加，诊断样本限量，避免大批次故障撑满宽事件。
+const hookStats = new WeakMap<
+  WideEventCollector,
+  {
+    failures: number
+    timeouts: number
+    durationMs: number
+    errors: string[]
+    timeoutIndexes: string[]
+  }
+>()
+
+const runHook = Effect.fnUntraced(function* (hook: AfterCommitHook, index: string) {
+  const result = yield* hook.pipe(Effect.timeoutOption(AFTER_COMMIT_HOOK_TIMEOUT_MS), Effect.exit)
+  if (Exit.isSuccess(result) && Option.isSome(result.value)) {
+    return
+  }
+  const event = yield* CurrentWideEvent
+  const stats = event && hookStats.get(event)
+  if (Exit.isFailure(result)) {
+    const summary = Cause.pretty(result.cause)
+    if (stats) {
+      stats.failures++
+      if (stats.errors.length < 5) {
+        stats.errors.push(`#${index} ${summary.slice(0, 512)}`)
+      }
+      event.addFields({
+        afterCommitHookFailed: true,
+        afterCommitHookFailureCount: stats.failures,
+        afterCommitHookError: stats.errors[0],
+        afterCommitHookErrors: stats.errors,
+      })
+    }
+    yield* Effect.logWarning(
+      `事务提交后钩子（#${index}）执行失败，已隔离错误继续执行后续钩子：${summary}`,
+    )
+    return
+  }
+  if (stats) {
+    stats.timeouts++
+    if (stats.timeoutIndexes.length < 5) {
+      stats.timeoutIndexes.push(index)
+    }
+    event.addFields({
+      afterCommitHookTimedOut: true,
+      afterCommitHookTimeoutCount: stats.timeouts,
+      afterCommitHookTimeoutMs: AFTER_COMMIT_HOOK_TIMEOUT_MS,
+      afterCommitHookTimeoutIndexes: stats.timeoutIndexes,
+    })
+  }
+  yield* Effect.logWarning(
+    `事务提交后钩子（#${index}）超过 ${AFTER_COMMIT_HOOK_TIMEOUT_MS}ms 未完成，已中断该钩子并继续执行后续钩子`,
+  )
+})
+
+const runAfterCommitHooks = Effect.fnUntraced(function* (hooks: readonly AfterCommitEntry[]) {
+  if (!hooks.length) {
+    return
+  }
+  const event = yield* CurrentWideEvent
+  const stats =
+    event &&
+    hookStats.getOrInsertComputed(event, () => ({
+      failures: 0,
+      timeouts: 0,
+      durationMs: 0,
+      errors: [],
+      timeoutIndexes: [],
+    }))
+  const start = yield* Clock.monotonicTimeNanos
+  yield* Effect.forEach(
+    hooks,
+    (hook, index) =>
+      Effect.isEffect(hook)
+        ? runHook(hook, String(index + 1))
+        : Effect.forEach(hook, (item, i) => runHook(item, `${index + 1}.${i + 1}`), {
+            concurrency: 5,
+            discard: true,
+          }),
+    { concurrency: 1, discard: true },
+  )
+  if (stats) {
+    stats.durationMs += Number((yield* Clock.monotonicTimeNanos) - start) / 1_000_000
+    event.addField('afterCommitDurationMs', Math.round(stats.durationMs))
+  }
+}, Effect.uninterruptible)
+
 const SAFE_PG_IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/
 
 function validatePgIdent(name: string, label: string): string {
@@ -267,39 +359,6 @@ function buildDbService(
   const control = (statement: string) =>
     client.unsafe(statement).unprepared.pipe(Effect.mapError(mapPgError))
 
-  const runAfterCommitHooks = (hooks: readonly Effect.Effect<void, unknown>[]) =>
-    Effect.uninterruptible(
-      Effect.forEach(
-        hooks,
-        (hook, index) =>
-          Effect.gen(function* () {
-            const result = yield* hook.pipe(
-              Effect.timeoutOption(AFTER_COMMIT_HOOK_TIMEOUT_MS),
-              Effect.exit,
-            )
-            if (Exit.isFailure(result)) {
-              const errorSummary = Cause.pretty(result.cause)
-              const wideEvent = yield* CurrentWideEvent
-              wideEvent?.addField('afterCommitHookFailed', true)
-              wideEvent?.addField('afterCommitHookError', errorSummary)
-              yield* Effect.logWarning(
-                `事务提交后钩子（#${index + 1}）执行失败，已隔离错误继续执行后续钩子：${errorSummary}`,
-              )
-              return
-            }
-            if (Option.isNone(result.value)) {
-              const wideEvent = yield* CurrentWideEvent
-              wideEvent?.addField('afterCommitHookTimedOut', true)
-              wideEvent?.addField('afterCommitHookTimeoutMs', AFTER_COMMIT_HOOK_TIMEOUT_MS)
-              yield* Effect.logWarning(
-                `事务提交后钩子（#${index + 1}）超过 ${AFTER_COMMIT_HOOK_TIMEOUT_MS}ms 未完成，已中断该钩子并继续执行后续钩子`,
-              )
-            }
-          }),
-        { concurrency: 1 },
-      ).pipe(Effect.asVoid),
-    )
-
   const use: DbServiceShape['use'] = (fn) =>
     Effect.gen(function* () {
       yield* ensureSameFiber()
@@ -325,6 +384,11 @@ function buildDbService(
           })
         }
 
+        if (options?.isolationLevel && options.isolationLevel !== existingTx.isolationLevel) {
+          return yield* appError('UNPROCESSABLE_ENTITY', {
+            reason: '嵌套事务不能提升隔离级别，请在最外层事务开启可重复读',
+          })
+        }
         existingTx.savepointCounter.current += 1
         const spName = `sp_${existingTx.savepointCounter.current}`
         const hookStartIndex = existingTx.afterCommitHooks.length
@@ -360,8 +424,8 @@ function buildDbService(
         )
       }
 
-      const startedAt = yield* Clock.currentTimeMillis
-      let endedAt: number | undefined
+      let startedAt: bigint | undefined
+      let endedAt: bigint | undefined
       const localSettings = Object.entries(options?.localSettings ?? {})
       const tenantSetting = localSettings.find(([key]) => key === TENANT_SETTING_KEY)?.[1]
       const tenantId =
@@ -369,6 +433,7 @@ function buildDbService(
           ? undefined
           : (UuidSchema.safeParse(tenantSetting).data ?? tenantSetting)
       const tx: ActiveTxState = {
+        isolationLevel: options?.isolationLevel,
         ownerFiberId: yield* Effect.fiberId,
         tenantId,
         savepointCounter: { current: 0 },
@@ -377,6 +442,8 @@ function buildDbService(
       return yield* client
         .withTransaction(
           Effect.gen(function* () {
+            // 驱动已借到连接并完成 BEGIN，连接池排队和启动失败都不计入事务耗时。
+            startedAt = yield* Clock.monotonicTimeNanos
             if (options?.isolationLevel === 'repeatable read') {
               yield* control('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             }
@@ -395,7 +462,7 @@ function buildDbService(
             yield* client.afterCommit(
               Effect.gen(function* () {
                 // 连接已经归还，宽事件中的事务耗时不计入外部钩子的等待时间。
-                endedAt = yield* Clock.currentTimeMillis
+                endedAt = yield* Clock.monotonicTimeNanos
                 yield* runAfterCommitHooks(tx.afterCommitHooks)
               }),
             )
@@ -405,9 +472,12 @@ function buildDbService(
         .pipe(
           Effect.catchIf(isSqlError, (error) => Effect.fail(mapPgError(error))),
           Effect.ensuring(
-            Effect.flatMap(Clock.currentTimeMillis, (end) =>
-              recordWideEventTx((endedAt ?? end) - startedAt),
-            ),
+            Effect.gen(function* () {
+              if (startedAt !== undefined) {
+                const end = endedAt ?? (yield* Clock.monotonicTimeNanos)
+                yield* recordWideEventTx(Number(end - startedAt) / 1_000_000)
+              }
+            }),
           ),
         )
     })
@@ -438,7 +508,7 @@ function buildDbService(
     return yield* withTransaction(effect)
   })
 
-  const onAfterCommit = (hook: Effect.Effect<void, unknown>): Effect.Effect<void> =>
+  const onAfterCommit: DbServiceShape['onAfterCommit'] = (hook) =>
     Effect.gen(function* () {
       const tx = yield* ensureSameFiber()
       if (tx) {

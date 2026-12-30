@@ -4,8 +4,7 @@ import process from 'node:process'
 
 import { Effect } from 'effect'
 
-const toError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error(String(cause))
+import { toError } from '#shared/to-error'
 
 const isDirectory = (candidate: string) =>
   Effect.tryPromise({

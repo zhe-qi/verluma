@@ -41,6 +41,9 @@ export const resources = pgTable(
     check('resources_extra_object', sql`jsonb_typeof(${table.extra}) = 'object'`),
     check('resources_size_bytes_non_negative', sql`${table.sizeBytes} >= 0`),
     uniqueIndex('resources_object_key_uq').on(table.objectKey),
+    index('resources_pending_reap_idx')
+      .on(table.purpose, table.createdAt, table.id)
+      .where(sql`${table.status}='pending' and ${table.deletedAt} is null`),
     index('resources_owner_id_idx').on(table.ownerId),
     index('resources_department_id_idx').on(table.departmentId),
     index('resources_status_created_idx').on(table.status, table.createdAt),

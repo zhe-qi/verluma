@@ -335,11 +335,18 @@ export function postgresStateLayer(url: string) {
         get: (key) => stateOperation(() => state.read(key)),
         getDel: (key) => stateOperation(() => state.read(key, true)),
         set: (key, value, ttl) => stateOperation(() => state.write(key, value, ttl)),
-        fillCache: (key, lease, value, ttl) =>
+        fillCache: (key, expected, value, ttl) =>
           stateOperation(async () => {
-            const rows = await sql`update state_entries
-              set value=${value}, expires_at=clock_timestamp()+${ttl} * interval '1 second'
-              where key=${key} and value=${lease} and expires_at>clock_timestamp()`
+            const expiry = sql`clock_timestamp()+${ttl} * interval '1 second'`
+            const rows =
+              expected === null
+                ? await sql`insert into state_entries as s (key,value,expires_at)
+                  values (${key},${value},${expiry})
+                  on conflict(key) do update set value=excluded.value,expires_at=excluded.expires_at
+                  where s.expires_at<=clock_timestamp()`
+                : await sql`update state_entries set value=${value},expires_at=${expiry}
+                  where key=${key} and value=${expected}
+                  and (expires_at is null or expires_at>clock_timestamp())`
             return rows.count === 1
           }),
         del: (...keys) => stateOperation(() => state.remove(...keys)),

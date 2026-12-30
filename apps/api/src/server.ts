@@ -1,12 +1,10 @@
 import { Effect } from 'effect'
 
 import { createAppRouters } from '#router'
+import { toError } from '#shared/to-error'
 
 import { runServer, type HttpStarter } from './composition/server.ts'
 import { createHttpApp } from './http/app.ts'
-
-const toError = (cause: unknown): Error =>
-  cause instanceof Error ? cause : new Error(String(cause))
 
 const listenHttpEffect = Effect.fn('listenHttp')(function* (options: Parameters<HttpStarter>[0]) {
   const app = yield* Effect.tryPromise({

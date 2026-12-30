@@ -260,12 +260,7 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
           </>
         }
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable table={table} />
       </ListPageShell>

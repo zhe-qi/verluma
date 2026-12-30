@@ -458,12 +458,7 @@ export function RolesPage() {
           />
         }
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable
           table={table}
@@ -554,10 +549,7 @@ export function RolesPage() {
                     disabled={isEditingSystemRole}
                     value={field.state.value}
                     onValueChange={field.handleChange}
-                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                      value: opt.value,
-                      label: opt.label,
-                    }))}
+                    options={RECORD_STATUS_OPTIONS}
                     className="w-full"
                   />
                 </FormControl>

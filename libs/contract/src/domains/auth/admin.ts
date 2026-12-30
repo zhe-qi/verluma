@@ -22,7 +22,7 @@ const avatarUploadErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
 const profileUpdateErrors = pickOrpcErrors(['CONFLICT', 'UNIQUE_VIOLATION', 'UNPROCESSABLE_ENTITY'])
 
 export const contract = {
-  me: adminProcedure('self')
+  me: adminProcedure('self', { freshIdentity: true, allowDuringAccountSetup: true })
     .meta(
       contractRoute({
         method: 'GET',
@@ -64,7 +64,7 @@ export const contract = {
   ),
 
   verifyStepUp: audited(
-    adminProcedure('self')
+    adminProcedure('self', { freshIdentity: true })
       .errors(pickOrpcErrors(['STEP_UP_INVALID']))
       .meta(
         contractRoute({
@@ -80,7 +80,7 @@ export const contract = {
   ),
 
   changePassword: audited(
-    adminProcedure('self')
+    adminProcedure('self', { allowDuringAccountSetup: true })
       .errors(pickOrpcErrors(['INVALID_CREDENTIALS', 'CONFLICT']))
       .meta(
         contractRoute({

@@ -811,6 +811,66 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it.each(['先', '后'])(
+    '同一回答并发预测只调用一次模型，未领取者%s返回都保留有效建议',
+    async (order) => {
+      await setScope('ALL')
+      const entered = Promise.withResolvers<void>()
+      const allowWinner = Promise.withResolvers<void>()
+      const missed = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const api = await build(
+        { AI_PREDICTION_MODEL: 'fast' },
+        {
+          reply: (id) => (id === 'fast' ? '再总结一下要点' : '查询完成'),
+        },
+      )
+      try {
+        const first = await api.chat(aiRequest('帮我分析一下', undefined, 'reasoning'))
+        const id = sessionFrame.parse(frames(first.body)[0]).data.conversationId
+        const { items } = (await api.rpc('listMessages', { id, limit: 2 })).json().json
+        const predict = () =>
+          Promise.resolve(api.rpc('predictMessage', { conversationId: id, messageId: items[0].id }))
+        const redis = await api.runtime.runPromise(RedisService)
+        const increment = redis.incrWithExpire
+        using spy = vi.spyOn(redis, 'incrWithExpire').mockImplementation((key, ttl) =>
+          increment(key, ttl).pipe(
+            Effect.tap((count) =>
+              Effect.promise(async () => {
+                if (count === 1) {
+                  entered.resolve()
+                  await allowWinner.promise
+                } else {
+                  missed.resolve()
+                  await release.promise
+                }
+              }),
+            ),
+          ),
+        )
+        const winner = predict()
+        await entered.promise
+        const loser = predict()
+        await missed.promise
+        if (order === '先') {
+          release.resolve()
+          await loser
+        }
+        allowWinner.resolve()
+        expect((await winner).json().json).toEqual({ prediction: '再总结一下要点' })
+        release.resolve()
+        expect((await loser).json().json).toEqual({ prediction: null })
+        expect((await predict()).json().json).toEqual({ prediction: '再总结一下要点' })
+        expect(spy).toHaveBeenCalledTimes(2)
+        expect(api.visits).toHaveLength(2)
+      } finally {
+        allowWinner.resolve()
+        release.resolve()
+        await api.close()
+      }
+    },
+  )
+
   it('输入预测返回前会话已删除时丢弃迟到建议', async () => {
     await setScope('ALL')
     const entered = Promise.withResolvers<void>()
@@ -6100,7 +6160,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       await db.adapterDb.update(params).set({ value: '20' }).where(retention)
       await db.adapterDb
         .update(aiConversations)
-        .set({ createdAt: old })
+        .set({ createdAt: old, lastMessageAt: old })
         .where(eq(aiConversations.id, card.conversationId))
       await db.adapterDb.insert(aiConversations).values(
         Array.from({ length: 1000 }, () => ({
@@ -6110,6 +6170,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           modelId: 'fast',
           egressPolicyId: 'local',
           createdAt: old,
+          lastMessageAt: old,
         })),
       )
       const [task] = createAiTasks()

@@ -523,7 +523,8 @@ async function seedParams<TRelations extends AnyRelations>(tx: SeedDb<TRelations
         name: 'AI 会话保留天数',
         value: '180',
         valueType: 'number',
-        description: 'AI 会话及其消息和工具执行记录的保留天数，超期由定时任务分批物理清理删除',
+        description:
+          'AI 会话从最后一条消息起计算保留天数，未过期的待审批会话暂缓清理，运行记录按创建时间清理',
         isPublic: false,
         isReadonly: false,
       },

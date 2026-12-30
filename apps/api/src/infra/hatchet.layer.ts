@@ -17,6 +17,7 @@ import { type z } from 'zod'
 
 import { appError, compactDefined, isAppErrorLike, type AppError } from '#shared/errors'
 import { CurrentRequestContext } from '#shared/request-context'
+import { toError } from '#shared/to-error'
 import { ERROR_CATALOG } from '@verluma/contract/errors'
 import {
   CurrentWideEvent,
@@ -696,7 +697,7 @@ export class HatchetService extends Context.Service<HatchetService, HatchetServi
               void startPromise.catch(() => undefined)
               const waitForLoop = Effect.tryPromise({
                 try: () => startPromise,
-                catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+                catch: toError,
               })
               const waitForListener = Effect.tryPromise(() => worker.isListenerReady()).pipe(
                 Effect.catch(() => Effect.succeed(false)),

@@ -32,6 +32,20 @@ export function NavUser({ user }: NavUserProps) {
   const [open, setOpen] = useDialogState()
   const openSettings = useSettingsModalStore((state) => state.openSettings)
   const initials = user.name.slice(0, 2).toUpperCase() || 'VL'
+  const identity = (
+    <>
+      <Avatar className="h-8 w-8 rounded-lg">
+        <AvatarImage src={user.avatarUrl || '/images/avatar.jpg'} alt={user.name} />
+        <AvatarFallback className="rounded-lg">{initials}</AvatarFallback>
+      </Avatar>
+      <div className="grid flex-1 text-start text-sm leading-tight">
+        <span className="truncate font-semibold">{user.name}</span>
+        {user.username ? (
+          <span className="text-muted-foreground truncate text-xs">@{user.username}</span>
+        ) : null}
+      </div>
+    </>
+  )
 
   return (
     <>
@@ -46,16 +60,7 @@ export function NavUser({ user }: NavUserProps) {
                 />
               }
             >
-              <Avatar className="h-8 w-8 rounded-lg">
-                <AvatarImage src={user.avatarUrl || '/images/avatar.jpg'} alt={user.name} />
-                <AvatarFallback className="rounded-lg">{initials}</AvatarFallback>
-              </Avatar>
-              <div className="grid flex-1 text-start text-sm leading-tight">
-                <span className="truncate font-semibold">{user.name}</span>
-                {user.username ? (
-                  <span className="text-muted-foreground truncate text-xs">@{user.username}</span>
-                ) : null}
-              </div>
+              {identity}
               <ChevronsUpDown className="ms-auto size-4" />
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -67,18 +72,7 @@ export function NavUser({ user }: NavUserProps) {
               <DropdownMenuGroup>
                 <DropdownMenuLabel className="p-0 font-normal">
                   <div className="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
-                    <Avatar className="h-8 w-8 rounded-lg">
-                      <AvatarImage src={user.avatarUrl || '/images/avatar.jpg'} alt={user.name} />
-                      <AvatarFallback className="rounded-lg">{initials}</AvatarFallback>
-                    </Avatar>
-                    <div className="grid flex-1 text-start text-sm leading-tight">
-                      <span className="truncate font-semibold">{user.name}</span>
-                      {user.username ? (
-                        <span className="text-muted-foreground truncate text-xs">
-                          @{user.username}
-                        </span>
-                      ) : null}
-                    </div>
+                    {identity}
                   </div>
                 </DropdownMenuLabel>
               </DropdownMenuGroup>

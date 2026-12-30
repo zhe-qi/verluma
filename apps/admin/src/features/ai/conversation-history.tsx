@@ -10,13 +10,14 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { useFocusedRangeExtractor } from '@/hooks/use-focused-range-extractor'
 import { useSearchInput } from '@/hooks/use-search-input'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { ChevronDown, History, Pencil, Trash2 } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 
@@ -78,17 +79,7 @@ export function ConversationHistory({
     estimateSize: () => 42,
     gap: 4,
     overscan: 5,
-    rangeExtractor: useCallback(
-      (range) => {
-        const indexes = defaultRangeExtractor(range)
-        // 滚动时保留持有键盘焦点的行，避免焦点跳出弹层。
-        if (focusedIndex >= 0 && !indexes.includes(focusedIndex)) {
-          return [...indexes, focusedIndex].sort((left, right) => left - right)
-        }
-        return indexes
-      },
-      [focusedIndex],
-    ),
+    rangeExtractor: useFocusedRangeExtractor(focusedIndex),
   })
   const invalidate = () => client.invalidateQueries({ queryKey: orpc.ai.listConversations.key() })
   const rename = useMutation({

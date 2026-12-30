@@ -4,6 +4,7 @@ import process from 'node:process'
 import { Context, Effect, Layer } from 'effect'
 import { z } from 'zod'
 
+import { toError } from '#shared/to-error'
 import { CodeKeySchema } from '@verluma/contract'
 import { loadPasswordBlocklist } from '@verluma/db/password-policy'
 
@@ -345,7 +346,7 @@ export class EnvService extends Context.Service<
     return Layer.unwrap(
       Effect.try({
         try: () => EnvService.fromEnv(parseEnv(source)),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        catch: toError,
       }),
     )
   }

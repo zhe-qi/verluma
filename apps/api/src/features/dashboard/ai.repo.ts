@@ -4,6 +4,7 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { activeRoleGrantSql } from '#shared/active-role-grant'
+import { auditLogScopeColumns } from '#shared/data-scope/logs'
 import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { usersInDepartments } from '#shared/data-scope/strategy'
 import { roleGrantScopeSql } from '#shared/users-list-filters'
@@ -11,13 +12,6 @@ import { auditLogs, roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import type { AiOrgMetric } from './ai.logic.ts'
-
-function auditScopeSql(scope: DataScopePlan) {
-  return toScopeSql(scope, {
-    departmentIdCol: auditLogs.departmentId,
-    ownerIdCol: auditLogs.actorId,
-  })
-}
 
 function userScopeSql(scope: DataScopePlan) {
   return and(
@@ -58,7 +52,7 @@ export const queryOrgMetricsRepo = Effect.fnUntraced(function* (
             and(
               gte(auditLogs.createdAt, since),
               lt(auditLogs.createdAt, until),
-              auditScopeSql(scope),
+              toScopeSql(scope, auditLogScopeColumns),
             ),
           )
           .groupBy(auditLogs.action)

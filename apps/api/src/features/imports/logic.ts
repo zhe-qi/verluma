@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { createRowMapper } from '#shared/row-types'
 import { spreadsheetFormats } from '#shared/spreadsheet-formats'
+import { transitionSources } from '#shared/transition-sources'
 import {
   EmailSchema,
   ImportJobSchema,
@@ -48,10 +49,7 @@ const IMPORT_JOB_TRANSITIONS = {
  * Worker 抢占任务的条件原子 SQL 与壳层 `409` 判定共用本表，避免状态字符串两处漂移。
  */
 export function importJobSourcesFor(target: ImportJobStatus): readonly ImportJobStatus[] {
-  const entries = Object.entries(IMPORT_JOB_TRANSITIONS) as Array<
-    [ImportJobStatus, readonly ImportJobStatus[]]
-  >
-  return entries.filter(([, targets]) => targets.includes(target)).map(([from]) => from)
+  return transitionSources(IMPORT_JOB_TRANSITIONS, target)
 }
 
 export { USER_IMPORT_HEADERS } from '@verluma/contract'

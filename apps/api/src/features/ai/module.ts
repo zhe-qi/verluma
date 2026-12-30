@@ -6,6 +6,7 @@ import { AiService } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv } from '#infra/ai/env'
 import { AiCapabilityRegistry, createAiCapabilityRegistry } from '#shared/ai/capabilities'
 import type { ModuleManifest } from '#shared/module-manifest'
+import { toError } from '#shared/to-error'
 
 import { createFeatureAiCapabilities } from '../../composition/ai-capabilities.gen.ts'
 import { auditArchiveFields, outsideAiRetention } from './repo.ts'
@@ -51,7 +52,7 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
           Effect.gen(function* () {
             const aiEnv = yield* Effect.try({
               try: () => parseAiEnv({ ...process.env, NODE_ENV: env.NODE_ENV }),
-              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+              catch: toError,
             })
             return Layer.mergeAll(
               AiService.layer(aiEnv),
@@ -64,7 +65,7 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     auditRetention: {
       eligibleForDeletion: Effect.fnUntraced(function* (now) {
         const days = yield* capabilities.resolveRetentionDays()
-        return outsideAiRetention(days === null ? null : now.subtract({ hours: days * 24 }))
+        return outsideAiRetention(days === null ? null : now.subtract({ hours: days * 24 }), now)
       }),
       archiveFields: auditArchiveFields,
     },

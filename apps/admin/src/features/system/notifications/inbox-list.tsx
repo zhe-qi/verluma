@@ -1,8 +1,9 @@
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useFocusedRangeExtractor } from '@/hooks/use-focused-range-extractor'
 import { m } from '@/paraglide/messages.js'
 import type { InfiniteData, UseInfiniteQueryResult } from '@tanstack/react-query'
-import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { Bell } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -50,17 +51,7 @@ export function InboxList<Item extends { id: string }>({
     estimateSize: () => estimatedRowHeight,
     gap: 4,
     overscan: 5,
-    rangeExtractor: useCallback(
-      (range) => {
-        const indexes = defaultRangeExtractor(range)
-        // 滚动时保留持有键盘焦点的行，避免焦点跳出弹层。
-        if (focusedIndex >= 0 && !indexes.includes(focusedIndex)) {
-          return [...indexes, focusedIndex].sort((left, right) => left - right)
-        }
-        return indexes
-      },
-      [focusedIndex],
-    ),
+    rangeExtractor: useFocusedRangeExtractor(focusedIndex),
   })
   const rows = virtualizer.getVirtualItems()
   // 用实际可见范围判定，保留焦点的行与预渲染的行不参与翻页。

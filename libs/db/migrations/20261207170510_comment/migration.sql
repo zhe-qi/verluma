@@ -803,6 +803,8 @@ COMMENT ON COLUMN "public"."import_jobs"."protocol_version" IS '导入任务协�
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."import_jobs"."queued_at" IS '本阶段首次提交到发件箱时间';
 --> statement-breakpoint
+COMMENT ON COLUMN "public"."import_jobs"."records_pruned_at" IS '终态明细已裁剪时间，保留当前预检的问题行';
+--> statement-breakpoint
 COMMENT ON COLUMN "public"."import_jobs"."report_status" IS '独立失败报告生成状态';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."import_jobs"."run_id" IS '当前调度执行标识';
@@ -1546,6 +1548,8 @@ COMMENT ON COLUMN "public"."webhook_event_dedups"."received_at" IS '首次验签
 COMMENT ON COLUMN "public"."webhook_events"."attempts" IS '累计投递/重试次数';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."webhook_events"."event_id" IS '服务商侧全局事件 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."webhook_events"."failure_retryable" IS '本次失败是否允许自动重试，仅失败状态下的明确许可生效';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."webhook_events"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
 --> statement-breakpoint

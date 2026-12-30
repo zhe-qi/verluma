@@ -1,6 +1,7 @@
 import { match } from 'ts-pattern'
 
 import { createRowMapper } from '#shared/row-types'
+import { transitionSources } from '#shared/transition-sources'
 import {
   BYTES_PER_MIB,
   DEFAULT_UPLOAD_MAX_MB,
@@ -30,10 +31,7 @@ const RESOURCE_UPLOAD_TRANSITIONS = {
 export function resourceUploadSourcesFor(
   target: ResourceUploadStatus,
 ): readonly ResourceUploadStatus[] {
-  const entries = Object.entries(RESOURCE_UPLOAD_TRANSITIONS) as Array<
-    [ResourceUploadStatus, readonly ResourceUploadStatus[]]
-  >
-  return entries.filter(([, targets]) => targets.includes(target)).map(([from]) => from)
+  return transitionSources(RESOURCE_UPLOAD_TRANSITIONS, target)
 }
 
 /**

@@ -36,15 +36,28 @@ export const approvalDefinitions = pgTable(
     revision: integer('revision').notNull().default(1),
     publishedVersion: integer('published_version'),
   },
-  (t) => [index('approval_definitions_list_idx').on(t.createdAt.desc(), t.id.desc())],
+  (t) => [
+    unique('approval_definitions_type_uq').on(t.businessType, t.id),
+    index('approval_definitions_list_idx').on(t.createdAt.desc(), t.id.desc()),
+  ],
 )
-export const approvalActiveDefinitions = pgTable('approval_active_definitions', {
-  businessType: text('business_type').primaryKey(),
-  definitionId: uuid('definition_id')
-    .notNull()
-    .unique()
-    .references(() => approvalDefinitions.id, { onDelete: 'restrict' }),
-})
+export const approvalActiveDefinitions = pgTable(
+  'approval_active_definitions',
+  {
+    businessType: text('business_type').primaryKey(),
+    definitionId: uuid('definition_id')
+      .notNull()
+      .unique()
+      .references(() => approvalDefinitions.id, { onDelete: 'restrict' }),
+  },
+  (t) => [
+    foreignKey({
+      name: 'approval_active_definitions_type_fk',
+      columns: [t.businessType, t.definitionId],
+      foreignColumns: [approvalDefinitions.businessType, approvalDefinitions.id],
+    }),
+  ],
+)
 
 export const approvalVersions = pgTable(
   'approval_versions',
@@ -100,8 +113,18 @@ export const approvalInstances = pgTable(
         approvalVersions.version,
       ],
     }).onDelete('restrict'),
+    foreignKey({
+      name: 'approval_instances_type_fk',
+      columns: [t.businessType, t.definitionId],
+      foreignColumns: [approvalDefinitions.businessType, approvalDefinitions.id],
+    }),
+    foreignKey({
+      name: 'approval_instances_node_fk',
+      columns: [t.id, t.currentNodeId],
+      foreignColumns: nodeOwnerColumns(),
+    }),
     uniqueIndex('approval_instances_active_business_uq')
-      .on(t.definitionId, t.businessId)
+      .on(t.businessType, t.businessId)
       .where(sql`${t.status}='pending'`),
     index('approval_instances_owner_list_idx').on(t.applicantId, t.createdAt.desc(), t.id.desc()),
     check(
@@ -110,6 +133,10 @@ export const approvalInstances = pgTable(
     ),
   ],
 )
+// 节点和实例互相引用，在 Drizzle 读取表约束时解析节点列。
+function nodeOwnerColumns(): [AnyPgColumn, AnyPgColumn] {
+  return [approvalNodes.instanceId, approvalNodes.id]
+}
 export const approvalNodes = pgTable(
   'approval_nodes',
   {
@@ -126,6 +153,7 @@ export const approvalNodes = pgTable(
     lastRemindedAt: pgInstant('last_reminded_at'),
   },
   (t) => [
+    unique('approval_nodes_owner_uq').on(t.instanceId, t.id),
     unique('approval_nodes_step_uq').on(t.instanceId, t.stepId),
     uniqueIndex('approval_nodes_active_uq')
       .on(t.instanceId)
@@ -185,5 +213,12 @@ export const approvalEvents = pgTable(
     kind: text('kind').$type<ApprovalEventKind>().notNull(),
     createdAt: pgInstantNow('created_at'),
   },
-  (t) => [index('approval_events_instance_idx').on(t.instanceId, t.createdAt, t.id)],
+  (t) => [
+    foreignKey({
+      name: 'approval_events_owner_fk',
+      columns: [t.instanceId, t.nodeId],
+      foreignColumns: [approvalNodes.instanceId, approvalNodes.id],
+    }),
+    index('approval_events_instance_idx').on(t.instanceId, t.createdAt, t.id),
+  ],
 )

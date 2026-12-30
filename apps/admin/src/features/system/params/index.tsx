@@ -61,6 +61,18 @@ const paramDraft = ParamSchema.pick({ id: true, key: true, value: true, updatedA
 
 type ParamFormValues = z.infer<typeof paramFormSchema>
 
+const EMPTY_PARAM_FORM: z.input<typeof paramFormSchema> = {
+  key: '',
+  name: '',
+  value: '',
+  valueType: 'string',
+  description: '',
+  isPublic: false,
+  isReadonly: false,
+}
+
+const PARAM_VALUE_OPTIONS = ParamValueTypeSchema.options.map((value) => ({ value, label: value }))
+
 export function ParamsPage() {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword, filters, changeFilters } =
@@ -92,27 +104,11 @@ export function ParamsPage() {
     },
     validationLogic: revalidateLogic(),
     validators: { onDynamic: paramFormSchema },
-    defaultValues: {
-      key: '',
-      name: '',
-      value: '',
-      valueType: 'string',
-      description: '',
-      isPublic: false,
-      isReadonly: false,
-    } as z.input<typeof paramFormSchema>,
+    defaultValues: EMPTY_PARAM_FORM,
   })
 
   function openCreateDialog() {
-    form.reset({
-      key: '',
-      name: '',
-      value: '',
-      valueType: 'string',
-      description: '',
-      isPublic: false,
-      isReadonly: false,
-    })
+    form.reset(EMPTY_PARAM_FORM)
     create()
   }
 
@@ -135,24 +131,23 @@ export function ParamsPage() {
 
   const saveMutation = useMutation({
     mutationFn: (values: ParamFormValues) => {
-      if (editingParam) {
-        return orpcClient.params.update({
-          id: editingParam.id,
-          expectedUpdatedAt: editingParam.updatedAt,
-          name: values.name,
-          value: values.value,
-          valueType: values.valueType,
-          description: values.description || null,
-          isPublic: values.isPublic,
-        })
-      }
-      return orpcClient.params.create({
-        key: values.key,
+      const payload = {
         name: values.name,
         value: values.value,
         valueType: values.valueType,
         description: values.description || null,
         isPublic: values.isPublic,
+      }
+      if (editingParam) {
+        return orpcClient.params.update({
+          ...payload,
+          id: editingParam.id,
+          expectedUpdatedAt: editingParam.updatedAt,
+        })
+      }
+      return orpcClient.params.create({
+        ...payload,
+        key: values.key,
         isReadonly: values.isReadonly,
       })
     },
@@ -331,12 +326,7 @@ export function ParamsPage() {
           />
         }
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable
           table={table}
@@ -404,10 +394,7 @@ export function ParamsPage() {
                   <Combobox
                     value={field.state.value}
                     onValueChange={field.handleChange}
-                    options={['string', 'number', 'boolean', 'json'].map((value) => ({
-                      value,
-                      label: value,
-                    }))}
+                    options={PARAM_VALUE_OPTIONS}
                     className="w-full"
                   />
                 </FormControl>

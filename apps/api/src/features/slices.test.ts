@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
 import { describe, expect, it as baseTest, vi } from 'vitest'
@@ -252,6 +252,7 @@ describe('管理台跨模块接口集成', () => {
         status: 'partial_failed',
         protocolVersion: 1,
         stage: 'done',
+        completedAt: sql`now()`,
         reportStatus: 'succeeded',
         originalFilename: 'readers.xlsx',
         sourceObjectKey: 'imports/sources/reader.xlsx',

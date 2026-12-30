@@ -37,8 +37,12 @@ import {
   StartAiRunInputSchema,
 } from './schema.ts'
 
+// 流式回答和历史回放均使用最新授权。
+const aiProcedure = adminProcedure('ai:use', { freshIdentity: true })
+const aiAuditProcedure = adminProcedure('ai:audit:read', { freshIdentity: true })
+
 export const contract = {
-  finishFormRun: adminProcedure('ai:use')
+  finishFormRun: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(
       contractRoute({
@@ -50,7 +54,7 @@ export const contract = {
     )
     .input(FinishFormRunInputSchema)
     .output(FormRunResultSchema),
-  disableSelectionResult: adminProcedure('ai:use')
+  disableSelectionResult: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
     .meta(
       contractRoute({
@@ -63,7 +67,7 @@ export const contract = {
     .input(DisableSelectionHandoffSchema)
     .output(z.strictObject({ id: UuidSchema.nullable() })),
   submitDisableSelection: audited(
-    adminProcedure('ai:use')
+    aiProcedure
       .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
       .meta(
         contractRoute({
@@ -77,7 +81,7 @@ export const contract = {
       .output(ProposalLookupSchema),
     { resource: 'proposal', action: 'proposal:submit' },
   ),
-  previewDisableSelection: adminProcedure('ai:use')
+  previewDisableSelection: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
     .meta(
       contractRoute({
@@ -89,7 +93,7 @@ export const contract = {
     )
     .input(PreviewDisableSelectionInputSchema)
     .output(DisableSelectionPreviewSchema),
-  syncDisableSelection: adminProcedure('ai:use')
+  syncDisableSelection: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
     .meta(
       contractRoute({
@@ -101,7 +105,7 @@ export const contract = {
     )
     .input(SyncDisableSelectionInputSchema)
     .output(z.strictObject({ selectionVersion: z.int().positive() })),
-  explainProposal: adminProcedure('ai:use')
+  explainProposal: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(
       contractRoute({
@@ -113,7 +117,7 @@ export const contract = {
     )
     .input(ProposalLookupSchema)
     .output(z.strictObject({ hint: z.string() })),
-  verifyUserSelection: adminProcedure('ai:use')
+  verifyUserSelection: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(
       contractRoute({
@@ -125,7 +129,7 @@ export const contract = {
     )
     .input(VerifyUserSelectionInputSchema)
     .output(VerifiedUserSelectionSchema),
-  startRun: adminProcedure('ai:use')
+  startRun: aiProcedure
     .meta(
       contractRoute({
         method: 'POST',
@@ -136,7 +140,7 @@ export const contract = {
     )
     .input(StartAiRunInputSchema)
     .output(AiRunSchema),
-  continueRun: adminProcedure('ai:use')
+  continueRun: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(
       contractRoute({
@@ -148,7 +152,7 @@ export const contract = {
     )
     .input(ContinueAiRunInputSchema)
     .output(AiRunSchema),
-  predictMessage: adminProcedure('ai:use')
+  predictMessage: aiProcedure
     .meta(
       contractRoute({
         method: 'POST',
@@ -159,7 +163,7 @@ export const contract = {
     )
     .input(PredictAiMessageInputSchema)
     .output(z.strictObject({ prediction: z.string().min(1).max(30).nullable() })),
-  listModels: adminProcedure('ai:use')
+  listModels: aiProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -169,7 +173,7 @@ export const contract = {
       }),
     )
     .output(AiModelsSchema),
-  listConversations: adminProcedure('ai:use')
+  listConversations: aiProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -180,7 +184,7 @@ export const contract = {
     )
     .input(ListAiConversationsInputSchema)
     .output(ListAiConversationsOutputSchema),
-  getConversation: adminProcedure('ai:use')
+  getConversation: aiProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -191,7 +195,7 @@ export const contract = {
     )
     .input(GetAiConversationInputSchema)
     .output(AiConversationDetailSchema),
-  listMessages: adminProcedure('ai:use')
+  listMessages: aiProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -202,7 +206,7 @@ export const contract = {
     )
     .input(ListAiMessagesInputSchema)
     .output(ListAiMessagesOutputSchema),
-  renameConversation: adminProcedure('ai:use')
+  renameConversation: aiProcedure
     .meta(
       contractRoute({
         method: 'PATCH',
@@ -213,7 +217,7 @@ export const contract = {
     )
     .input(RenameAiConversationInputSchema)
     .output(AiConversationSchema),
-  removeConversation: adminProcedure('ai:use')
+  removeConversation: aiProcedure
     .meta(
       contractRoute({
         method: 'DELETE',
@@ -224,7 +228,7 @@ export const contract = {
     )
     .input(AiConversationIdInputSchema)
     .output(DeleteResultSchema),
-  listAuditConversations: adminProcedure('ai:audit:read')
+  listAuditConversations: aiAuditProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -235,7 +239,7 @@ export const contract = {
     )
     .input(ListAiAuditConversationsInputSchema)
     .output(ListAiAuditConversationsOutputSchema),
-  listAuditMessages: adminProcedure('ai:audit:read')
+  listAuditMessages: aiAuditProcedure
     .meta(
       contractRoute({
         method: 'GET',
@@ -246,7 +250,7 @@ export const contract = {
     )
     .input(ListAiMessagesInputSchema)
     .output(ListAiAuditMessagesOutputSchema),
-  listAuditToolExecutions: adminProcedure('ai:audit:read')
+  listAuditToolExecutions: aiAuditProcedure
     .meta(
       contractRoute({
         method: 'GET',

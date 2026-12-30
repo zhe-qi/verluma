@@ -1030,14 +1030,34 @@ export const commitImportRowRepo = Effect.fnUntraced(function* (
 export const pruneImportRecordsRepo = Effect.fnUntraced(function* (cutoff: Temporal.Instant) {
   const db = yield* DbService
   const deleted = yield* db.executeRows<{ id: string }>(sql`
-    delete from ${importRecords} r using (
-      select x.id from ${importRecords} x join ${importJobs} j on j.id=x.job_id
-      where j.protocol_version=${IMPORT_PROTOCOL_VERSION}
-        and x.created_at < ${cutoff.toString()}::timestamptz
-        and ((x.validation_id is distinct from j.attempt_id and x.validation_id is distinct from j.validation_id)
-          or (j.stage in ('done','cancelled') and j.completed_at < ${cutoff.toString()}::timestamptz and x.code is null))
-      limit 5000 for update of x skip locked
-    ) expired where r.id=expired.id returning r.id
+    with due as (
+      select id,attempt_id,validation_id from ${importJobs}
+      where protocol_version=${IMPORT_PROTOCOL_VERSION} and records_pruned_at is null
+        and stage in ('done','cancelled') and completed_at < ${cutoff.toString()}::timestamptz
+      order by completed_at,id limit 100 for update skip locked
+    ), candidates as materialized (
+      select j.id as job_id,r.id from due j cross join lateral (
+        select x.id from ${importRecords} x where x.job_id=j.id
+          and x.created_at < ${cutoff.toString()}::timestamptz
+          and (x.code is null or (x.validation_id is distinct from j.attempt_id and x.validation_id is distinct from j.validation_id))
+        limit 5000
+      ) r limit 5000
+    ), marked as (
+      -- 终态不再追加明细。只有本轮完整扫描且无待删行，才结束后续巡检。
+      update ${importJobs} j set records_pruned_at=now() from due
+      where j.id=due.id and (select count(*) from candidates)<5000
+        and not exists(select 1 from candidates c where c.job_id=j.id)
+        and not exists(select 1 from ${importRecords} recent where recent.job_id=j.id and recent.created_at >= ${cutoff.toString()}::timestamptz)
+    ), obsolete as (
+      select x.id from ${importJobs} j cross join lateral (
+        select r.id from ${importRecords} r where r.job_id=j.id
+          and r.created_at < ${cutoff.toString()}::timestamptz
+          and r.validation_id is distinct from j.attempt_id and r.validation_id is distinct from j.validation_id
+        limit 5000
+      ) x where j.protocol_version=${IMPORT_PROTOCOL_VERSION} and j.stage not in ('done','cancelled')
+      limit (5000-(select count(*) from candidates))
+    )
+    delete from ${importRecords} r where r.id in (select id from candidates union all select id from obsolete) returning r.id
   `)
   return deleted.length
 })

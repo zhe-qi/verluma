@@ -15,6 +15,7 @@ import {
   usersInDepartments,
   loadRoleDepartmentIds,
 } from '#shared/data-scope/strategy'
+import { LOGIN_LOG_LIMITS, truncateLogRequest } from '#shared/login-log'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { usersListWhere } from '#shared/users-list-filters'
 import {
@@ -179,7 +180,7 @@ const selectUserDetails = Effect.fnUntraced(function* (
       departmentFilter: usersInDepartments,
       ownerIdCol: users.id,
     })
-  return yield* db.use((d) =>
+  const rows = yield* db.use((d) =>
     d
       .select({
         user: users,
@@ -191,6 +192,17 @@ const selectUserDetails = Effect.fnUntraced(function* (
       .from(users)
       .where(and(inArray(users.id, [...new Set(ids)]), isNull(users.deletedAt), scopeFilter)),
   )
+  return rows.map((row) => ({
+    ...row,
+    user: {
+      ...toDomainUser(row.user),
+      departmentId: row.departmentId,
+      departmentIds: row.departmentIds,
+      memberships: row.memberships,
+    },
+    departmentName: row.department?.name ?? null,
+    departmentCode: row.department?.code ?? null,
+  }))
 })
 
 const findUserDetailsForReadRepo = Effect.fnUntraced(function* (
@@ -202,14 +214,6 @@ const findUserDetailsForReadRepo = Effect.fnUntraced(function* (
   const summariesByUser = Map.groupBy(summaries, ({ userId }) => userId)
   return rows.map((row) => ({
     ...row,
-    user: {
-      ...toDomainUser(row.user),
-      departmentId: row.departmentId,
-      departmentIds: row.departmentIds,
-      memberships: row.memberships,
-    },
-    departmentName: row.department?.name ?? null,
-    departmentCode: row.department?.code ?? null,
     roleBindings: summariesByUser.get(row.user.id) ?? [],
   }))
 })
@@ -245,14 +249,6 @@ export const findUserDetailsByIdsRepo = Effect.fnUntraced(function* (ids: readon
     const authorityRoles = bindingsByUser.get(row.user.id) ?? []
     return {
       ...row,
-      user: {
-        ...toDomainUser(row.user),
-        departmentId: row.departmentId,
-        departmentIds: row.departmentIds,
-        memberships: row.memberships,
-      },
-      departmentName: row.department?.name ?? null,
-      departmentCode: row.department?.code ?? null,
       authorityRoles,
       roleBindings: authorityRoles.filter((binding) => binding.active),
     }
@@ -390,25 +386,6 @@ export const updateUserRepo = Effect.fnUntraced(function* (
   }
 })
 
-const LOGIN_LOG_LIMITS = {
-  username: 254,
-  userName: 100,
-  ipAddress: 128,
-  userAgent: 512,
-  traceId: 128,
-} as const
-
-function truncateNullableText(value: string | null, maxLength: number): string | null {
-  if (value === null) {
-    return null
-  }
-  return value.length > maxLength ? value.slice(0, maxLength) : value
-}
-
-function truncateText(value: string, maxLength: number): string {
-  return value.length > maxLength ? value.slice(0, maxLength) : value
-}
-
 /** 记录管理员强制踢出下线事件到专用 `login_logs` 表（按 `LoginLogSchema` 上限截断字段，避免超长头污染审计查询） */
 export const insertSessionRevokedLoginLogRepo = Effect.fnUntraced(function* (entry: {
   readonly userId: string
@@ -425,15 +402,13 @@ export const insertSessionRevokedLoginLogRepo = Effect.fnUntraced(function* (ent
       .insert(loginLogs)
       .values({
         userId: entry.userId,
-        username: truncateText(entry.username, LOGIN_LOG_LIMITS.username),
-        userName: truncateText(entry.userName, LOGIN_LOG_LIMITS.userName),
+        username: entry.username.slice(0, LOGIN_LOG_LIMITS.username),
+        userName: entry.userName.slice(0, LOGIN_LOG_LIMITS.userName),
         departmentId: entry.departmentId,
         eventType: 'session_revoked',
         status: 'success',
         failureReason: '管理员强制踢出下线',
-        ipAddress: truncateNullableText(entry.ipAddress, LOGIN_LOG_LIMITS.ipAddress),
-        userAgent: truncateNullableText(entry.userAgent, LOGIN_LOG_LIMITS.userAgent),
-        traceId: truncateText(entry.traceId, LOGIN_LOG_LIMITS.traceId),
+        ...truncateLogRequest(entry),
       })
       .returning(),
   )

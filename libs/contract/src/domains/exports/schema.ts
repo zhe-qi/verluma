@@ -7,6 +7,7 @@ import {
   UuidSchema,
   entityBaseFields,
   nullableField,
+  presignedDownloadFields,
 } from '#core/primitives'
 import {
   ExportFileFormatSchema,
@@ -148,7 +149,6 @@ export const ExportDownloadOutputSchema = z.object({
   jobId: UuidSchema.meta({ description: '导出任务 ID' }),
   resourceId: exportJobFields.resourceId,
   filename: NonEmptyStringSchema.max(255).meta({ description: '建议下载文件名' }),
-  downloadUrl: z.url().meta({ description: '短有效期预签名下载 URL' }),
-  expiresAt: IsoDateTimeSchema.meta({ description: '预签名 URL 过期时间（UTC）' }),
+  ...presignedDownloadFields,
 })
 export type ExportDownloadOutput = z.infer<typeof ExportDownloadOutputSchema>

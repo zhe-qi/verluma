@@ -33,6 +33,8 @@ import {
   storageLayerStub,
 } from '#testing/stubs/index'
 import {
+  exportRecords,
+  exportAttempts,
   exportJobs,
   outboxEvents,
   resources,
@@ -44,6 +46,7 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { moduleManifest } from './module.ts'
 import {
+  cleanupExportSnapshotsRepo,
   approveExportRepo,
   bindFullUserExportRepo,
   claimExportJobAtomicRepo,
@@ -129,7 +132,7 @@ describe('exports 服务失败路径回归', () => {
   let harness: PgliteTestHarness
 
   beforeAll(async () => {
-    harness = await createPgliteTestHarness()
+    harness = await createPgliteTestHarness({ rollbackIsolationLevel: 'repeatable read' })
     await seedDatabase(drizzle({ client: harness.pg }))
   })
 
@@ -1294,6 +1297,45 @@ describe('exports 服务失败路径回归', () => {
     )
   })
 
+  effectIt.effect('快照按批删除，确认清空后停止巡检', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          const db = yield* DbService
+          const now = yield* currentInstant
+          const [job] = yield* db.use((d) =>
+            d
+              .insert(exportJobs)
+              .values({
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: now,
+                snapshotExpiresAt: now,
+              })
+              .returning({ id: exportJobs.id }),
+          )
+          yield* db.executeRows(
+            sql`insert into export_records(job_id,ordinal,cells) select ${job!.id}::uuid,i,'[]' from generate_series(1,5001) i returning ordinal`,
+          )
+          assert.strictEqual(yield* cleanupExportSnapshotsRepo(now), true)
+          assert.deepEqual(
+            yield* db.use((d) =>
+              d
+                .select({ ordinal: exportRecords.ordinal })
+                .from(exportRecords)
+                .where(eq(exportRecords.jobId, job!.id)),
+            ),
+            [{ ordinal: 5001 }],
+          )
+          assert.strictEqual(yield* cleanupExportSnapshotsRepo(now), true)
+          assert.strictEqual(yield* cleanupExportSnapshotsRepo(now), true)
+          assert.strictEqual(yield* cleanupExportSnapshotsRepo(now), false)
+        }),
+      )
+      .pipe(Effect.provide(harness.dbLayer)),
+  )
+
   effectIt.effect('定时清理只删除超过保留期的终态任务并为对应产物入队', () =>
     harness
       .runInRollbackTx(() =>
@@ -1321,11 +1363,23 @@ describe('exports 服务失败路径回归', () => {
             d
               .insert(exportJobs)
               .values([
-                { ...moduleJobInput, status: 'failed', completedAt: old, resourceId: artifact!.id },
-                { ...moduleJobInput, status: 'succeeded', completedAt: cutoff },
-                { ...moduleJobInput, status: 'running', completedAt: old },
+                {
+                  ...moduleJobInput,
+                  stage: 'done',
+                  status: 'failed',
+                  completedAt: old,
+                  resourceId: artifact!.id,
+                },
+                { ...moduleJobInput, stage: 'done', status: 'succeeded', completedAt: cutoff },
+                { ...moduleJobInput, status: 'running', stage: 'publish' },
               ])
               .returning({ id: exportJobs.id }),
+          )
+          const abandoned = 'exports/scoped/' + expired!.id + '/' + randomUUID()
+          yield* db.use((d) =>
+            d
+              .insert(exportAttempts)
+              .values({ jobId: expired!.id, runId: 'lost', objectKey: abandoned }),
           )
           const [, , , task] = createTasks()
           assert.strictEqual(task.name, 'system.exports.cleanup-expired-jobs')
@@ -1351,6 +1405,11 @@ describe('exports 服务失败路径回归', () => {
           )
           assert.strictEqual(queued?.resourceId, artifact!.id)
           assert.strictEqual(queued?.reason, 'job_retention')
+          const lost = yield* db.use((d) =>
+            d.select().from(storageDeleteQueue).where(eq(storageDeleteQueue.objectKey, abandoned)),
+          )
+          assert.lengthOf(lost, 1)
+          assert.include(lost[0]!, { reason: 'job_retention', resourceId: null })
           assert.deepEqual(yield* task.execute({}, context), { exportJobs: 0 })
         }),
       )
@@ -1372,14 +1431,56 @@ describe('exports 服务失败路径回归', () => {
           }
           yield* db.use((d) =>
             d.insert(exportJobs).values([
-              { ...moduleJobInput, status: 'failed', createdAt: at(999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(1_000) },
-              { ...moduleJobInput, status: 'failed', createdAt: at(2_999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(3_000) },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'failed',
+                completedAt: at(999),
+                createdAt: at(999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(1_000),
+                createdAt: at(1_000),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'failed',
+                completedAt: at(2_999),
+                createdAt: at(2_999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(3_000),
+                createdAt: at(3_000),
+              },
               { ...moduleJobInput, status: 'running', createdAt: at(3_999) },
-              { ...moduleJobInput, status: 'failed', createdAt: at(4_000) },
-              { ...moduleJobInput, status: 'failed', createdAt: at(4_999) },
-              { ...moduleJobInput, status: 'succeeded', createdAt: at(5_000) },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'failed',
+                completedAt: at(4_000),
+                createdAt: at(4_000),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'failed',
+                completedAt: at(4_999),
+                createdAt: at(4_999),
+              },
+              {
+                ...moduleJobInput,
+                stage: 'done',
+                status: 'succeeded',
+                completedAt: at(5_000),
+                createdAt: at(5_000),
+              },
             ]),
           )
           const rows = yield* moduleManifest.contributes.dashboardMetrics.asyncTasks(window)

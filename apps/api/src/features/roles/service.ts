@@ -19,6 +19,7 @@ import {
 import { appError } from '#shared/errors'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
+import { uniqueUserIds } from '#shared/user-ids'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,
@@ -469,7 +470,7 @@ export const assignRoleMembers = Effect.fn('roles.assignMembers')(function* (
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
-  const userIds = [...new Set(input.userIds.map((id) => id.toLowerCase()))]
+  const userIds = uniqueUserIds(input.userIds)
 
   return yield* db.withTransaction(
     Effect.gen(function* () {
@@ -529,7 +530,7 @@ export const removeRoleMembers = Effect.fn('roles.removeMembers')(function* (
   const db = yield* DbService
   const authz = yield* AuthzService
   const audit = yield* AuditService
-  const userIds = [...new Set(input.userIds.map((id) => id.toLowerCase()))]
+  const userIds = uniqueUserIds(input.userIds)
 
   return yield* db.withTransaction(
     Effect.gen(function* () {

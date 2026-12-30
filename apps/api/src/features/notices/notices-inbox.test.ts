@@ -65,7 +65,7 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
   let harness: PgliteTestHarness
 
   beforeAll(async () => {
-    harness = await createPgliteTestHarness()
+    harness = await createPgliteTestHarness({ rollbackIsolationLevel: 'repeatable read' })
     await seedDatabase(drizzle({ client: harness.pg }))
   })
 

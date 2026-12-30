@@ -337,7 +337,7 @@ export function buildSparkline(
     return Array.from({ length }, () => 0)
   }
   if (sanitized.length === length) {
-    return sanitized.map((value) => round1(value))
+    return sanitized.map(round1)
   }
 
   const samples: number[] = []

@@ -6,7 +6,7 @@ import { assert, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Effect, Layer } from 'effect'
-import { beforeAll, beforeEach } from 'vitest'
+import { beforeAll, beforeEach, expect } from 'vitest'
 
 import { LogArchiveService } from '#infra/log-archive.layer'
 import { StorageService } from '#infra/storage.layer'
@@ -106,6 +106,7 @@ it.effect.each([false, true])(
       const activeAuditId = randomUUID()
       const ownerId = randomUUID()
       const activeConversationId = randomUUID()
+      const pendingConversationId = randomUUID()
       const expiredConversationId = randomUUID()
       const activeExecutionId = randomUUID()
       const archivedExecutionIds = [randomUUID(), randomUUID()].sort()
@@ -132,11 +133,23 @@ it.effect.each([false, true])(
           egressPolicyId: 'test',
         }
         await db.insert(aiConversations).values([
-          { ...conversation, id: activeConversationId, createdAt: aiCutoff },
+          {
+            ...conversation,
+            id: pendingConversationId,
+            createdAt: aiCutoff.subtract({ seconds: 2 }),
+            lastMessageAt: aiCutoff.subtract({ seconds: 2 }),
+          },
+          {
+            ...conversation,
+            id: activeConversationId,
+            createdAt: aiCutoff.subtract({ seconds: 2 }),
+            lastMessageAt: aiCutoff,
+          },
           {
             ...conversation,
             id: expiredConversationId,
             createdAt: aiCutoff.subtract({ seconds: 1 }),
+            lastMessageAt: aiCutoff.subtract({ seconds: 1 }),
           },
         ])
         const execution = {
@@ -150,6 +163,14 @@ it.effect.each([false, true])(
           traceId: 'trace-ai',
         } as const
         await db.insert(aiToolExecutions).values([
+          {
+            ...execution,
+            conversationId: pendingConversationId,
+            toolCallId: 'pending',
+            approvalStatus: 'pending',
+            executionStatus: 'pending',
+            expiresAt: now.add({ minutes: 5 }),
+          },
           {
             ...execution,
             id: activeExecutionId,
@@ -230,3 +251,25 @@ it.effect.each([false, true])(
       ),
     ),
 )
+
+it('执行单只关联同会话消息，单删消息保留执行单，整会话删除仍级联', async () => {
+  const pg = harness.pg
+  await pg.exec(`
+ insert into "user"(name,username) values ('测试','fixture');
+ insert into ai_conversations(user_id,title,model_id,egress_policy_id) select id,t,'m','p' from "user" cross join (values ('a'),('b')) tmp(t);
+ insert into ai_messages(conversation_id,sequence,role,parts,trace_id) select id,1,'assistant','[]','t' from ai_conversations;
+ insert into ai_tool_executions(conversation_id,message_id,tool_call_id,actor_id,tool_name,risk_tier,required_permission,args_json,approval_status,execution_status,trace_id)
+ select c.id,m.id,'call',c.user_id,'test','read','p','{}','not_required','succeeded','t' from ai_conversations c join ai_messages m on c.id=m.conversation_id;
+ `)
+  await expect(
+    pg.exec(
+      'update ai_tool_executions t set message_id=m.id from ai_messages m where m.conversation_id<>t.conversation_id',
+    ),
+  ).rejects.toMatchObject({ code: '23503' })
+  await pg.exec(
+    "delete from ai_messages where conversation_id=(select id from ai_conversations where title='a');delete from ai_conversations where title='b'",
+  )
+  expect((await pg.query('select message_id from ai_tool_executions')).rows).toEqual([
+    { message_id: null },
+  ])
+})

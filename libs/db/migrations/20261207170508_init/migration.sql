@@ -58,6 +58,7 @@ CREATE TABLE "ai_messages" (
 	"latency_ms" integer,
 	"trace_id" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_messages_owner_uq" UNIQUE("conversation_id","id"),
 	CONSTRAINT "ai_messages_conversation_sequence_uq" UNIQUE("conversation_id","sequence"),
 	CONSTRAINT "ai_messages_sequence_positive" CHECK ("sequence" >= 1),
 	CONSTRAINT "ai_messages_input_tokens_non_negative" CHECK ("input_tokens" >= 0),
@@ -152,7 +153,8 @@ CREATE TABLE "approval_definitions" (
 	"business_type" text NOT NULL,
 	"graph" jsonb NOT NULL,
 	"revision" integer DEFAULT 1 NOT NULL,
-	"published_version" integer
+	"published_version" integer,
+	CONSTRAINT "approval_definitions_type_uq" UNIQUE("business_type","id")
 );
 --> statement-breakpoint
 CREATE TABLE "approval_events" (
@@ -198,6 +200,7 @@ CREATE TABLE "approval_nodes" (
 	"deadline_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_reminded_at" timestamp with time zone,
+	CONSTRAINT "approval_nodes_owner_uq" UNIQUE("instance_id","id"),
 	CONSTRAINT "approval_nodes_step_uq" UNIQUE("instance_id","step_id"),
 	CONSTRAINT "approval_nodes_status_ck" CHECK ("status" in ('active','approved','rejected','withdrawn','expired') and "quorum">0)
 );
@@ -456,7 +459,8 @@ CREATE TABLE "enterprise_connectors" (
 	"version" bigint DEFAULT 0 NOT NULL,
 	"last_success_at" timestamp with time zone,
 	CONSTRAINT "enterprise_connectors_tenant_id_uq" UNIQUE("tenant_id","id"),
-	CONSTRAINT "enterprise_connectors_app_uq" UNIQUE("tenant_id","platform","enterprise_id","app_id")
+	CONSTRAINT "enterprise_connectors_app_uq" UNIQUE("tenant_id","platform","enterprise_id","app_id"),
+	CONSTRAINT "enterprise_connectors_platform_ck" CHECK ("platform" in ('dingtalk','feishu','wecom'))
 );
 --> statement-breakpoint
 ALTER TABLE "enterprise_connectors" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -471,7 +475,8 @@ CREATE TABLE "enterprise_identities" (
 	"department_ids" uuid[] NOT NULL,
 	"verified_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "enterprise_identities_subject_uq" UNIQUE("tenant_id","connector_id","subject_type","subject_id"),
-	CONSTRAINT "enterprise_identities_account_uq" UNIQUE("tenant_id","connector_id","user_id")
+	CONSTRAINT "enterprise_identities_account_uq" UNIQUE("tenant_id","connector_id","user_id"),
+	CONSTRAINT "enterprise_identities_status_ck" CHECK ("status" in ('active','left','out_of_scope','pending'))
 );
 --> statement-breakpoint
 ALTER TABLE "enterprise_identities" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -484,7 +489,8 @@ CREATE TABLE "enterprise_sync_runs" (
 	"state" text NOT NULL,
 	"report" jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "enterprise_sync_runs_version_uq" UNIQUE("tenant_id","connector_id","version")
+	CONSTRAINT "enterprise_sync_runs_version_uq" UNIQUE("tenant_id","connector_id","version"),
+	CONSTRAINT "enterprise_sync_runs_state_ck" CHECK ("state" in ('failed','preview','applied','blocked','running'))
 );
 --> statement-breakpoint
 ALTER TABLE "enterprise_sync_runs" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
@@ -530,7 +536,13 @@ CREATE TABLE "export_jobs" (
 	"error_code" text,
 	"error_message" text,
 	"completed_at" timestamp with time zone,
-	CONSTRAINT "export_jobs_row_count_non_negative" CHECK ("row_count" IS NULL OR "row_count" >= 0)
+	CONSTRAINT "export_jobs_row_count_non_negative" CHECK ("row_count" IS NULL OR "row_count" >= 0),
+	CONSTRAINT "export_jobs_attempts_ck" CHECK ("attempts">=0),
+	CONSTRAINT "export_jobs_lifecycle_ck" CHECK ("protocol_version" is distinct from 1 or (
+      "stage" in ('prepare','approval','publish','done','cancelled')
+      and ("status" in ('succeeded','failed')) = ("completed_at" is not null)
+      and ("status"<>'succeeded' or "stage"='done')
+      and ("status"<>'failed' or "stage" in ('done','cancelled'))))
 );
 --> statement-breakpoint
 CREATE TABLE "export_records" (
@@ -693,7 +705,8 @@ CREATE TABLE "import_attempts" (
 	"queued_at" timestamp with time zone NOT NULL,
 	"object_key" text,
 	"error_code" text,
-	"ended_at" timestamp with time zone
+	"ended_at" timestamp with time zone,
+	CONSTRAINT "import_attempts_stage_ck" CHECK ("stage" in ('preflight','commit','report'))
 );
 --> statement-breakpoint
 CREATE TABLE "import_jobs" (
@@ -734,13 +747,20 @@ CREATE TABLE "import_jobs" (
 	"failed_rows" integer,
 	"error_resource_id" uuid,
 	"error_message" text,
+	"records_pruned_at" timestamp with time zone,
 	"completed_at" timestamp with time zone,
 	CONSTRAINT "import_jobs_source_identity_required" CHECK (COALESCE(NULLIF("source_etag", ''), NULLIF("source_version_id", '')) IS NOT NULL),
 	CONSTRAINT "import_jobs_rows_non_negative" CHECK (("total_rows" IS NULL OR "total_rows" >= 0)
         AND ("success_rows" IS NULL OR "success_rows" >= 0)
         AND ("failed_rows" IS NULL OR "failed_rows" >= 0)),
 	CONSTRAINT "import_jobs_rows_within_total" CHECK ("total_rows" IS NULL
-        OR COALESCE("success_rows", 0) + COALESCE("failed_rows", 0) <= "total_rows")
+        OR COALESCE("success_rows", 0) + COALESCE("failed_rows", 0) <= "total_rows"),
+	CONSTRAINT "import_jobs_progress_ck" CHECK ("attempts">=0 and "checkpoint">=0 and ("validated_rows" is null or "validated_rows">=0) and ("source_size" is null or "source_size">=0)),
+	CONSTRAINT "import_jobs_lifecycle_ck" CHECK ("protocol_version" is distinct from 1 or (
+      "stage" in ('preflight','confirmation','commit','report','done','cancelled')
+      and "report_status" in ('none','pending','running','succeeded','failed')
+      and ("status" in ('succeeded','partial_failed','failed')) = ("completed_at" is not null)
+      and ("completed_at" is null or "stage" in ('done','cancelled'))))
 );
 --> statement-breakpoint
 CREATE TABLE "import_records" (
@@ -865,7 +885,9 @@ CREATE TABLE "proposals" (
 	"result" jsonb,
 	"audit_ids" uuid[],
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"expires_at" timestamp with time zone NOT NULL
+	"expires_at" timestamp with time zone NOT NULL,
+	CONSTRAINT "proposals_source_ck" CHECK ("source" in ('embedded','external')),
+	CONSTRAINT "proposals_state_ck" CHECK ("state" in ('pending','review','confirmed','approved','cancelled','rejected','invalid'))
 );
 --> statement-breakpoint
 CREATE TABLE "resources" (
@@ -982,6 +1004,7 @@ CREATE TABLE "webhook_events" (
 	"status" "webhook_event_status" DEFAULT 'received'::"webhook_event_status" NOT NULL,
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"last_error" text,
+	"failure_retryable" boolean DEFAULT false NOT NULL,
 	"received_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"processing_started_at" timestamp with time zone,
 	"processed_at" timestamp with time zone,
@@ -990,6 +1013,7 @@ CREATE TABLE "webhook_events" (
 --> statement-breakpoint
 CREATE INDEX "ai_conversations_user_active_idx" ON "ai_conversations" ("user_id","last_message_at" DESC NULLS LAST) WHERE "deleted_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "ai_conversations_dept_created_idx" ON "ai_conversations" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "ai_conversations_retention_idx" ON "ai_conversations" ("last_message_at","id");--> statement-breakpoint
 CREATE INDEX "ai_conversations_created_at_idx" ON "ai_conversations" ("created_at" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "ai_messages_trace_id_idx" ON "ai_messages" ("trace_id");--> statement-breakpoint
 CREATE INDEX "ai_messages_dept_created_idx" ON "ai_messages" ("department_id","created_at" DESC NULLS LAST);--> statement-breakpoint
@@ -1007,7 +1031,7 @@ CREATE INDEX "approval_notifications_recipient_idx" ON "approval_notifications" 
 CREATE INDEX "approval_assignments_user_idx" ON "approval_assignments" ("user_id","node_id");--> statement-breakpoint
 CREATE INDEX "approval_definitions_list_idx" ON "approval_definitions" ("created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "approval_events_instance_idx" ON "approval_events" ("instance_id","created_at","id");--> statement-breakpoint
-CREATE UNIQUE INDEX "approval_instances_active_business_uq" ON "approval_instances" ("definition_id","business_id") WHERE "status"='pending';--> statement-breakpoint
+CREATE UNIQUE INDEX "approval_instances_active_business_uq" ON "approval_instances" ("business_type","business_id") WHERE "status"='pending';--> statement-breakpoint
 CREATE INDEX "approval_instances_owner_list_idx" ON "approval_instances" ("applicant_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "approval_nodes_active_uq" ON "approval_nodes" ("instance_id") WHERE "status"='active';--> statement-breakpoint
 CREATE INDEX "approval_versions_list_idx" ON "approval_versions" ("definition_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
@@ -1057,7 +1081,9 @@ CREATE UNIQUE INDEX "dict_types_code_active_uq" ON "dict_types" ("code") WHERE (
 CREATE INDEX "dict_types_status_sort_idx" ON "dict_types" ("status","sort_order");--> statement-breakpoint
 CREATE INDEX "enterprise_identities_user_idx" ON "enterprise_identities" ("user_id");--> statement-breakpoint
 CREATE INDEX "enterprise_sync_runs_actor_idx" ON "enterprise_sync_runs" ("actor_id");--> statement-breakpoint
+CREATE INDEX "export_attempts_reclaim_idx" ON "export_attempts" ("job_id") WHERE "outcome" is distinct from 'succeeded' and "outcome" is distinct from 'reclaimed';--> statement-breakpoint
 CREATE INDEX "export_attempts_job_idx" ON "export_attempts" ("job_id");--> statement-breakpoint
+CREATE INDEX "export_jobs_snapshot_due_idx" ON "export_jobs" ("snapshot_expires_at","id") WHERE "status" in ('failed','succeeded') and "snapshot_expires_at" is not null;--> statement-breakpoint
 CREATE INDEX "export_jobs_owner_id_idx" ON "export_jobs" ("owner_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_department_id_idx" ON "export_jobs" ("department_id");--> statement-breakpoint
 CREATE INDEX "export_jobs_resource_id_idx" ON "export_jobs" ("resource_id");--> statement-breakpoint
@@ -1086,6 +1112,7 @@ CREATE INDEX "oauth_resource_signing_key_idx" ON "oauth_resource" ("signing_key_
 CREATE UNIQUE INDEX "idempotency_keys_scope_key_uq" ON "idempotency_keys" ("scope","key");--> statement-breakpoint
 CREATE INDEX "idempotency_keys_expires_at_idx" ON "idempotency_keys" ("expires_at");--> statement-breakpoint
 CREATE INDEX "import_attempts_job_idx" ON "import_attempts" ("job_id");--> statement-breakpoint
+CREATE INDEX "import_jobs_prune_idx" ON "import_jobs" ("completed_at","id") WHERE "records_pruned_at" is null and "stage" in ('done','cancelled');--> statement-breakpoint
 CREATE INDEX "import_jobs_owner_id_idx" ON "import_jobs" ("owner_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_department_id_idx" ON "import_jobs" ("department_id");--> statement-breakpoint
 CREATE INDEX "import_jobs_source_resource_id_idx" ON "import_jobs" ("source_resource_id");--> statement-breakpoint
@@ -1104,6 +1131,7 @@ CREATE INDEX "notice_reads_user_id_idx" ON "notice_reads" ("user_id");--> statem
 CREATE INDEX "notices_status_pinned_published_idx" ON "notices" ("status","is_pinned","published_at") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "notices_active_created_idx" ON "notices" ("created_at") WHERE ("deleted_at" is null);--> statement-breakpoint
 CREATE INDEX "notices_publisher_id_idx" ON "notices" ("publisher_id");--> statement-breakpoint
+CREATE INDEX "user_notifications_retention_idx" ON "user_notifications" ("created_at","id");--> statement-breakpoint
 CREATE INDEX "user_notifications_recipient_created_idx" ON "user_notifications" ("recipient_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "user_notifications_recipient_unread_idx" ON "user_notifications" ("recipient_id","created_at" DESC NULLS LAST) WHERE ("read_at" is null);--> statement-breakpoint
 CREATE UNIQUE INDEX "outbox_events_pending_dedupe_uq" ON "outbox_events" ("task_name","dedupe_key") WHERE "delivered_at" IS NULL AND "dedupe_key" IS NOT NULL;--> statement-breakpoint
@@ -1117,6 +1145,7 @@ CREATE INDEX "proposals_actor_idx" ON "proposals" ("actor_id","id");--> statemen
 CREATE INDEX "proposals_reviewer_idx" ON "proposals" ("reviewer_id","id");--> statement-breakpoint
 CREATE INDEX "proposals_decider_idx" ON "proposals" ("decided_by");--> statement-breakpoint
 CREATE UNIQUE INDEX "resources_object_key_uq" ON "resources" ("object_key");--> statement-breakpoint
+CREATE INDEX "resources_pending_reap_idx" ON "resources" ("purpose","created_at","id") WHERE "status"='pending' and "deleted_at" is null;--> statement-breakpoint
 CREATE INDEX "resources_owner_id_idx" ON "resources" ("owner_id");--> statement-breakpoint
 CREATE INDEX "resources_department_id_idx" ON "resources" ("department_id");--> statement-breakpoint
 CREATE INDEX "resources_status_created_idx" ON "resources" ("status","created_at");--> statement-breakpoint
@@ -1144,19 +1173,24 @@ ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_conversation
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_message_id_ai_messages_id_fkey" FOREIGN KEY ("message_id") REFERENCES "ai_messages"("id") ON DELETE SET NULL;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_approved_by_user_id_fkey" FOREIGN KEY ("approved_by") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
+ALTER TABLE "ai_tool_executions" ADD CONSTRAINT "ai_tool_executions_message_owner_fk" FOREIGN KEY ("conversation_id","message_id") REFERENCES "ai_messages"("conversation_id","id");--> statement-breakpoint
 ALTER TABLE "approval_business_executions" ADD CONSTRAINT "approval_business_executions_RUd650niCbzR_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_event_id_approval_events_id_fkey" FOREIGN KEY ("event_id") REFERENCES "approval_events"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_recipient_id_user_id_fkey" FOREIGN KEY ("recipient_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "approval_notifications" ADD CONSTRAINT "approval_notifications_rGrvzdbqNt0J_fkey" FOREIGN KEY ("notification_id") REFERENCES "user_notifications"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "approval_active_definitions" ADD CONSTRAINT "approval_active_definitions_OrIkLJrum616_fkey" FOREIGN KEY ("definition_id") REFERENCES "approval_definitions"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_active_definitions" ADD CONSTRAINT "approval_active_definitions_type_fk" FOREIGN KEY ("business_type","definition_id") REFERENCES "approval_definitions"("business_type","id");--> statement-breakpoint
 ALTER TABLE "approval_assignments" ADD CONSTRAINT "approval_assignments_node_id_approval_nodes_id_fkey" FOREIGN KEY ("node_id") REFERENCES "approval_nodes"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_assignments" ADD CONSTRAINT "approval_assignments_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_instance_id_approval_instances_id_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_node_id_approval_nodes_id_fkey" FOREIGN KEY ("node_id") REFERENCES "approval_nodes"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_actor_id_user_id_fkey" FOREIGN KEY ("actor_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_events" ADD CONSTRAINT "approval_events_owner_fk" FOREIGN KEY ("instance_id","node_id") REFERENCES "approval_nodes"("instance_id","id");--> statement-breakpoint
 ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_applicant_id_user_id_fkey" FOREIGN KEY ("applicant_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_resubmission_of_approval_instances_id_fkey" FOREIGN KEY ("resubmission_of") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_version_fk" FOREIGN KEY ("version_id","definition_id","version") REFERENCES "approval_versions"("id","definition_id","version") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_type_fk" FOREIGN KEY ("business_type","definition_id") REFERENCES "approval_definitions"("business_type","id");--> statement-breakpoint
+ALTER TABLE "approval_instances" ADD CONSTRAINT "approval_instances_node_fk" FOREIGN KEY ("id","current_node_id") REFERENCES "approval_nodes"("instance_id","id");--> statement-breakpoint
 ALTER TABLE "approval_nodes" ADD CONSTRAINT "approval_nodes_instance_id_approval_instances_id_fkey" FOREIGN KEY ("instance_id") REFERENCES "approval_instances"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_versions" ADD CONSTRAINT "approval_versions_definition_id_approval_definitions_id_fkey" FOREIGN KEY ("definition_id") REFERENCES "approval_definitions"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "approval_votes" ADD CONSTRAINT "approval_votes_05Qa1GgVJxlK_fkey" FOREIGN KEY ("node_id","user_id") REFERENCES "approval_assignments"("node_id","user_id") ON DELETE RESTRICT;--> statement-breakpoint

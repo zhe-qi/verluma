@@ -4,6 +4,7 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   gte,
   inArray,
@@ -696,6 +697,20 @@ export const completeApprovalRepo = Effect.fnUntraced(function* (
   return row
 })
 
+function pendingApproval(db: DrizzleDb, now: Temporal.Instant) {
+  return db
+    .select({ id: aiToolExecutions.id })
+    .from(aiToolExecutions)
+    .where(
+      and(
+        eq(aiToolExecutions.conversationId, aiConversations.id),
+        eq(aiToolExecutions.approvalStatus, 'pending'),
+        eq(aiToolExecutions.executionStatus, 'pending'),
+        gt(aiToolExecutions.expiresAt, now),
+      ),
+    )
+}
+
 export const deleteExpiredAiBatchRepo = Effect.fnUntraced(function* (
   kind: 'conversations' | 'runs',
   cutoff: Temporal.Instant,
@@ -703,12 +718,19 @@ export const deleteExpiredAiBatchRepo = Effect.fnUntraced(function* (
 ) {
   const db = yield* DbService
   const source = kind === 'runs' ? aiRuns : aiConversations
+  const timestamp = kind === 'runs' ? aiRuns.createdAt : aiConversations.lastMessageAt
+  const now = yield* currentInstant
   const result = yield* db.use((d) => {
     const expired = d
       .select({ id: source.id })
       .from(source)
-      .where(lt(source.createdAt, cutoff))
-      .orderBy(asc(source.createdAt), asc(source.id))
+      .where(
+        and(
+          lt(timestamp, cutoff),
+          kind === 'runs' ? undefined : notExists(pendingApproval(d, now)),
+        ),
+      )
+      .orderBy(asc(timestamp), asc(source.id))
       .limit(batchLimit)
       .for('update', { skipLocked: true })
     return d.delete(source).where(inArray(source.id, expired))
@@ -803,7 +825,7 @@ export const recordFailedToolRepo = Effect.fnUntraced(function* (
 })
 
 /** 保留期无效时保护所有关联会话的审计，其余审计仍可按自己的保留期清理。 */
-export function outsideAiRetention(cutoff: Temporal.Instant | null) {
+export function outsideAiRetention(cutoff: Temporal.Instant | null, now: Temporal.Instant) {
   return (db: DrizzleDb) =>
     notExists(
       db
@@ -814,7 +836,9 @@ export function outsideAiRetention(cutoff: Temporal.Instant | null) {
         .where(
           and(
             eq(aiToolExecutionAuditLogs.auditLogId, auditLogs.id),
-            cutoff === null ? undefined : gte(aiConversations.createdAt, cutoff),
+            cutoff === null
+              ? undefined
+              : or(gte(aiConversations.lastMessageAt, cutoff), exists(pendingApproval(db, now))),
           ),
         ),
     )

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Cause, Clock, Context, Effect, Exit } from 'effect'
 import { type FastifyReply, type FastifyRequest, type HookHandlerDoneFunction } from 'fastify'
 
+import { toError } from '#shared/to-error'
 import {
   createWideEventCollector,
   type EffectRuntimeLike,
@@ -54,10 +55,6 @@ export function emitWideEventOnce(
 function sanitizeRequestPath(rawUrl: string): string {
   const queryIndex = rawUrl.indexOf('?')
   return queryIndex >= 0 ? rawUrl.slice(0, queryIndex) : rawUrl
-}
-
-function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err))
 }
 
 function runSyncHook(fn: () => void, done: HookHandlerDoneFunction): void {

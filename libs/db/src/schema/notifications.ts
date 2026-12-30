@@ -22,6 +22,7 @@ export const userNotifications = pgTable(
     readAt: pgInstant('read_at'),
   },
   (table) => [
+    index('user_notifications_retention_idx').on(table.createdAt, table.id),
     index('user_notifications_recipient_created_idx').on(
       table.recipientId,
       table.createdAt.desc(),

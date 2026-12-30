@@ -44,6 +44,20 @@ export const exportJobs = pgTable(
       'export_jobs_row_count_non_negative',
       sql`${table.rowCount} IS NULL OR ${table.rowCount} >= 0`,
     ),
+    check('export_jobs_attempts_ck', sql`${table.attempts}>=0`),
+    check(
+      'export_jobs_lifecycle_ck',
+      sql`${table.protocolVersion} is distinct from 1 or (
+      ${table.stage} in ('prepare','approval','publish','done','cancelled')
+      and (${table.status} in ('succeeded','failed')) = (${table.completedAt} is not null)
+      and (${table.status}<>'succeeded' or ${table.stage}='done')
+      and (${table.status}<>'failed' or ${table.stage} in ('done','cancelled')))`,
+    ),
+    index('export_jobs_snapshot_due_idx')
+      .on(table.snapshotExpiresAt, table.id)
+      .where(
+        sql`${table.status} in ('failed','succeeded') and ${table.snapshotExpiresAt} is not null`,
+      ),
     index('export_jobs_owner_id_idx').on(table.ownerId),
     index('export_jobs_department_id_idx').on(table.departmentId),
     index('export_jobs_resource_id_idx').on(table.resourceId),
@@ -81,5 +95,12 @@ export const exportAttempts = pgTable(
     endedAt: pgInstant('ended_at'),
     outcome: text('outcome'),
   },
-  (t) => [index('export_attempts_job_idx').on(t.jobId)],
+  (t) => [
+    index('export_attempts_reclaim_idx')
+      .on(t.jobId)
+      .where(
+        sql`${t.outcome} is distinct from 'succeeded' and ${t.outcome} is distinct from 'reclaimed'`,
+      ),
+    index('export_attempts_job_idx').on(t.jobId),
+  ],
 )

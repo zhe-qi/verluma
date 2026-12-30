@@ -2,7 +2,7 @@ import { assert, describe, it } from '@effect/vitest'
 import { NonRetryableError } from '@hatchet-dev/typescript-sdk/v1'
 import { eq } from 'drizzle-orm'
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Logger } from 'effect'
-import { TestClock } from 'effect/testing'
+import { Spy, TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
 import { appError } from '#shared/errors'
@@ -34,16 +34,14 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
 
   it.effect('业务处理首次失败后补投递，下一次成功且重复消费不再执行业务处理', () => {
     const hatchet = createHatchetStub()
-    const processedAttempts: number[] = []
-    const layer = WebhookService.layer({
-      onProcess: (event) =>
-        Effect.gen(function* () {
-          processedAttempts.push(event.attempts)
-          if (event.attempts === 1) {
-            return yield* Effect.fail(new Error('上游响应：private-response-body'))
-          }
-        }),
-    }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
+    const onProcess = Spy.effect((event: StoredWebhookEvent) =>
+      event.attempts === 1
+        ? Effect.fail(new Error('上游响应：private-response-body'))
+        : Effect.void,
+    )
+    const layer = WebhookService.layer({ onProcess }).pipe(
+      Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)),
+    )
 
     return Effect.gen(function* () {
       const db = yield* DbService
@@ -109,7 +107,13 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       assert.isNull(processed.lastError)
       assert.isFalse(processed.failureRetryable)
       assert.deepStrictEqual(yield* webhook.processEvent(created!.id), { outcome: 'skipped' })
-      assert.deepStrictEqual(processedAttempts, [1, 2])
+      assert.deepStrictEqual(
+        Spy.runs(onProcess).map(({ args: [event], exit }) => [event.attempts, exit?._tag]),
+        [
+          [1, 'Failure'],
+          [2, 'Success'],
+        ],
+      )
     }).pipe(
       Effect.provide(layer),
       Effect.provide(harness.dbLayer),
@@ -120,7 +124,8 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
   it.effect('显式禁重试的失败不会被定时巡检、手工巡检或重复任务重新消费', () => {
     const hatchet = createHatchetStub()
     const failure = appError('INTERNAL_SERVER_ERROR', undefined, { retryable: false })
-    const layer = WebhookService.layer({ onProcess: () => Effect.fail(failure) }).pipe(
+    const onProcess = Spy.effect(() => Effect.fail(failure))
+    const layer = WebhookService.layer({ onProcess }).pipe(
       Layer.provide([harness.dbLayer, hatchet.layer]),
     )
     return Effect.gen(function* () {
@@ -147,6 +152,10 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       }
       assert.isEmpty(hatchet.controller.enqueued)
       assert.deepEqual(yield* webhook.processEvent(event.id), { outcome: 'skipped' })
+      assert.deepEqual(
+        Spy.runs(onProcess).map(({ exit }) => exit?._tag),
+        ['Failure'],
+      )
       assert.strictEqual(yield* cleanupExpiredWebhookEvents(now, 10), 1)
     }).pipe(
       Effect.provide([layer, harness.dbLayer]),
@@ -310,7 +319,25 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
   it.effect('副作用提交后终态回写失败，巡检用同一事件 ID 重投且去重窗口内保留终态', () => {
     const provider = 'terminal-write-failure'
     const hatchet = createHatchetStub()
-    const attempts: number[] = []
+    const onProcess = Spy.effect((event: StoredWebhookEvent) =>
+      Effect.gen(function* () {
+        const db = yield* DbService
+        const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+        // 模拟业务方按上游稳定三元组 (provider, merchantAccount, eventId) 持久去重，提交后重投也只能写入一份副作用。
+        yield* db.use((d) =>
+          d
+            .insert(idempotencyKeys)
+            .values({
+              scope: provider,
+              key: `${event.merchantAccount}:${event.eventId}`,
+              requestHash: event.eventId,
+              status: 'succeeded',
+              expiresAt: now.add({ hours: 60 * 24 }),
+            })
+            .onConflictDoNothing({ target: [idempotencyKeys.scope, idempotencyKeys.key] }),
+        )
+      }).pipe(Effect.provide(harness.dbLayer)),
+    )
     const layer = WebhookService.layer({
       adapters: [
         {
@@ -322,25 +349,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
           acceptedReply: () => ({ status: 204, body: '' }),
         },
       ],
-      onProcess: (event) =>
-        Effect.gen(function* () {
-          attempts.push(event.attempts)
-          const db = yield* DbService
-          const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
-          // 模拟业务方按上游稳定三元组 (provider, merchantAccount, eventId) 持久去重，提交后重投也只能写入一份副作用。
-          yield* db.use((d) =>
-            d
-              .insert(idempotencyKeys)
-              .values({
-                scope: provider,
-                key: `${event.merchantAccount}:${event.eventId}`,
-                requestHash: event.eventId,
-                status: 'succeeded',
-                expiresAt: now.add({ hours: 60 * 24 }),
-              })
-              .onConflictDoNothing({ target: [idempotencyKeys.scope, idempotencyKeys.key] }),
-          )
-        }).pipe(Effect.provide(harness.dbLayer)),
+      onProcess,
     }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)))
 
     return Effect.gen(function* () {
@@ -386,7 +395,6 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         yield* webhook.processEvent(queued.webhookEventId, queued.replay, queued.maxAttempts),
         { outcome: 'processed' },
       )
-      assert.deepStrictEqual(attempts, [1, 2])
       assert.lengthOf(yield* db.use((d) => d.select().from(idempotencyKeys)), 1)
 
       const boundary = event.receivedAt.add({ hours: 30 * 24 })
@@ -395,6 +403,13 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       assert.strictEqual((yield* webhook.handleIncoming(request)).status, 204)
       assert.lengthOf(hatchet.controller.enqueued, 2)
       assert.deepStrictEqual(yield* webhook.processEvent(event.id), { outcome: 'skipped' })
+      assert.deepStrictEqual(
+        Spy.runs(onProcess).map(({ args: [event], exit }) => [event.attempts, exit?._tag]),
+        [
+          [1, 'Success'],
+          [2, 'Success'],
+        ],
+      )
       assert.strictEqual(yield* cleanupExpiredWebhookEvents(boundary.add({ seconds: 1 }), 10), 1)
       assert.isEmpty(yield* currentRow())
       // 30 天清理删除事件载荷后，上游再次重放同一业务三元组仍应被持久墓碑表拦截，不产生新事件也不触发二次副作用

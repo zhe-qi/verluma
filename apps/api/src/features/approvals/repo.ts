@@ -103,13 +103,7 @@ export function approvalRepo(db: DbServiceShape) {
               .from(approvalInstances)
               .where(
                 and(
-                  inArray(
-                    approvalInstances.definitionId,
-                    d
-                      .select({ id: approvalDefinitions.id })
-                      .from(approvalDefinitions)
-                      .where(eq(approvalDefinitions.businessType, businessType)),
-                  ),
+                  eq(approvalInstances.businessType, businessType),
                   format === 'uuid'
                     ? sql`lower(${approvalInstances.businessId}) = ${businessId}`
                     : eq(approvalInstances.businessId, businessId),

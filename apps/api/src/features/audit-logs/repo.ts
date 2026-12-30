@@ -2,6 +2,7 @@ import { and, asc, desc, eq, getColumns, gte, inArray, lt, type SQL } from 'driz
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
+import { auditLogScopeColumns, loginLogScopeColumns } from '#shared/data-scope/logs'
 import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { LOG_RETENTION_KEYS } from '#shared/log-retention'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
@@ -33,10 +34,7 @@ export const listAuditLogsRepo = Effect.fnUntraced(function* (
   scope: DataScopePlan,
 ) {
   const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: auditLogs.departmentId,
-    ownerIdCol: auditLogs.actorId,
-  })
+  const scopeFilter = toScopeSql(scope, auditLogScopeColumns)
 
   const whereClause = and(
     scopeFilter,
@@ -91,10 +89,7 @@ export const listLoginLogsRepo = Effect.fnUntraced(function* (
   scope: DataScopePlan,
 ) {
   const db = yield* DbService
-  const scopeFilter = toScopeSql(scope, {
-    departmentIdCol: loginLogs.departmentId,
-    ownerIdCol: loginLogs.userId,
-  })
+  const scopeFilter = toScopeSql(scope, loginLogScopeColumns)
 
   const whereClause = and(
     scopeFilter,

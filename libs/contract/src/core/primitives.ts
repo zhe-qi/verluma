@@ -221,6 +221,11 @@ export const entityBaseFields = {
   updatedAt: EntityUpdatedAtSchema,
 } as const
 
+export const presignedDownloadFields = {
+  downloadUrl: z.url().meta({ description: '短有效期预签名下载 URL' }),
+  expiresAt: IsoDateTimeSchema.meta({ description: '预签名 URL 过期时间（UTC）' }),
+} as const
+
 /**
  * 标准化邮箱地址（先去首尾空白并转小写，再做格式校验）。
  */
@@ -362,8 +367,9 @@ export function nullableField<TSchema extends z.ZodType>(schema: TSchema): z.Zod
  * - `undefined`（未传）：保持原值不变
  * - `<value>`：更新为新值
  */
-export function patchField<TSchema extends z.ZodType>(schema: TSchema): z.ZodOptional<TSchema> {
-  return carryMeta(schema, schema.optional())
+export function patchField<TSchema extends z.ZodType>(schema: TSchema) {
+  // Zod 的 optional 会透传内层默认值。先隔离默认行为，再由最外层处理缺省输入。
+  return carryMeta(schema, schema.nonoptional().optional())
 }
 
 /**
@@ -372,10 +378,8 @@ export function patchField<TSchema extends z.ZodType>(schema: TSchema): z.ZodOpt
  * - `null`：显式清空为 SQL NULL
  * - `<value>`：更新为新值
  */
-export function nullablePatchField<TSchema extends z.ZodType>(
-  schema: TSchema,
-): z.ZodOptional<z.ZodNullable<TSchema>> {
-  return carryMeta(schema, schema.nullable().optional())
+export function nullablePatchField<TSchema extends z.ZodType>(schema: TSchema) {
+  return carryMeta(schema, schema.nullable().nonoptional().optional())
 }
 
 /**

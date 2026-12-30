@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { type DataScopePlan } from '#shared/data-scope/plan'
 import { createRowMapper } from '#shared/row-types'
+import { transitionSources } from '#shared/transition-sources'
 import {
   ExportJobSchema,
   CreateUsersExportInputSchema,
@@ -215,10 +216,7 @@ const EXPORT_JOB_TRANSITIONS = {
  * Worker 抢占任务的条件原子 SQL 与壳层 `409` 判定共用本表，避免状态字符串两处漂移。
  */
 export function exportJobSourcesFor(target: ExportJobStatus): readonly ExportJobStatus[] {
-  const entries = Object.entries(EXPORT_JOB_TRANSITIONS) as Array<
-    [ExportJobStatus, readonly ExportJobStatus[]]
-  >
-  return entries.filter(([, targets]) => targets.includes(target)).map(([from]) => from)
+  return transitionSources(EXPORT_JOB_TRANSITIONS, target)
 }
 
 /** 导出任务下载资格决策（语义化 DU，避免壳层在 boolean 判断后二次断言 `resourceId`） */

@@ -92,11 +92,15 @@ export function redisLayerStub(options?: { readonly lockAdapter?: RedisAdapter }
               ...(ttlSeconds !== undefined ? { expiresAtMs: nowMs + ttlSeconds * 1_000 } : {}),
             })
           }),
-        fillCache: (key, lease, value, ttl) =>
+        fillCache: (key, expected, value, ttl) =>
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis
             const current = store.get(key)
-            if (current?.value !== lease || (current.expiresAtMs ?? 0) <= now) {
+            const valueBefore =
+              current && (current.expiresAtMs === undefined || current.expiresAtMs > now)
+                ? current.value
+                : null
+            if (valueBefore !== expected) {
               return false
             }
             store.set(key, { value, expiresAtMs: now + ttl * 1_000 })

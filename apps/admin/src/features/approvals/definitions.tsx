@@ -372,12 +372,7 @@ export function ApprovalDefinitionsPage() {
         }}
         {...getListQueryState(query, items.length)}
         emptyTitle={m.approvals_empty_definitions()}
-        pagination={toPaginationState(
-          query.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(query.data?.pagination, listPagination)}
       >
         <DataTable table={table} />
       </ListPageShell>

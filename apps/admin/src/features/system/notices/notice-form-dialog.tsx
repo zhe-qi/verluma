@@ -206,30 +206,24 @@ export function NoticeFormDialog({
           content: values.content,
         })
       }
-      const targetDepartmentIds =
-        values.targetScope === 'departments' ? values.targetDepartmentIds : []
-      const targetRoleIds = values.targetScope === 'roles' ? values.targetRoleIds : []
-      if (editing) {
-        return orpcClient.notices.update({
-          id: editing.id,
-          expectedVersion: editing.version,
-          title: values.title,
-          content: values.content,
-          noticeType: values.noticeType,
-          targetScope: values.targetScope,
-          targetDepartmentIds,
-          targetRoleIds,
-          isPinned: values.isPinned,
-        })
-      }
-      return orpcClient.notices.create({
+      const payload = {
         title: values.title,
         content: values.content,
         noticeType: values.noticeType,
         targetScope: values.targetScope,
-        targetDepartmentIds,
-        targetRoleIds,
+        targetDepartmentIds: values.targetScope === 'departments' ? values.targetDepartmentIds : [],
+        targetRoleIds: values.targetScope === 'roles' ? values.targetRoleIds : [],
         isPinned: values.isPinned,
+      }
+      if (editing) {
+        return orpcClient.notices.update({
+          ...payload,
+          id: editing.id,
+          expectedVersion: editing.version,
+        })
+      }
+      return orpcClient.notices.create({
+        ...payload,
         publishNow: allowPublishNow && !prefill && values.publishNow,
       })
     },
@@ -365,10 +359,7 @@ export function NoticeFormDialog({
                       <Combobox
                         value={field.state.value}
                         onValueChange={field.handleChange}
-                        options={getNoticeTypeOptions().map((option) => ({
-                          value: option.value,
-                          label: option.label,
-                        }))}
+                        options={getNoticeTypeOptions()}
                         className="w-full"
                         aria-label={m.notices_form_type_label()}
                       />

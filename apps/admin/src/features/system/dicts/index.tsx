@@ -438,18 +438,17 @@ export function DictsPage() {
           </>
         }
         {...getListQueryState(listQuery, items.length)}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          (page) => {
+        pagination={toPaginationState(listQuery.data?.pagination, {
+          page: listPagination.page,
+          setPage: (page) => {
             dictKeyboard.clearSelection()
             listPagination.setPage(page)
           },
-          (size) => {
+          handlePageSizeChange: (size) => {
             dictKeyboard.clearSelection()
             listPagination.handlePageSizeChange(size)
           },
-        )}
+        })}
       >
         <DataTable
           table={table}
@@ -558,10 +557,7 @@ export function DictsPage() {
                     value={field.state.value}
                     onValueChange={field.handleChange}
                     disabled={Boolean(editingDict && isPresetDict(editingDict.code))}
-                    options={RECORD_STATUS_OPTIONS.map((opt) => ({
-                      value: opt.value,
-                      label: opt.label,
-                    }))}
+                    options={RECORD_STATUS_OPTIONS}
                     className="w-full"
                   />
                 </FormControl>
@@ -701,9 +697,12 @@ export function DictsPage() {
           {itemPageCount !== undefined && itemPageCount > 1 ? (
             <ListPaginationBar
               isCardScroll={false}
-              pagination={toPaginationState(itemsQuery.data?.pagination, itemPage, (page) => {
-                resetItemForm()
-                setItemPage(page)
+              pagination={toPaginationState(itemsQuery.data?.pagination, {
+                page: itemPage,
+                setPage: (page) => {
+                  resetItemForm()
+                  setItemPage(page)
+                },
               })}
             />
           ) : (

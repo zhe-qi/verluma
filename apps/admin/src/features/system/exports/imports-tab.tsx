@@ -202,12 +202,7 @@ export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
         {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.imports_empty_title()}
         emptyDescription={m.imports_empty_desc()}
-        pagination={toPaginationState(
-          listQuery.data?.pagination,
-          listPagination.page,
-          listPagination.setPage,
-          listPagination.handlePageSizeChange,
-        )}
+        pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable table={table} />
       </ListPageShell>

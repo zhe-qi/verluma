@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
-import { Deferred, Effect, Fiber, Layer, Logger } from 'effect'
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Logger } from 'effect'
+import { Spy } from 'effect/testing'
 import { afterAll, beforeAll, beforeEach } from 'vitest'
 import { z } from 'zod'
 
@@ -117,35 +118,19 @@ describe('事务性工作流投递', () => {
     Effect.gen(function* () {
       const db = yield* DbService
       const engine = yield* HatchetService
-      const full = yield* Deferred.make<void>()
       const seen: unknown[] = []
-      let active = 0
-      const stalled = Layer.succeed(
-        HatchetService,
-        HatchetService.of({
-          ...engine,
-          runNoWait: (_, __, options) =>
-            Effect.gen(function* () {
-              seen.push([
-                yield* CurrentTx,
-                yield* CurrentWideEvent,
-                yield* CurrentRequestContext,
-                options?.traceId,
-              ])
-              active++
-              if (active === 4) {
-                yield* Deferred.succeed(full, undefined)
-              }
-              return yield* Effect.never.pipe(
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    active--
-                  }),
-                ),
-              )
-            }),
-        }),
-      )
+      const delivery = Spy.effect(Effect.never)
+      const runNoWait: typeof engine.runNoWait = (_, __, options) =>
+        Effect.gen(function* () {
+          seen.push([
+            yield* CurrentTx,
+            yield* CurrentWideEvent,
+            yield* CurrentRequestContext,
+            options?.traceId,
+          ])
+          return yield* delivery
+        })
+      const stalled = Layer.succeed(HatchetService, HatchetService.of({ ...engine, runNoWait }))
       const provider = 'burst'
       const layer = WebhookService.layer({
         adapters: [
@@ -191,14 +176,20 @@ describe('事务性工作流投递', () => {
           )
           assert.equal(reply.status, 204)
         }
-        yield* Deferred.await(full)
-        assert.equal(active, 4)
+        yield* Spy.awaitRuns(delivery, 4)
+        assert.lengthOf(Spy.runs(delivery), 4)
+        assert.isTrue(Spy.runs(delivery).every(({ exit }) => exit === undefined))
         assert.deepEqual(
           seen,
           Array.from({ length: 4 }, () => [undefined, undefined, undefined, traceId]),
         )
       }).pipe(Effect.provide(layer))
-      assert.equal(active, 0)
+      const runs = Spy.runs(delivery)
+      assert.lengthOf(runs, 4)
+      for (const { exit } of runs) {
+        assert.isDefined(exit)
+        assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+      }
       const rows = yield* db.use((d) => d.select().from(outboxEvents))
       assert.lengthOf(rows, 40)
       assert.lengthOf(

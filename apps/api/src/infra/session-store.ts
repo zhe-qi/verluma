@@ -16,6 +16,7 @@ import {
 import { Clock, Context, Effect, Layer, Option } from 'effect'
 
 import { appError } from '#shared/errors'
+import { uniqueUserIds } from '#shared/user-ids'
 import { dateToInstant, instantToDate } from '@verluma/db/columns'
 import { sessions, users, verifications } from '@verluma/db/schema'
 
@@ -280,7 +281,7 @@ export function makeSessionStore(db: DbServiceShape, clock: Clock.Clock, policy?
   ) => db.withTransaction(revoke([userId], options?.keepSessionId))
 
   const revokeUsersSessions = (userIds: readonly string[]) => {
-    const ids = [...new Set(userIds.map((id) => id.toLowerCase()))]
+    const ids = uniqueUserIds(userIds)
     return ids.length ? db.withTransaction(revoke(ids)).pipe(Effect.asVoid) : Effect.void
   }
 

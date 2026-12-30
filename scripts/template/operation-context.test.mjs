@@ -131,11 +131,7 @@ it('公告发布区分契约声明和当前服务调用链中的校验、写入�
     ['audit', 'publishNoticeForActor', /notice:publish/],
     ['transaction', 'withNoticeWriter', /db\.withTransaction/],
     ['guard', 'schedulePublishBroadcast', /Option\.isNone\(maybeHub\)/],
-    [
-      'afterCommit',
-      'schedulePublishBroadcast',
-      /invalidateCachePrefix\(NOTIFICATIONS_UNREAD_CACHE_PREFIX\)/,
-    ],
+    ['afterCommit', 'schedulePublishBroadcast', /invalidateNoticeSummaries/],
     ['afterCommit', 'schedulePublishBroadcast', /maybeHub\.value\.publishNotice/],
     ['event', 'noticePublishedEvent', /'notice\.published'/],
   ]) {

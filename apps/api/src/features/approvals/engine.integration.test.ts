@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { and, eq, sql } from 'drizzle-orm'
 import { Context, Effect, Exit, Layer, ManagedRuntime, Scope } from 'effect'
+import { Spy } from 'effect/testing'
 import { describe, expect, it, vi } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
@@ -30,7 +31,13 @@ import {
 } from '@verluma/db/schema'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
-import { ApprovalBusinessAdapters, ApprovalOrganization, executeTask, runTask } from './ports.ts'
+import {
+  type ApprovalBusinessAdapter,
+  ApprovalBusinessAdapters,
+  ApprovalOrganization,
+  executeTask,
+  runTask,
+} from './ports.ts'
 import { publish, saveDraft, setActive, start, vote, retry, withdraw, remind } from './service.ts'
 import { createTasks } from './tasks.ts'
 
@@ -70,20 +77,22 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
     const [owner, a, b, c, outsider] = ids as [string, string, string, string, string]
     const role = randomUUID()
     const dbLayer = DbService.layerPostgres(url!)
-    const executionCalls = new Map<string, number>()
     let failBusiness = false
+    const execute = Spy.effect<ApprovalBusinessAdapter['execute']>(() =>
+      Effect.suspend(() =>
+        failBusiness ? appError('UNPROCESSABLE_ENTITY', { reason: '业务版本不符' }) : Effect.void,
+      ),
+    )
+    const outcomes = (id: string) =>
+      Spy.runs(execute)
+        .filter(({ args: [input] }) => input.instanceId === id)
+        .map(({ exit }) => exit?._tag)
     const businessLayer = Layer.succeed(ApprovalBusinessAdapters, {
       'engine.test': {
         fields: ['rowCount'],
         prepare: () =>
           Effect.succeed({ businessVersion: 'v1', summary: '验证审批', fields: { rowCount: 12 } }),
-        execute: ({ instanceId }) =>
-          Effect.gen(function* () {
-            if (failBusiness) {
-              return yield* appError('UNPROCESSABLE_ENTITY', { reason: '业务版本不符' })
-            }
-            executionCalls.set(instanceId, (executionCalls.get(instanceId) ?? 0) + 1)
-          }),
+        execute,
       },
     })
     const runtime = ManagedRuntime.make(
@@ -466,6 +475,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       )
       expect(persisted).toHaveLength(3)
       expect((await state(id)).status).toBe('pending')
+      expect(outcomes(id)).toEqual([])
       failBusiness = true
       await openWorker()
       await eventually(
@@ -474,6 +484,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
       )
       expect((await state(id)).status).toBe('approved')
       await runtime.runPromise(hatchet.runNoWait(runTask, { instanceId: id, nodeId }))
+      expect(outcomes(id)).toEqual(['Failure'])
       failBusiness = false
       await runtime.runPromise(as(owner, retry({ id })))
       await runtime.runPromise(hatchet.runNoWait(executeTask, { instanceId: id, priorFailures: 1 }))
@@ -481,7 +492,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         async () => (await state(id)).executionStatus === 'succeeded',
         '业务单独重试成功',
       )
-      expect(executionCalls.get(id)).toBe(1)
+      expect(outcomes(id)).toEqual(['Failure', 'Success'])
 
       const again = await runtime.runPromise(
         as(owner, start({ businessType: draft.businessType, businessId: suffix })),
@@ -514,6 +525,7 @@ describe.skipIf(!url || !token)('独立 PostgreSQL 与 Hatchet 审批执行器',
         '已提交的早到事件唤醒后建等待',
       )
       await stopWorker()
+      expect(outcomes(id)).toEqual(['Failure', 'Success'])
       const renewed = await runtime.runPromise(
         as(owner, start({ businessType: draft.businessType, businessId: suffix })),
       )

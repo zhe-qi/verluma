@@ -29,6 +29,7 @@ import {
   LOGIN_LOCK_MINUTES_KEY,
   parseLoginLockoutValue,
 } from '#shared/login-lockout'
+import { LOGIN_LOG_LIMITS, truncateLogRequest } from '#shared/login-log'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { SseHubService } from '#shared/sse-hub'
 import {
@@ -110,27 +111,6 @@ const loginUnavailable = { code: 'SERVICE_UNAVAILABLE', message: '登录服务�
 
 /** 单测兜底锁定表的容量上限：先清理过期项，仍超限时淘汰最久未更新的键，防止无界内存增长 */
 const FALLBACK_LOCK_STORE_MAX_ENTRIES = 10_000
-
-/** 登录日志字段上限（与 `LoginLogSchema` 严格对齐，防止超长输入把审计查询打成 500） */
-const LOGIN_LOG_MAX_USERNAME = 254
-const LOGIN_LOG_MAX_USER_NAME = 100
-const LOGIN_LOG_MAX_FAILURE_REASON = 500
-const LOGIN_LOG_MAX_IP_ADDRESS = 128
-const LOGIN_LOG_MAX_USER_AGENT = 512
-const LOGIN_LOG_MAX_TRACE_ID = 128
-
-/** 按列上限截断可选文本，空值原样返回 */
-function truncateNullableText(value: string | null | undefined, maxLength: number): string | null {
-  if (value == null) {
-    return null
-  }
-  return value.length > maxLength ? value.slice(0, maxLength) : value
-}
-
-/** 按列上限截断必填文本 */
-function truncateRequiredText(value: string, maxLength: number): string {
-  return value.length > maxLength ? value.slice(0, maxLength) : value
-}
 
 interface LockoutSettings {
   readonly maxFailures: number
@@ -383,35 +363,27 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
     readonly failureReason?: string
   }
 
+  const logRequest = (headers: Headers | undefined) =>
+    truncateLogRequest({
+      traceId: headers?.get('x-trace-id') ?? 'unknown',
+      ipAddress: headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
+      userAgent: headers?.get('user-agent'),
+    })
+
   const insertLoginLog = (input: LoginLogInput) => {
-    const traceId = input.headers?.get('x-trace-id') ?? 'unknown'
-    const userAgent = input.headers?.get('user-agent')
     return dbService
       .use((d) =>
         d
           .insert(loginLogs)
           .values({
             userId: input.userId ?? input.user?.id ?? null,
-            // 按登录日志契约截断外部请求头。
-            // 恶意输入不得污染审计表，否则列表查询的 Zod 严格校验会直接 500
-            username: truncateRequiredText(
-              input.identifier.length > 0 ? input.identifier : 'unknown',
-              LOGIN_LOG_MAX_USERNAME,
-            ),
-            userName: truncateNullableText(input.user?.name ?? null, LOGIN_LOG_MAX_USER_NAME),
+            username: (input.identifier || 'unknown').slice(0, LOGIN_LOG_LIMITS.username),
+            userName: input.user?.name.slice(0, LOGIN_LOG_LIMITS.userName) ?? null,
             departmentId: input.user?.departmentId ?? null,
             eventType: input.eventType,
             status: input.status,
-            failureReason: truncateNullableText(
-              input.failureReason ?? null,
-              LOGIN_LOG_MAX_FAILURE_REASON,
-            ),
-            ipAddress: truncateNullableText(
-              input.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
-              LOGIN_LOG_MAX_IP_ADDRESS,
-            ),
-            userAgent: truncateNullableText(userAgent, LOGIN_LOG_MAX_USER_AGENT),
-            traceId: truncateRequiredText(traceId, LOGIN_LOG_MAX_TRACE_ID),
+            failureReason: input.failureReason?.slice(0, 500) ?? null,
+            ...logRequest(input.headers),
           })
           .returning(),
       )
@@ -817,18 +789,7 @@ export const makeAuthHooks = Effect.fnUntraced(function* (
                   departmentId: user.departmentId,
                   action: passkeyAction,
                   resourceType: 'passkey',
-                  traceId: truncateRequiredText(
-                    ctx.headers?.get('x-trace-id') ?? 'unknown',
-                    LOGIN_LOG_MAX_TRACE_ID,
-                  ),
-                  ipAddress: truncateNullableText(
-                    ctx.headers?.get(BETTER_AUTH_CLIENT_IP_HEADER),
-                    LOGIN_LOG_MAX_IP_ADDRESS,
-                  ),
-                  userAgent: truncateNullableText(
-                    ctx.headers?.get('user-agent'),
-                    LOGIN_LOG_MAX_USER_AGENT,
-                  ),
+                  ...logRequest(ctx.headers),
                 } satisfies typeof auditLogs.$inferInsert & AuditEvent<'passkey'>)
                 .returning(),
             )

@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
 import { assert, describe, it } from '@effect/vitest'
-import { Effect } from 'effect'
+import { Effect, Predicate } from 'effect'
+import { expectTypeOf } from 'vitest'
 
 import {
   type WideEventPayload,
@@ -22,6 +23,25 @@ import {
 } from './wide-event.ts'
 
 describe('WideEventCollector & WideEventSink', () => {
+  it('生产日志识别无状态码的超时与断开，任务重试保持原级别', () => {
+    const severity = (fields: Record<string, unknown>, kind: 'http' | 'job' = 'http') => {
+      const event = createWideEventCollector({ kind, traceId: 'severity', startedAtMs: 0 })
+      event.addFields(fields)
+      return JSON.parse(formatProdWideEventJson(event.finalize(1))).severityText
+    }
+    assert.equal(severity({ connectionTimedOut: true }), 'ERROR')
+    assert.equal(severity({ clientAborted: true }), 'WARN')
+    assert.equal(severity({ connectionTimedOut: true, clientAborted: true }), 'ERROR')
+    assert.equal(severity({ attempt: 2 }, 'job'), 'INFO')
+  })
+
+  it('归一化后的值不再保留输入类型', () => {
+    const result = redactCredentials(42n)
+    expectTypeOf(result).toBeUnknown()
+    assert.strictEqual(result, '42')
+    assert.deepStrictEqual(redactCredentials(new Set([1, 2])), [1, 2])
+  })
+
   it('归一化限制深度、共享节点预算与 UTF-8 字符串长度', () => {
     const deep = Array.from({ length: 500 }, (_, index) => index).reduce<unknown>(
       (child) => ({ child }),
@@ -30,6 +50,9 @@ describe('WideEventCollector & WideEventSink', () => {
     const wide = Array.from({ length: 10_000 }, () => ({ labels: new Set(['项目']) }))
     const input = { deep, long: '汉🙂'.repeat(8_000), wide }
     const result = redactCredentials(input)
+    assert(Predicate.isObject(result))
+    assert(Array.isArray(result.wide))
+    assert(typeof result.long === 'string')
     assert.include(JSON.stringify(result.deep), '[Truncated]')
     assert.notInclude(JSON.stringify(result.deep), '深层原值')
     assert.isBelow(result.wide.length, 256)
@@ -54,6 +77,7 @@ describe('WideEventCollector & WideEventSink', () => {
     circular.self = circular
 
     const sanitized = redactCredentials(circular)
+    assert(Predicate.isObject(sanitized))
     assert.strictEqual(sanitized.username, 'alice')
     assert.strictEqual(sanitized.password, '[REDACTED]')
     assert.strictEqual(sanitized.self, '[Circular]')
@@ -79,6 +103,7 @@ describe('WideEventCollector & WideEventSink', () => {
     }
 
     const sanitized = redactCredentials(input)
+    assert(Predicate.isObject(sanitized))
     assert.strictEqual(sanitized.secretKey, '[REDACTED]')
     assert.deepStrictEqual(sanitized.first, { label: 'shared', count: '42' })
     assert.deepStrictEqual(sanitized.second, { label: 'shared', count: '42' })
@@ -90,6 +115,7 @@ describe('WideEventCollector & WideEventSink', () => {
   it('redactCredentials 与 formatProdWideEventJson 忽略 __proto__ 键以防原型污染', () => {
     const raw = JSON.parse('{"__proto__":{"polluted":true},"safe":"ok"}') as Record<string, unknown>
     const sanitized = redactCredentials(raw)
+    assert(Predicate.isObject(sanitized))
     assert.strictEqual(sanitized.safe, 'ok')
     assert.isFalse(Object.hasOwn(sanitized, '__proto__'))
     assert.isUndefined(({} as Record<string, unknown>).polluted)
@@ -704,7 +730,8 @@ describe('WideEventCollector & WideEventSink', () => {
       }),
     }
 
-    const sanitized = redactCredentials<Record<string, unknown>>(input)
+    const sanitized = redactCredentials(input)
+    assert(Predicate.isObject(sanitized))
     assert.deepStrictEqual(sanitized.err, { name: 'Error', message: 'boom' })
     assert.strictEqual(sanitized.url, 'https://example.com/path')
     assert.strictEqual(sanitized.regex, '/foo/gi')

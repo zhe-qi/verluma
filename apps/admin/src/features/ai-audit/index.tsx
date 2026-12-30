@@ -158,7 +158,7 @@ function ConversationsTab({
 }) {
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
   const [status, setStatus] = useState<ListAiAuditConversationsInput['status']>()
-  const { page, pageSize, setPage, resetPage, handlePageSizeChange } = listPagination
+  const { page, pageSize, resetPage } = listPagination
   const query = useQuery({
     ...orpc.ai.listAuditConversations.queryOptions({
       input: { page, pageSize, keyword: keyword.trim() || undefined, status },
@@ -247,7 +247,7 @@ function ConversationsTab({
         </>
       }
       {...getListQueryState(query, items.length)}
-      pagination={toPaginationState(query.data?.pagination, page, setPage, handlePageSizeChange)}
+      pagination={toPaginationState(query.data?.pagination, listPagination)}
     >
       <DataTable table={table} />
     </ListPageShell>
@@ -263,7 +263,8 @@ function ToolsTab({
   readonly onOpenLog: (id: string) => void
   readonly logDrawer: ReactNode
 }) {
-  const { page, pageSize, setPage, resetPage, handlePageSizeChange } = useListPagination()
+  const listPagination = useListPagination()
+  const { page, pageSize, resetPage } = listPagination
   const [toolName, setToolName] = useState('')
   const [auditLogId, setAuditLogId] = useState('')
   const [filters, setFilters] = useState<AuditFilters>({})
@@ -458,7 +459,7 @@ function ToolsTab({
           resetPage()
         }}
         {...getListQueryState(query, items.length)}
-        pagination={toPaginationState(query.data?.pagination, page, setPage, handlePageSizeChange)}
+        pagination={toPaginationState(query.data?.pagination, listPagination)}
       >
         <DataTable table={table} />
       </ListPageShell>
