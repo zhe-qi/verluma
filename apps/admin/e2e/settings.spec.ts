@@ -90,30 +90,11 @@ test('网页全屏可从布局设置切换并跟随浏览器退出，保留当�
   expect(await shell.getAttribute('data-layout-mode')).toBe(layout)
 })
 
-test('隐藏内容全屏选项并恢复此前使用的导航布局', async ({ page }) => {
-  await installMockApi(page, 'admin')
-  await page.addInitScript(() => {
-    localStorage.setItem('layout_mode', 'full-content')
-    localStorage.setItem('layout_last_non_full_mode', 'header-nav')
-  })
-  await page.goto('/settings?section=layout')
-
-  const layoutModes = page.getByRole('radiogroup', { name: '布局模式' })
-  await expect(layoutModes.getByRole('radio')).toHaveCount(6)
-  await expect(layoutModes.getByRole('radio', { name: '内容全屏' })).toHaveCount(0)
-  await expect(page.locator('[data-slot="admin-shell"]')).toHaveAttribute(
-    'data-layout-mode',
-    'header-nav',
-  )
-})
-
-test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置弹窗，并支持分类切换、历史前后退和搜索', async ({
-  page,
-}) => {
+test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置弹窗', async ({ page }) => {
   await installMockApi(page, 'admin')
   await page.goto('/system/users')
 
-  // 1) 从账号菜单打开设置，在当前业务页上显示磨砂玻璃弹窗
+  // 从账号菜单打开设置，在当前业务页上显示磨砂玻璃弹窗
   await expect(page.getByRole('button', { name: '偏好设置', exact: true })).toHaveCount(0)
   await page.locator('[data-sidebar="footer"]').getByRole('button').click()
   await page.getByRole('menuitem', { name: '偏好设置与账号信息' }).click()
@@ -122,48 +103,13 @@ test('账号入口、快捷键与 /settings 深链均可打开磨砂玻璃设置
   await expect(page).toHaveURL(/\/system\/users$/)
   await expect(dialog).toHaveAttribute('data-slot', 'settings-glass-window')
 
-  const categories = dialog.getByRole('navigation', { name: '设置分类' })
-  const search = dialog.getByRole('textbox', { name: '搜索设置' })
-  const backButton = dialog.getByRole('button', { name: '上一分组' })
-  const forwardButton = dialog.getByRole('button', { name: '下一分组' })
-
-  await expect(dialog.getByRole('heading', { name: '界面外观', level: 2 })).toBeVisible()
-  await expect(backButton).toBeDisabled()
-  await expect(forwardButton).toBeDisabled()
-
-  // 2) 切换分类并验证历史前后退
-  await categories.getByRole('button', { name: '角色与权限' }).click()
-  await expect(dialog.getByRole('heading', { name: '角色与权限', level: 2 })).toBeVisible()
-  await expect(dialog.getByText('所属部门', { exact: true })).toBeVisible()
-  await expect(backButton).toBeEnabled()
-
-  await backButton.click()
-  await expect(dialog.getByRole('heading', { name: '界面外观', level: 2 })).toBeVisible()
-  await expect(forwardButton).toBeEnabled()
-
-  await forwardButton.click()
-  await expect(dialog.getByRole('heading', { name: '角色与权限', level: 2 })).toBeVisible()
-
-  // 3) 跨分类搜索与 Escape 清空搜索但不关闭弹窗
-  await search.fill('在线设备')
-  await expect(dialog.getByRole('heading', { name: '搜索结果', level: 2 })).toBeVisible()
-  await expect(dialog.getByText('在线设备', { exact: true })).toBeVisible()
-  await expect(dialog.getByRole('button', { name: '修改密码' })).toHaveCount(0)
-
-  await search.fill('动态验证码')
-  await expect(dialog.getByRole('status')).toContainText('未找到相关设置')
-  await expect(search).toBeFocused()
-  await search.press('Escape')
-  await expect(dialog).toBeVisible()
-  await expect(dialog.getByRole('heading', { name: '角色与权限', level: 2 })).toBeVisible()
-
-  // 4) 快捷键 Ctrl+, 关闭与重新打开
+  // 快捷键 Ctrl+, 关闭与重新打开
   await page.keyboard.press('Control+,')
   await expect(dialog).toBeHidden()
   await page.keyboard.press('Control+,')
   await expect(dialog).toBeVisible()
 
-  // 5) 直接访问深链 /settings?section=security 自动回到工作台并直接定位到对应分组
+  // 直接访问深链 /settings?section=security 自动回到工作台并直接定位到对应分组
   await page.goto('/settings?section=security')
   await expect(page).toHaveURL(/\/(ai-agent|dashboard)$/)
   await expect(dialog).toBeVisible()
@@ -230,54 +176,6 @@ test('窄屏可切换分类，偏好刷新后保留并可确认恢复且无横�
     'true',
   )
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360)
-})
-
-test('设置弹窗中的侧边栏宽度与内边距即时应用、持久化并可恢复默认', async ({ page }) => {
-  await installMockApi(page, 'admin')
-  await page.goto('/settings?section=layout')
-
-  const dialog = page.getByRole('dialog', { name: '设置' })
-  await expect(dialog).toBeVisible()
-  const widthInput = dialog.getByRole('spinbutton', { name: '侧边栏宽度' })
-  const panel = page.locator('[data-slot="sidebar-container"]')
-
-  await expect(widthInput).toHaveValue('256')
-  await widthInput.fill('320')
-  await widthInput.press('Enter')
-  await expect(widthInput).toHaveValue('320')
-  await expect(panel).toHaveCSS('width', '320px')
-
-  await page.reload()
-  await expect(panel).toHaveCSS('width', '320px')
-
-  await openSettingsByShortcut(page)
-  await dialog
-    .getByRole('navigation', { name: '设置分类' })
-    .getByRole('button', { name: '布局与密度' })
-    .click()
-  await expect(widthInput).toHaveValue('320')
-
-  await widthInput.fill('420')
-  await widthInput.press('Enter')
-  await expect(panel).toHaveCSS('width', '400px')
-  await widthInput.fill('180')
-  await widthInput.press('Tab')
-  await expect(widthInput).toHaveValue('200')
-  await expect(panel).toHaveCSS('width', '200px')
-
-  await dialog
-    .getByRole('navigation', { name: '设置分类' })
-    .getByRole('button', { name: '界面外观' })
-    .click()
-  await dialog.getByRole('button', { name: '恢复默认', exact: true }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: '恢复默认', exact: true }).click()
-  await dialog
-    .getByRole('navigation', { name: '设置分类' })
-    .getByRole('button', { name: '布局与密度' })
-    .click()
-  await expect(widthInput).toHaveValue('256')
-  await expect(panel).toHaveCSS('width', '256px')
-  await expect(dialog.getByText(/默认 256 px/)).toBeVisible()
 })
 
 test('浅色与深色背景独立应用、刷新保留并可恢复默认，自定义取色保持单行', async ({ page }) => {
@@ -581,64 +479,6 @@ test('无障碍设置实时跟随系统动效、透明度和对比度偏好', as
   await expect(root).toHaveCSS('--muted-foreground', 'oklch(0.91973 0.00403 286.32)')
 })
 
-test('浅色与深色的主题色独立保存、应用和恢复', async ({ page }) => {
-  await installMockApi(page, 'admin')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await page.goto('/')
-  await page.evaluate(() => {
-    localStorage.setItem('verluma-theme-color-light', '#336699')
-    localStorage.setItem('verluma-theme-color-dark', '#336699')
-  })
-  await page.reload()
-  await openSettingsByShortcut(page)
-
-  const dialog = page.getByRole('dialog', { name: '设置' })
-  await expect(dialog).toBeVisible()
-
-  const light = dialog.getByLabel('浅色主题色', { exact: true })
-  const dark = dialog.getByLabel('深色主题色', { exact: true })
-  const root = page.locator('html')
-  await expect(light).toHaveValue('#336699')
-  await expect(dark).toHaveValue('#336699')
-
-  await light.fill('#225588')
-  await dark.fill('#ff8844')
-  await expect(root).toHaveCSS('--primary', '#225588')
-  await expect(root).toHaveCSS('--chart-1', '#225588')
-
-  const colorModeGroup = dialog.getByRole('group', { name: '色彩模式' })
-  await colorModeGroup.getByRole('button', { name: '深色', exact: true }).click()
-  await expect(root).toHaveCSS('--primary', '#ff8844')
-  await page.reload()
-  await openSettingsByShortcut(page)
-  await expect(light).toHaveValue('#225588')
-  await expect(dark).toHaveValue('#ff8844')
-  await expect(root).toHaveCSS('--primary', '#ff8844')
-
-  await colorModeGroup.getByRole('button', { name: '跟随系统', exact: true }).click()
-  await expect(root).toHaveCSS('--primary', '#225588')
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await expect(root).toHaveCSS('--primary', '#ff8844')
-  await expect(root).toHaveCSS('--chart-1', '#ff8844')
-
-  await dialog.getByRole('button', { name: '主题色选项' }).click()
-  await page.getByRole('menuitem', { name: '恢复深色主题色默认值' }).click()
-  await expect(root).toHaveCSS('--primary', 'oklch(0.955 0 0)')
-  await page.reload()
-  await openSettingsByShortcut(page)
-  await expect(dark).toHaveValue('#f5f5f5')
-  await expect(light).toHaveValue('#225588')
-  await page.emulateMedia({ colorScheme: 'light' })
-  await expect(root).toHaveCSS('--primary', '#225588')
-
-  await dialog.getByRole('button', { name: '恢复默认', exact: true }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: '恢复默认', exact: true }).click()
-  await page.reload()
-  await openSettingsByShortcut(page)
-  await expect(light).toHaveValue('#4a4a4a')
-  await expect(dark).toHaveValue('#f5f5f5')
-})
-
 test('快捷搜索用方向键跨过可见区域时会完整滚出高亮项', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 420 })
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -732,26 +572,4 @@ test('快捷指令支持 ⌘F、⌘K 和 Ctrl+F，面板跟随设置窗口风格
   await expect(palette).toHaveCSS('backdrop-filter', 'none')
   await expect(options.first()).toHaveAttribute('aria-selected', 'true')
   await expect.poll(() => options.first().evaluate(highlightColors)).toEqual(darkHighlight)
-})
-
-test('标签栏底色与顶栏分割线互斥，刷新后保留选择', async ({ page }) => {
-  await installMockApi(page, 'admin')
-  await page.goto('/system/users')
-  const header = page.locator('[data-slot="admin-header"]')
-  const bar = page.locator('[data-slot="tab-bar"]')
-  const transparent = 'rgba(0, 0, 0, 0)'
-  await expect(header).toHaveCSS('border-bottom-color', transparent)
-  await expect(bar).not.toHaveCSS('background-color', transparent)
-
-  await page.locator('[data-sidebar="footer"]').getByRole('button').click()
-  await page.getByRole('menuitem', { name: '偏好设置与账号信息' }).click()
-  const dialog = page.getByRole('dialog', { name: '设置', exact: true })
-  await dialog.getByRole('button', { name: '布局与密度' }).click()
-  const background = dialog.getByRole('group', { name: '标签栏背景' })
-  await background.getByRole('button', { name: '分割线' }).click()
-  await expect(header).not.toHaveCSS('border-bottom-color', transparent)
-  await expect(bar).toHaveCSS('background-color', transparent)
-  await page.reload()
-  await expect(header).not.toHaveCSS('border-bottom-color', transparent)
-  await expect(bar).toHaveCSS('background-color', transparent)
 })

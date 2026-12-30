@@ -14,13 +14,37 @@ import (
 )
 
 type column struct {
-	Header *string `json:"header"`
-	Width  float64 `json:"width"`
+	Header *string     `json:"header"`
+	Width  columnWidth `json:"width"`
+}
+
+// 缺省宽度为自动估宽，显式的 0 和 null 均不是有效列宽。
+type columnWidth float64
+
+func (v *columnWidth) UnmarshalJSON(data []byte) error {
+	n, err := strconv.ParseFloat(string(data), 64)
+	if err != nil || n <= 0 || n > excelize.MaxColumnWidth {
+		return protocolError
+	}
+	*v = columnWidth(n)
+	return nil
+}
+
+type sampleCount int
+
+func (v *sampleCount) UnmarshalJSON(data []byte) error {
+	n, err := strconv.Atoi(string(data))
+	if err != nil || n < 0 || n > 100 {
+		return protocolError
+	}
+	*v = sampleCount(n)
+	return nil
 }
 
 type sheetHeader struct {
-	Name    string          `json:"name"`
-	Columns json.RawMessage `json:"columns"`
+	SampleRows sampleCount     `json:"sampleRows,omitempty"`
+	Name       string          `json:"name"`
+	Columns    json.RawMessage `json:"columns"`
 }
 
 // v2.11.1 的 bstrMarshal 遇到代理项的 ASCII 转义字面量会静默丢弃整个片段。
@@ -44,6 +68,11 @@ type sheetWriter struct {
 	index       int
 	line        int
 	width       int
+	headers     []string
+	widths      []float64
+	auto        []int
+	sampleRows  int
+	sampled     int
 	xmlSize     int64
 	minSheetXML int64
 	priorFiles  int
@@ -138,31 +167,77 @@ func (w *workbookWriter) start(data []byte) (*sheetWriter, error) {
 	if token, err := decoder.Token(); err != nil || token != json.Delim('[') {
 		return nil, protocolError
 	}
-	var headers []string
+	sw.sampleRows = int(def.SampleRows)
 	for decoder.More() {
-		if len(headers) >= w.Limits.Columns {
-			return nil, exceeded.at(sw.index, 1, len(headers)+1)
+		if len(sw.headers) >= w.Limits.Columns {
+			return nil, exceeded.at(sw.index, 1, len(sw.headers)+1)
 		}
 		var c column
-		if decoder.Decode(&c) != nil || c.Header == nil || c.Width <= 0 || c.Width > excelize.MaxColumnWidth {
+		if decoder.Decode(&c) != nil || c.Header == nil {
 			return nil, protocolError
 		}
-		headers = append(headers, *c.Header)
-		if err := stream.SetColWidth(len(headers), len(headers), c.Width); err != nil {
-			return nil, ioError
+		if c.Width == 0 {
+			sw.auto = append(sw.auto, len(sw.headers))
 		}
+		sw.headers = append(sw.headers, *c.Header)
+		sw.widths = append(sw.widths, float64(c.Width))
 	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim(']') || len(headers) == 0 {
+	if token, err := decoder.Token(); err != nil || token != json.Delim(']') || len(sw.headers) == 0 {
 		return nil, protocolError
 	}
-	sw.width = len(headers)
+	sw.width = len(sw.headers)
 	// 预留固定工作表头、列定义和结尾。列宽可能采用小数展开。
 	sw.xmlSize = int64(8192 + sw.width*512)
-	if err := sw.add(headers, w.headerStyle, 26); err != nil {
+	if sw.sampleRows == 0 {
+		sw.measure(sw.headers)
+		if err := sw.writeHeader(); err != nil {
+			return nil, err
+		}
+	} else if err := sw.checkSample(1, sw.headers); err != nil {
 		return nil, err
 	}
 	w.count++
 	return sw, nil
+}
+
+// 采样期间仅保存表头和每列最大宽度。预算在真正写入时才累计。
+func (sw *sheetWriter) checkSample(line int, fields []string) error {
+	if line > sw.Limits.Rows || sw.cells+int64(line)*int64(sw.width) > sw.Limits.Cells {
+		return exceeded.at(sw.index, line, 0)
+	}
+	for j, field := range fields {
+		if _, err := fieldSize(field); err != nil {
+			return err.at(sw.index, line, j+1)
+		}
+	}
+	sw.measure(fields)
+	return nil
+}
+
+func (sw *sheetWriter) measure(fields []string) {
+	for _, j := range sw.auto {
+		if sw.widths[j] < 48 {
+			sw.widths[j] = max(sw.widths[j], 12, float64(displayWidth(fields[j])+2))
+		}
+	}
+}
+
+func (sw *sheetWriter) writeHeader() error {
+	for j, width := range sw.widths {
+		if err := sw.stream.SetColWidth(j+1, j+1, width); err != nil {
+			return ioError
+		}
+	}
+	err := sw.add(sw.headers, sw.headerStyle, 26)
+	sw.headers, sw.widths, sw.auto = nil, nil, nil
+	return err
+}
+
+func fieldSize(field string) (int64, *failure) {
+	if strings.Contains(field, "_x") && surrogateLiteral.MatchString(field) {
+		return 0, invalidFile
+	}
+	return textSize(field)
 }
 
 func (sw *sheetWriter) add(fields []string, style int, height float64) error {
@@ -174,10 +249,7 @@ func (sw *sheetWriter) add(fields []string, style int, height float64) error {
 	values := make([]any, len(fields))
 	sw.xmlSize += 80
 	for j, field := range fields {
-		if strings.Contains(field, "_x") && surrogateLiteral.MatchString(field) {
-			return invalidFile.at(sw.index, sw.line, j+1)
-		}
-		size, err := textSize(field)
+		size, err := fieldSize(field)
 		if err != nil {
 			return err.at(sw.index, sw.line, j+1)
 		}
@@ -228,7 +300,7 @@ func (b *cursor) text() (string, bool) {
 	return v, true
 }
 
-func (sw *sheetWriter) batch(data cursor) error {
+func (sw *sheetWriter) batch(data cursor, sampling bool) error {
 	if data.number() != sw.index {
 		return protocolError
 	}
@@ -241,9 +313,17 @@ func (sw *sheetWriter) batch(data cursor) error {
 	if count < 1 || count > sw.Batch.Rows || count > 1 && len(data) > sw.Batch.Bytes {
 		return protocolError
 	}
+	line := sw.line
+	if sampling {
+		if count > sw.sampleRows-sw.sampled {
+			return protocolError
+		}
+		line = sw.sampled + 1
+	}
 	fields := make([]string, sw.width)
 	for range count {
-		if data.number() != sw.line+1 || data.number() != sw.width {
+		line++
+		if data.number() != line || data.number() != sw.width {
 			return protocolError
 		}
 		for j := range fields {
@@ -251,12 +331,20 @@ func (sw *sheetWriter) batch(data cursor) error {
 				return protocolError
 			}
 		}
-		if err := sw.add(fields, sw.dataStyle, 20); err != nil {
+		if sampling {
+			if err := sw.checkSample(line, fields); err != nil {
+				return err
+			}
+			sw.sampled++
+		} else if err := sw.add(fields, sw.dataStyle, 20); err != nil {
 			return err
 		}
 	}
 	if len(data) != 0 {
 		return protocolError
+	}
+	if sampling && sw.sampled == sw.sampleRows {
+		return sw.writeHeader()
 	}
 	return nil
 }
@@ -277,9 +365,11 @@ func (s *session) write() (result error) {
 		switch {
 		case kind == sheet && current == nil:
 			current, err = w.start(data)
-		case kind == rows && current != nil:
-			err = current.batch(data)
-		case kind == sheetEnd && current != nil && len(data) == 0:
+		case kind == sample && current != nil && current.sampled < current.sampleRows:
+			err = current.batch(data, true)
+		case kind == rows && current != nil && current.sampled == current.sampleRows:
+			err = current.batch(data, false)
+		case kind == sheetEnd && current != nil && current.line > current.sampleRows && len(data) == 0:
 			if err := current.stream.Flush(); err != nil {
 				return ioError
 			}

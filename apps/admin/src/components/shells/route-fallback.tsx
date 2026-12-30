@@ -1,6 +1,6 @@
+import { ApprovalEditorRouteFallback } from '@/app/modules/approvals.gen'
 import { Main } from '@/components/layout/main'
 import { TableLoadingIndicator } from '@/components/shells/list-page-shell'
-import { ApprovalEditorRouteFallback } from '@/config/approvals.gen'
 import { useLayout } from '@/context/layout-provider'
 import { DashboardRouteFallback } from '@/features/dashboard/dashboard-skeleton'
 import { cn } from '@/lib/utils'

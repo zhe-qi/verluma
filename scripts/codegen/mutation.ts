@@ -39,7 +39,7 @@ const explicitFiles = readOption('--files')
 
 const MUTABLE_PATTERNS = [
   /^apps\/api\/src\/features\/.+\/(?:ai\.)?logic\.ts$/,
-  /^apps\/api\/src\/shared\/scope-plan\.ts$/,
+  /^apps\/api\/src\/shared\/data-scope\/plan\.ts$/,
   /^libs\/contract\/src\/core\/.+\.ts$/,
 ]
 

@@ -10,9 +10,9 @@ import {
   defineReadTool,
   defineWriteTool,
   type AiCapabilityContribution,
-} from '#shared/ai-capability-types'
-import { defineCrudList } from '#shared/ai-crud'
-import { createPreview, updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
+} from '#shared/ai/capability-types'
+import { defineCrudList } from '#shared/ai/crud'
+import { createPreview, updatePreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import { appError } from '#shared/errors'
 import {
   CreateDictItemInputSchema,

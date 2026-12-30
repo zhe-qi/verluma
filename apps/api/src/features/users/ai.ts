@@ -14,9 +14,9 @@ import {
   aiTargetChangedError,
   ambiguousMatchError,
   type AiCapabilityContribution,
-} from '#shared/ai-capability-types'
-import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
-import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
+} from '#shared/ai/capability-types'
+import { resolveSemanticDepartmentForAi } from '#shared/ai/department'
+import { updatePreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { isPermission } from '@verluma/authz/actions'

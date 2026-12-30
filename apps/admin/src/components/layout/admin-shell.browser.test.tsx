@@ -50,14 +50,14 @@ vi.mock('@/features/system/notifications/notification-bell', () => ({
   NotificationBell: () => null,
 }))
 // 布局测试不接入收件箱查询，真实入口和开关组合由 ai-proposals.spec.ts 验证。
-vi.mock('@/config/proposals.gen', () => ({ ProposalReview: () => null }))
+vi.mock('@/app/modules/proposals.gen', () => ({ ProposalReview: () => null }))
 vi.mock('@/components/locale-switch', () => ({ LocaleSwitch: () => null }))
 vi.mock('@/components/theme-switch', () => ({ ThemeSwitch: () => null }))
 vi.mock('@/components/profile-dropdown', () => ({ ProfileDropdown: () => null }))
 vi.mock('@/components/search', () => ({ Search: () => null }))
 vi.mock('@/components/sign-out-dialog', () => ({ SignOutDialog: () => null }))
 vi.mock('@/lib/startup-config', () => ({ useSiteName: () => '测试工作台' }))
-vi.mock('@/lib/route-chunks', () => ({ preloadRouteChunk: () => {} }))
+vi.mock('@/app/routing/route-chunks', () => ({ preloadRouteChunk: () => {} }))
 
 type LayoutControls = Pick<
   ReturnType<typeof useLayout>,

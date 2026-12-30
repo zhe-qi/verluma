@@ -1,7 +1,7 @@
 /**
  * Stryker 变异测试只打“毫秒级纯函数层”：
  * - apps/api/src/features 下的 logic.ts：FCIS 纯函数核心（禁止 IO / Effect）
- * - apps/api/src/shared/scope-plan.ts：行级数据权限与防提权纯逻辑（安全关键）
+ * - apps/api/src/shared/data-scope/plan.ts：行级数据权限与防提权纯逻辑（安全关键）
  * - libs/contract/src/core 下的契约原语：金额 / 分页 / 错误码
  *
  * 运行方式：
@@ -24,7 +24,7 @@ const config = {
   concurrency: 2,
   mutate: [
     'apps/api/src/features/**/{logic,ai.logic}.ts',
-    'apps/api/src/shared/scope-plan.ts',
+    'apps/api/src/shared/data-scope/plan.ts',
     'libs/contract/src/core/**/*.ts',
     '!libs/contract/src/core/**/*.test.ts',
   ],

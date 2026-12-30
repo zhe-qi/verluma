@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { userDepartment } from '#shared/scope-strategy'
+import { userDepartment } from '#shared/data-scope/strategy'
 import { instantToDate } from '@verluma/db/columns'
 import { accounts, users, twoFactors, passkeys, toDomainUser } from '@verluma/db/schema'
 

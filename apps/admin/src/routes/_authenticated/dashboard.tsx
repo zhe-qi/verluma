@@ -1,4 +1,4 @@
-import { prefetchDashboardPage } from '@/lib/route-prefetch'
+import { prefetchDashboardPage } from '@/app/routing/route-prefetch'
 import { createFileRoute } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/dashboard')({

@@ -3,7 +3,7 @@ import { type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import {
   roles,
   userRoles,

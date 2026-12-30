@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import type { EnterpriseCredentials } from '#infra/enterprise-credentials'
+import type { EnterpriseCredentials } from '#infra/enterprise-identity/credentials'
 import {
   directoryAccess,
   type DirectoryApplication,
@@ -10,9 +10,9 @@ import {
   type DirectoryClient,
   type DirectoryOptions,
   type DirectoryPlatform,
-} from '#infra/enterprise-directory'
+} from '#infra/enterprise-identity/directory'
 
-export type { DirectoryOptions, DirectoryPlatform } from '#infra/enterprise-directory'
+export type { DirectoryOptions, DirectoryPlatform } from '#infra/enterprise-identity/directory'
 
 export interface DirectoryInput {
   readonly platform: DirectoryPlatform

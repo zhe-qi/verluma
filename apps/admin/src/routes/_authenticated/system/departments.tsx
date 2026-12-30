@@ -1,7 +1,7 @@
+import { requireRoutePermission } from '@/app/routing/route-guard'
 import { departmentSearchOptions } from '@/features/system/departments/search-query'
 import { readListSearch, validateListSearch } from '@/lib/list-search'
 import { orpc } from '@/lib/orpc'
-import { requireRoutePermission } from '@/lib/route-guard'
 import { type QueryClient, noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 

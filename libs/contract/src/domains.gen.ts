@@ -51,7 +51,29 @@ export * from './domains/resources/schema.ts'
 export * from './domains/roles/schema.ts'
 export * from './domains/users/schema.ts'
 
-export const adminContract = {
+export type AdminContract = {
+  ai: typeof ai_admin,
+  approvals: typeof approvals_admin,
+  auditLogs: typeof auditLogs_admin,
+  auth: typeof auth_admin,
+  dashboard: typeof dashboard_admin,
+  departments: typeof departments_admin,
+  dicts: typeof dicts_admin,
+  enterpriseIdentity: typeof enterpriseIdentity_admin,
+  exports: typeof exports_admin,
+  externalDicts: typeof externalDicts_admin,
+  externalNotices: typeof externalNotices_admin,
+  imports: typeof imports_admin,
+  notices: typeof notices_admin,
+  notifications: typeof notifications_admin,
+  ops: typeof ops_admin,
+  params: typeof params_admin,
+  proposals: typeof proposals_admin,
+  resources: typeof resources_admin,
+  roles: typeof roles_admin,
+  users: typeof users_admin,
+}
+export const adminContract: AdminContract = {
   ai: ai_admin,
   approvals: approvals_admin,
   auditLogs: auditLogs_admin,
@@ -73,21 +95,28 @@ export const adminContract = {
   roles: roles_admin,
   users: users_admin,
 }
-export type AdminContract = typeof adminContract
 
-export const clientContract = {
+export type ClientContract = {
+  auth: typeof auth_client,
+  dicts: typeof dicts_client,
+  params: typeof params_client,
+  resources: typeof resources_client,
+}
+export const clientContract: ClientContract = {
   auth: auth_client,
   dicts: dicts_client,
   params: params_client,
   resources: resources_client,
 }
-export type ClientContract = typeof clientContract
 
-export const publicContract = {
+export type PublicContract = {
+  dicts: typeof dicts_public,
+  params: typeof params_public,
+}
+export const publicContract: PublicContract = {
   dicts: dicts_public,
   params: params_public,
 }
-export type PublicContract = typeof publicContract
 
 /** 各契约作用域对应的聚合 router（与 scopes.ts 声明顺序保持单一真理源） */
 export const CONTRACT_ROUTERS = {

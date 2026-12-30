@@ -28,9 +28,9 @@ import {
   makeAiUserContext,
 } from '#features/ai/logic'
 import { createTasks as createAiTasks } from '#features/ai/tasks'
-import { AiEnvService, parseAiEnv } from '#infra/ai-env'
-import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai-quota'
-import { AiService, createAiService, type AiServiceShape } from '#infra/ai.layer'
+import { AiService, createAiService, type AiServiceShape } from '#infra/ai/ai.layer'
+import { AiEnvService, parseAiEnv } from '#infra/ai/env'
+import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai/quota'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -41,8 +41,7 @@ import { buildOtelLayer } from '#infra/otel.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
-import { createAppRouters } from '#router'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -50,6 +49,7 @@ import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
 import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
+import { createHttpTestRouters } from '#testing/http-routers'
 import { moduleAvailable } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, hatchetLayerStub, storageLayerStub } from '#testing/stubs/index'
@@ -454,7 +454,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           }),
       }),
       effectRuntime: runtime,
-      routers: createAppRouters(),
+      routers: createHttpTestRouters(),
     })
     const headers = { origin: env.ADMIN_ORIGIN, cookie: 'better-auth.session_token=ai-member' }
     return {

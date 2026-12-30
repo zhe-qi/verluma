@@ -1,3 +1,4 @@
+import { enterpriseStepUpLabels } from '@/app/modules/enterprise-identity.gen'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import {
@@ -9,7 +10,6 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { enterpriseStepUpLabels } from '@/config/enterprise-identity.gen'
 import { authClient, supportsPasskeys } from '@/lib/auth-client'
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'

@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { DEPARTMENT_PERMISSIONS } from '@verluma/contract/permissions'
 import { roles, userRoles } from '@verluma/db/schema'
 
-import { departmentMembers } from './scope-strategy.ts'
+import { departmentMembers } from './data-scope/strategy.ts'
 
 /** 主体、角色受众和强制两步验证共用同一生效条件。调用方负责校验账号状态。 */
 export function activeRoleGrantSql(binding = sql`${userRoles}`, role = sql`${roles}`) {

@@ -1,3 +1,4 @@
+import { resolveTabMeta } from '@/app/routing/route-tabs'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -8,7 +9,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { useLayout } from '@/context/layout-provider'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { resolveTabMeta } from '@/lib/route-tabs'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useTabsStore } from '@/stores/tabs-store'

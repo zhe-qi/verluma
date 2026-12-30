@@ -1,4 +1,4 @@
-import { exportListKeys } from '@/config/exports.gen'
+import { exportListKeys } from '@/app/modules/exports.gen'
 import { invalidateDictItems } from '@/lib/dict-query'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { invalidateSystemParams } from '@/lib/startup-config'

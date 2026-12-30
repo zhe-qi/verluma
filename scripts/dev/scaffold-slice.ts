@@ -546,7 +546,7 @@ if (
   const entity = pascalCase(resource)
   generatedFiles.set(
     aiExample,
-    `import { defineCrudAi } from '#shared/ai-crud'
+    `import { defineCrudAi } from '#shared/ai/crud'
 import { adminContract } from '@verluma/contract'
 
 import { find${entity}Repo } from './repo.ts'

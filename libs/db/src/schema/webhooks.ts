@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm'
 import {
+  boolean,
   check,
   index,
   integer,
@@ -25,6 +26,7 @@ export const webhookEvents = pgTable(
     status: webhookEventStatusEnum('status').notNull().default('received'),
     attempts: integer('attempts').notNull().default(0),
     lastError: text('last_error'),
+    failureRetryable: boolean('failure_retryable').notNull().default(false),
     receivedAt: pgInstantNow('received_at'),
     processingStartedAt: pgInstant('processing_started_at'),
     processedAt: pgInstant('processed_at'),

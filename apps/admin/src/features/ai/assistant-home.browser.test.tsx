@@ -1,8 +1,8 @@
 import '@/styles/index.css'
 
+import { AiAssistantHome } from '@/app/modules/ai.gen'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { AiAssistantHome } from '@/config/ai.gen'
 import { ThemeProvider } from '@/context/theme-provider'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
@@ -25,7 +25,7 @@ import { createWorkbenchPreset } from '@verluma/contract'
 
 import { navigateToAiPage } from './navigation'
 
-vi.mock('@/lib/sse', () => ({ useAdminSseStream: () => {} }))
+vi.mock('@/app/events/sse', () => ({ useAdminSseStream: () => {} }))
 
 const conversationId = '0195b4e2-0000-7000-8000-000000000001'
 const requestId = '0195b4e2-0000-7000-8000-000000000002'

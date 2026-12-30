@@ -3,17 +3,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { Effect, Fiber, Exit } from 'effect'
-import stringWidth from 'string-width'
 
 import { CapacityUnavailable, appError, isAppErrorLike, type AppError } from '#shared/errors'
-import { readRows, writeRows, type ExcelizeLimits } from '@verluma/excelize'
+import { ExcelizeError, readRows, writeRows, type ExcelizeLimits } from '@verluma/excelize'
 
 import { CsvService, readCsvSource, encodeCsvSource } from './csv.ts'
 import { strongObjectEtag } from './storage-object.ts'
 import type { StorageStreams } from './storage-stream.ts'
 import { StorageService, objectVersionConflict } from './storage.layer.ts'
 import type { TransferPolicy } from './transfer-policy.ts'
-import { preflightXlsx } from './xlsx-preflight.ts'
 
 type Format = 'xlsx' | 'csv'
 type Input = Omit<Parameters<StorageStreams['downloadTo']>[0], 'write' | 'maxBytes'> & {
@@ -32,6 +30,8 @@ export interface SpreadsheetBatch {
   rows: readonly { line: number; ordinal: number; fields: Row }[]
 }
 
+const maxPhysicalRows = 1048576
+
 function limitsFor(p: TransferPolicy, allocated = 0): ExcelizeLimits {
   if (allocated >= p.maxTempBytes) {
     throw appError('UNPROCESSABLE_ENTITY', { reason: '临时快照超过文件预算' })
@@ -39,14 +39,51 @@ function limitsFor(p: TransferPolicy, allocated = 0): ExcelizeLimits {
   return {
     ...p,
     maxTempBytes: p.maxTempBytes - allocated,
-    maxRows: 1048576,
+    maxRows: maxPhysicalRows,
     maxFrameBytes: Math.max(4 * 1024 * 1024, 256 + p.maxColumns * 98308),
     maxQueue: p.maxProcesses,
     queueTimeoutMs: 2000,
   }
 }
 
-function failure(error: unknown, input = false) {
+function preflightReason(error: ExcelizeError, policy: TransferPolicy) {
+  switch (error.reason) {
+    case 'ZIP_INVALID':
+      return 'Excel ZIP 目录或条目无效'
+    case 'ZIP_ENTRIES':
+      return 'Excel ZIP 条目数量超过上限 1024 个'
+    case 'ZIP_OVERLAP':
+      return 'Excel ZIP 条目区间重叠或不连续'
+    case 'ZIP_OR_XML':
+      return 'Excel ZIP 或 XML 结构无效或已损坏'
+    case 'XML_INVALID':
+      return 'Excel 工作表 XML 结构无效或已损坏'
+    case 'ROW_MISMATCH':
+      return 'Excel XML 数据行数与单元格行号不一致'
+    case 'COLUMN_ORDER':
+      return 'Excel XML 列数或顺序无效'
+    case 'WORKSHEET_TARGET':
+      return 'Excel 工作表关系指向无法校验的部件'
+    case 'PART_SIZE':
+      return `Excel 部件解压后体积超过上限 ${policy.maxUnzipBytes} 字节，疑似压缩炸弹`
+    case 'UNZIP_SIZE':
+      return `工作簿解压后总体积超过上限 ${policy.maxUnzipBytes} 字节，疑似压缩炸弹`
+    case 'SHEETS':
+      return `Excel 工作表数量超过上限 ${policy.maxSheets} 张`
+    case 'WORKBOOK_CELLS':
+      return `Excel 工作簿累计单元格预算超过上限 ${policy.maxCells} 个`
+    case 'COLUMNS':
+      return `表格列数 ${error.column} 超过上限 ${policy.maxColumns} 列`
+    case 'ROWS':
+      return `表格数据行数 ${error.row! - 1} 超过上限 ${maxPhysicalRows - 1} 行`
+    case 'CELLS':
+      return `表格单元格总数超过上限 ${policy.maxCells} 个`
+    case undefined:
+      return undefined
+  }
+}
+
+function failure(error: unknown, input?: TransferPolicy) {
   if (isAppErrorLike(error)) {
     return error as AppError
   }
@@ -60,8 +97,9 @@ function failure(error: unknown, input = false) {
     }
   }
   if (input && (code === 'FILE_INVALID' || code === 'LIMIT_EXCEEDED')) {
+    const detail = error instanceof ExcelizeError ? preflightReason(error, input) : undefined
     return appError('UNPROCESSABLE_ENTITY', {
-      reason: code === 'FILE_INVALID' ? '文件格式无效或已损坏' : '文件超过处理预算',
+      reason: detail ?? (code === 'FILE_INVALID' ? '文件格式无效或已损坏' : '文件超过处理预算'),
     })
   }
   if (code === 'QUEUE_FULL' || code === 'QUEUE_TIMEOUT') {
@@ -110,10 +148,6 @@ async function* batches(
     }
   } else {
     const limits = limitsFor(policy, sizeBytes)
-    await preflightXlsx(file, sizeBytes, signal, {
-      ...limits,
-      maxRows: 1048575,
-    })
     let ordinal = 0
     for await (const batch of readRows(
       file.createReadStream({ start: 0, autoClose: false, signal }),
@@ -225,7 +259,7 @@ export const readSpreadsheet = Effect.fnUntraced(function* <R>(
                       signal.removeEventListener('abort', abort)
                     }
                   },
-                  catch: (error) => failure(error, true),
+                  catch: (error) => failure(error, policy),
                 })
                 if (next.done) {
                   break
@@ -282,15 +316,7 @@ async function encode(
         signal,
         sheets: sheets.map((sheet) => ({
           name: sheetName(sheet.name),
-          columns: sheet.headers.map((header, index) => {
-            let width = stringWidth(header) + 2
-            if (Array.isArray(sheet.rows)) {
-              for (const row of sheet.rows.slice(0, 100)) {
-                width = Math.max(width, stringWidth(row[index] ?? '') + 2)
-              }
-            }
-            return { header, width: Math.min(48, Math.max(12, width)) }
-          }),
+          columns: sheet.headers.map((header) => ({ header })),
           rows: sheet.rows,
         })),
         output: { write },

@@ -25,13 +25,17 @@ import {
 } from '#shared/approval-bindings'
 import type { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
-import { authorizeAction, toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
+import {
+  authorizeAction,
+  toAuthzPrincipalSlice,
+  type AuthenticatedUser,
+} from '#shared/data-scope/access'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { AppError, appError, isAppErrorLike } from '#shared/errors'
 import { withJobClaim, type RunAttempt } from '#shared/job-attempt'
 import { reauthorizeActor } from '#shared/principal-loader'
 import { digest } from '#shared/proposal-digest'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission } from '@verluma/authz/actions'
@@ -365,7 +369,9 @@ export const createExportJob = Effect.fn('exports.create')(function* (
   const checked = CreateExportJobInputSchema.safeParse(input)
   const list = userListInput && CreateUsersExportInputSchema.safeParse(userListInput)
   if (!checked.success || (list && (!list.success || checked.data.jobType !== 'users'))) {
-    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '筛选字段或取值不适用于当前导出类型' })
+    return yield* appError('UNPROCESSABLE_ENTITY', {
+      reason: '筛选字段或取值不适用于当前导出类型',
+    })
   }
   // 除路由级 export:create 外，按导出类型校验对应读权限。
   const actor = yield* authorizeAction(EXPORT_JOB_READ_PERMISSION[checked.data.jobType])

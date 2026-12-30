@@ -2,16 +2,17 @@ import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
-import { Deferred, Effect, Fiber, Layer } from 'effect'
+import { Deferred, Effect, Fiber, Layer, Logger } from 'effect'
 import { afterAll, beforeAll, beforeEach } from 'vitest'
 import { z } from 'zod'
 
+import { CurrentRequestContext } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub } from '#testing/stubs/hatchet.stub'
 import { outboxEvents, webhookEventDedups, webhookEvents } from '@verluma/db/schema'
-import { createWideEventCollector, withWideEvent } from '@verluma/runtime'
+import { createWideEventCollector, CurrentWideEvent, withWideEvent } from '@verluma/runtime'
 
-import { DbService } from './db.layer.ts'
+import { CurrentTx, DbService } from './db.layer.ts'
 import { defineTaskDescriptor, HatchetService } from './hatchet.layer.ts'
 import { claimWorkflowIntents, finishWorkflowIntent } from './outbox.repo.ts'
 import { createOutboxDispatchTask, recordWorkflowIntents } from './outbox.ts'
@@ -112,7 +113,127 @@ describe('事务性工作流投递', () => {
     }).pipe(Effect.provide([layer, harness.dbLayer]))
   })
 
+  it.effect('收单高峰仅占用四个后台投递，停机中断在途任务，积压与过期租约都可补投', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const engine = yield* HatchetService
+      const full = yield* Deferred.make<void>()
+      const seen: unknown[] = []
+      let active = 0
+      const stalled = Layer.succeed(
+        HatchetService,
+        HatchetService.of({
+          ...engine,
+          runNoWait: (_, __, options) =>
+            Effect.gen(function* () {
+              seen.push([
+                yield* CurrentTx,
+                yield* CurrentWideEvent,
+                yield* CurrentRequestContext,
+                options?.traceId,
+              ])
+              active++
+              if (active === 4) {
+                yield* Deferred.succeed(full, undefined)
+              }
+              return yield* Effect.never.pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    active--
+                  }),
+                ),
+              )
+            }),
+        }),
+      )
+      const provider = 'burst'
+      const layer = WebhookService.layer({
+        adapters: [
+          {
+            provider,
+            verifyAndParse: ({ rawBody }) => ({
+              ok: true,
+              event: { eventId: rawBody.toString(), merchantAccount: 'm', payload: {} },
+            }),
+            acceptedReply: () => ({ status: 204, body: '' }),
+          },
+        ],
+        onProcess: () => Effect.void,
+      }).pipe(Layer.provide([harness.dbLayer, stalled]))
+      const traceId = 'burst-trace'
+      const wide = createWideEventCollector({
+        kind: 'job',
+        jobName: 'test',
+        traceId,
+        startedAtMs: 0,
+      })
+      yield* Effect.gen(function* () {
+        const webhook = yield* WebhookService
+        // 超过队列容量，所有请求都必须在引擎确认前返回。
+        for (let i = 0; i < 40; i++) {
+          const reply = yield* withWideEvent(
+            wide,
+            webhook.handleIncoming({
+              provider,
+              traceId,
+              headers: {},
+              rawBody: Buffer.from(String(i)),
+            }),
+          ).pipe(
+            Effect.provideService(CurrentRequestContext, {
+              traceId,
+              ipAddress: null,
+              userAgent: null,
+              authMode: 'public',
+              sessionId: null,
+              user: null,
+            }),
+          )
+          assert.equal(reply.status, 204)
+        }
+        yield* Deferred.await(full)
+        assert.equal(active, 4)
+        assert.deepEqual(
+          seen,
+          Array.from({ length: 4 }, () => [undefined, undefined, undefined, traceId]),
+        )
+      }).pipe(Effect.provide(layer))
+      assert.equal(active, 0)
+      const rows = yield* db.use((d) => d.select().from(outboxEvents))
+      assert.lengthOf(rows, 40)
+      assert.lengthOf(
+        rows.filter((r) => r.attempts === 1),
+        4,
+      )
+      assert.isTrue(rows.every((r) => r.deliveredAt === null))
+      const tick = createOutboxDispatchTask([WEBHOOK_PROCESS_TASK_DESC])
+      const dispatch = tick.execute(
+        {},
+        {
+          taskName: tick.name,
+          traceId,
+          attempt: 1,
+          runId: 'recovery',
+          signal: new AbortController().signal,
+        },
+      )
+      assert.deepEqual(yield* dispatch, { delivered: 32 })
+      assert.deepEqual(yield* dispatch, { delivered: 4 })
+      yield* db.executeRows(
+        sql`UPDATE outbox_events SET next_attempt_at = now() WHERE delivered_at IS NULL`,
+      )
+      assert.deepEqual(yield* dispatch, { delivered: 4 })
+      assert.deepEqual(yield* dispatch, { delivered: 0 })
+    }).pipe(Effect.provide([harness.dbLayer, createHatchetStub().layer])),
+  )
+
   it.effect('引擎接单后确认写入失败，新投递器重发同一意图，Webhook 业务只执行一次', () => {
+    const failed = Promise.withResolvers<void>()
+    const logger = Logger.make(({ message }) => {
+      if (String(message).includes('后台投递异常')) {
+        failed.resolve()
+      }
+    })
     const firstEngine = createHatchetStub()
     const restartedEngine = createHatchetStub()
     const processed: string[] = []
@@ -151,12 +272,14 @@ describe('事务性工作流投递', () => {
           ),
         ),
         () =>
-          webhook.handleIncoming({
-            provider,
-            traceId: ctx.traceId,
-            rawBody: Buffer.alloc(0),
-            headers: {},
-          }),
+          webhook
+            .handleIncoming({
+              provider,
+              traceId: ctx.traceId,
+              rawBody: Buffer.alloc(0),
+              headers: {},
+            })
+            .pipe(Effect.andThen(Effect.promise(() => failed.promise))),
         () =>
           Effect.promise(() =>
             harness.pg.exec('ALTER TABLE outbox_events DROP CONSTRAINT probe_ack'),
@@ -180,7 +303,10 @@ describe('事务性工作流投递', () => {
       assert.strictEqual(repeated.traceId, ctx.traceId)
       assert.deepEqual(yield* consume.execute(repeated.input, ctx), { outcome: 'skipped' })
       assert.deepEqual(processed, [row!.subjectId])
-    }).pipe(Effect.provide([harness.dbLayer, webhookLayer, restartedEngine.layer]))
+    }).pipe(
+      Effect.provide([harness.dbLayer, webhookLayer, restartedEngine.layer]),
+      Effect.provide(Logger.layer([logger])),
+    )
   })
 
   it.effect('领取过期后可再次投递；旧版本的确认和失败回写均无效', () =>

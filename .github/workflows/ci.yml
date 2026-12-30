@@ -113,11 +113,12 @@ jobs:
       - run: pnpm check:static
       - run: pnpm agent:check
         if: steps.plan.outputs.tools != 'false'
-      - run: node scripts/dev/agent-check.ts --guides-only
+      - run: node scripts/agent/check.ts --guides-only
         if: steps.plan.outputs.tools == 'false'
       - name: 核对四种生产预设与拆分角色的有效配置
         if: steps.plan.outputs.deploy != 'false'
         run: |
+          pnpm deployment:check --plan
           for state in redis postgres; do
             for storage in external versitygw; do
               node scripts/deploy/verify.mjs --plan --state "$state" --storage "$storage"
@@ -167,13 +168,12 @@ jobs:
       - name: 从空卷安装并验证状态、对象存储、离线包和冷恢复
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |
-          browser=()
-          if [ -d apps/api/src/features/ops ] && [ -d apps/api/src/features/exports ] && [ -d apps/api/src/features/imports ] && [ -d apps/api/src/features/departments ] && [ -d apps/api/src/features/approvals ]; then
-            pnpm --filter @verluma/admin exec playwright install --with-deps --no-shell chromium
-            browser=(--browser)
-          fi
-          node scripts/deploy/verify.mjs --state redis --storage external --offline --recovery "${browser[@]}"
-          node scripts/deploy/verify.mjs --state redis --storage versitygw --split --offline --recovery "${browser[@]}"
-          node scripts/deploy/verify.mjs --state postgres --storage external --split --offline --recovery "${browser[@]}"
-          node scripts/deploy/verify.mjs --state postgres --storage versitygw --offline --recovery "${browser[@]}"
-          node scripts/deploy/verify.mjs --state postgres --storage external --recovery --faults
+          pnpm --filter @verluma/admin exec playwright install --with-deps --no-shell chromium
+          node scripts/deploy/verify.mjs --state redis --storage external --offline --recovery --browser
+          node scripts/deploy/verify.mjs --state redis --storage versitygw --split --offline --recovery --browser
+          node scripts/deploy/verify.mjs --state postgres --storage external --split --offline --recovery --browser
+          node scripts/deploy/verify.mjs --state postgres --storage versitygw --offline --recovery --browser
+          # 单次构建只能验证改标签后的冷回滚。跨版本演练另传上一版和本版镜像。
+          docker tag verluma-api:ci verluma-api:ci-upgrade
+          docker tag verluma-admin:ci verluma-admin:ci-upgrade
+          node scripts/deploy/verify.mjs --state postgres --storage external --recovery --faults --upgrade-api-image verluma-api:ci-upgrade --upgrade-admin-image verluma-admin:ci-upgrade

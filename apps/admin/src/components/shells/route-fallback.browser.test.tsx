@@ -1,5 +1,6 @@
 import '@/styles/index.css'
 
+import { getRouteProgressPending } from '@/app/routing/route-progress'
 import { DataTable } from '@/components/data-table'
 import {
   getListQueryState,
@@ -8,7 +9,6 @@ import {
 } from '@/components/shells/list-page-shell'
 import { RouteFallback } from '@/components/shells/route-fallback'
 import { LayoutProvider } from '@/context/layout-provider'
-import { getRouteProgressPending } from '@/lib/route-progress'
 import { adminTableFeatures, useTable, type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useState, type ReactNode } from 'react'

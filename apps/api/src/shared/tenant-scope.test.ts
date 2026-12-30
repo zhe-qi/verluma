@@ -10,8 +10,8 @@ import { assertTenantIsolation } from '#testing/tenant-isolation'
 import { type DataScopeType } from '@verluma/contract/enums'
 import { TENANT_SETTING_KEY, tenantColumns } from '@verluma/db/columns'
 
-import { canAccessRow, resolveDataScope } from './scope-plan.ts'
-import { toScopeSql } from './scope-sql.ts'
+import { canAccessRow, resolveDataScope } from './data-scope/plan.ts'
+import { toScopeSql } from './data-scope/sql.ts'
 
 const records = pgTable('rls_opt_in_records', {
   ...tenantColumns,

@@ -4,16 +4,16 @@ import { match } from 'ts-pattern'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import {
   assertCanManageTargetUser,
   assertDataScopeAccess,
   toAuthzPrincipalSlice,
-} from '#shared/data-scope'
+} from '#shared/data-scope/access'
+import { resolveDataScope, type DataScopePlan } from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope, type DataScopePlan } from '#shared/scope-plan'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 

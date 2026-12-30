@@ -58,7 +58,10 @@ it.each([
     ],
   ],
 ])('按所选模块 %j 装配核心、约定目录与额外交付文件', (selected, expected) => {
-  const core = ['apps/api/src/features/users/router.ts', 'apps/api/src/shared/scope-sql.test.ts']
+  const core = [
+    'apps/api/src/features/users/router.ts',
+    'apps/api/src/shared/data-scope/sql.test.ts',
+  ]
   const candidates = [
     'apps/api/src/features/users/ai.ts',
     'apps/api/src/features/departments/service.ts',
@@ -76,7 +79,7 @@ it.each([
 })
 
 it('绑定缺省实现常驻，安装实现随模块交付，动态生成入口一律在目标工程重建', () => {
-  const admin = 'apps/admin/src/config/'
+  const admin = 'apps/admin/src/app/modules/'
   const extensions = 'libs/contract/src/extensions/'
   const core = [admin + 'printing.absent.ts', extensions + 'printing-audit.absent.ts']
   const installed = [admin + 'printing.installed.ts', extensions + 'printing-audit.installed.ts']
@@ -101,11 +104,11 @@ it('仅 External 保留管理端发布、技能和交接，内置助手不携带
     'apps/api/src/infra/external-config.ts',
     'apps/api/src/infra/external-oauth.ts',
     'libs/db/src/schema/external.ts',
-    'apps/admin/src/config/external.installed.ts',
-    'apps/admin/src/config/external-notices.installed.ts',
+    'apps/admin/src/app/modules/external.installed.ts',
+    'apps/admin/src/app/modules/external-notices.installed.ts',
     'apps/admin/src/features/system/dicts/external-handoff.ts',
     'apps/admin/src/features/system/notices/external-handoff.ts',
-    'apps/admin/src/config/oauth.installed.ts',
+    'apps/admin/src/app/modules/oauth.installed.ts',
     'apps/admin/e2e/external-handoff.spec.ts',
     'apps/admin/e2e/external-notice.spec.ts',
   ]
@@ -125,18 +128,18 @@ it('企业身份服务、事件订阅及强制租户隔离随企业模块装配�
     'apps/api/src/features/enterprise-identity/router.ts',
     'apps/api/src/http/plugins/enterprise-events.plugin.ts',
     'apps/api/src/http/plugins/enterprise-events.plugin.test.ts',
-    'apps/api/src/infra/enterprise-config.ts',
-    'apps/api/src/infra/enterprise-credentials.ts',
-    'apps/api/src/infra/enterprise-directory.ts',
-    'apps/api/src/infra/enterprise-dingtalk-stream.ts',
-    'apps/api/src/infra/enterprise-dingtalk-stream.test.ts',
-    'apps/api/src/infra/enterprise-events.ts',
-    'apps/api/src/infra/enterprise-feishu-stream.ts',
-    'apps/api/src/infra/enterprise-feishu-frame.ts',
-    'apps/api/src/infra/enterprise-login.ts',
-    'apps/api/src/infra/enterprise-login-provider.ts',
+    'apps/api/src/infra/enterprise-identity/config.ts',
+    'apps/api/src/infra/enterprise-identity/credentials.ts',
+    'apps/api/src/infra/enterprise-identity/directory.ts',
+    'apps/api/src/infra/enterprise-identity/dingtalk-stream.ts',
+    'apps/api/src/infra/enterprise-identity/dingtalk-stream.test.ts',
+    'apps/api/src/infra/enterprise-identity/events.ts',
+    'apps/api/src/infra/enterprise-identity/feishu-stream.ts',
+    'apps/api/src/infra/enterprise-identity/feishu-frame.ts',
+    'apps/api/src/infra/enterprise-identity/login.ts',
+    'apps/api/src/infra/enterprise-identity/login-provider.ts',
     'apps/api/src/testing/enterprise-directory-fixture.ts',
-    'apps/admin/src/config/enterprise-identity.installed.ts',
+    'apps/admin/src/app/modules/enterprise-identity.installed.ts',
     'apps/admin/src/features/auth/enterprise-identity/index.tsx',
     'apps/admin/src/features/system/enterprise-identity/access.test.ts',
     'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
@@ -178,7 +181,7 @@ it('企业身份服务、事件订阅及强制租户隔离随企业模块装配�
   }
 })
 
-it('企业事件回调和表格预检都被裁剪后才移除 saxes', async () => {
+it('只有企业事件回调需要 saxes，单独交付表格不引入 XML 依赖', async () => {
   const path = 'apps/api/package.json'
   const source = await readFile(join(root, path))
   for (const ids of [
@@ -188,9 +191,9 @@ it('企业事件回调和表格预检都被裁剪后才移除 saxes', async () =
     ['enterprise-identity', 'exports'],
   ]) {
     const manifest = projectTemplateFile(path, source, new Set(ids))
-    expect('saxes' in JSON.parse(manifest.toString()).dependencies, ids.join(',')).toBe(
-      ids.length > 0,
-    )
+    const { dependencies } = JSON.parse(manifest.toString())
+    expect('saxes' in dependencies).toBe(ids.includes('enterprise-identity'))
+    expect('string-width' in dependencies).toBe(false)
   }
 })
 
@@ -221,8 +224,8 @@ it('内部评测记录与独立数据库试验不随产品交付', () => {
 it('独立任务、评测和业务技能随内置助手装配', () => {
   const assets = [
     'apps/api/src/features/ai-runs/service.ts',
-    'apps/api/src/shared/ai-crud.ts',
-    'apps/api/src/shared/ai-relation.ts',
+    'apps/api/src/shared/ai/crud.ts',
+    'apps/api/src/shared/ai/relation.ts',
     'apps/api/src/features/ai/crud.test.ts',
     'apps/admin/src/features/ai/crud-page.browser.test.tsx',
     'apps/api/src/features/ai-disable/service.ts',
@@ -345,7 +348,7 @@ it('跨域文件须同时满足目录归属、额外交付规则和测试依赖'
 })
 
 it('数据库核心、公告和并发测试始终交付，导入导出和 AI 的专属测试随模块安装', () => {
-  const ai = ['apps/api/src/infra/ai-quota.test.ts', 'apps/api/src/testing/ai-quota-scripts.ts']
+  const ai = ['apps/api/src/infra/ai/quota.test.ts', 'apps/api/src/testing/ai-quota-scripts.ts']
   const core = [
     'libs/db/src/db.test.ts',
     'apps/api/src/features/notifications/notice-visibility.test.ts',
@@ -552,6 +555,42 @@ it('拒绝未知预设，排除现场凭据和备份', () => {
   }
 })
 
+it.each([
+  [[], []],
+  [['ops'], ['ops']],
+  [['approvals'], ['approvals']],
+  [['departments'], ['departments']],
+  [['exports', 'imports'], ['transfers']],
+  [
+    ['approvals', 'exports', 'imports'],
+    ['approvals', 'transfers', 'approved-export'],
+  ],
+  [fullModules, ['ops', 'departments', 'approvals', 'transfers', 'approved-export']],
+])('部署验收始终保留核心，仅交付 %j 对应的扩展', async (ids, expected) => {
+  const selected = new Set(ids)
+  const base = 'apps/api/dev/deployment-check'
+  const entry = base + '.mjs'
+  const path = (name) => base + '/' + name + '.mjs'
+  const candidates = ['ops', 'departments', 'approvals', 'transfers', 'approved-export'].map(path)
+  const files = selectTemplateFiles([entry, ...candidates], selected)
+  expect(new Set(files)).toEqual(new Set([entry, ...expected.map(path)]))
+  const project = async (file) =>
+    projectTemplateFile(file, await readFile(join(root, file)), selected).toString()
+  expect(JSON.parse(await project('package.json')).scripts['deployment:check']).toBe(
+    'node ' + entry,
+  )
+  expect((await project('apps/api/package.json')).includes('"fflate"')).toBe(
+    ids.includes('exports'),
+  )
+  const source = await project(entry)
+  expect(source).not.toContain('fflate')
+  for (const file of candidates.slice(0, -1)) {
+    expect(source.includes(file.slice('apps/api/dev/'.length))).toBe(files.includes(file))
+  }
+  const transfers = files.includes(path('transfers')) ? await project(path('transfers')) : ''
+  expect(transfers.includes('approved-export.mjs')).toBe(expected.includes('approved-export'))
+})
+
 const presets = ['full', 'without-import-export']
 it('离线包保留独立部署目录并从包内读取预设', async () => {
   const bundle = join(workspace, 'offline-bundle')
@@ -651,7 +690,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
       encoding: 'utf8',
     }).trim(),
   )
-  const file = 'apps/api/src/shared/scope-sql.ts'
+  const file = 'apps/api/src/shared/data-scope/sql.ts'
   const baseFile = execFileSync('git', ['show', `${lock.baselineCommit}:${file}`], { cwd: root })
   const result = execFileSync(
     'pnpm',
@@ -679,6 +718,10 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     'scripts/deploy/compose/compose.yml',
     'scripts/deploy/storage/compose.storage.yml',
     'scripts/deploy/workflow/compose.workflow.yml',
+    'apps/api/dev/deployment-check.mjs',
+    'apps/api/dev/deployment-check/ops.mjs',
+    'apps/api/dev/deployment-check/departments.mjs',
+    'apps/api/dev/deployment-check/approvals.mjs',
   ]) {
     expect(existsSync(join(cwd, asset))).toBe(true)
   }
@@ -714,7 +757,8 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     'apps/api/src/infra/spreadsheet.ts',
     'apps/api/src/infra/spreadsheet.test.ts',
     'apps/api/src/features/exports/transfer.integration.test.ts',
-    'apps/api/dev/deployment-check.mjs',
+    'apps/api/dev/deployment-check/transfers.mjs',
+    'apps/api/dev/deployment-check/approved-export.mjs',
   ]) {
     assert.equal(existsSync(join(cwd, path)), !slim, path)
   }
@@ -747,7 +791,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   expect(Object.keys(devPlan.plan).toSorted()).toEqual(['apps/admin#dev', 'apps/api#dev'])
   for (const command of [
     'pnpm check:static',
-    'node scripts/dev/agent-check.ts --guides-only',
+    'node scripts/agent/check.ts --guides-only',
     'pnpm --filter @verluma/db db:check-ddl',
     'pnpm --filter @verluma/authz authz:validate',
     'pnpm --filter @verluma/api build',
@@ -925,7 +969,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   for (const command of [
     'pnpm gen:check',
     'pnpm check:static',
-    'node scripts/dev/agent-check.ts --guides-only',
+    'node scripts/agent/check.ts --guides-only',
     'pnpm --filter @verluma/authz authz:validate',
   ]) {
     execSync(command, { cwd, stdio: 'inherit' })
@@ -1016,7 +1060,7 @@ it('共享查询、提案账本及管理台入口只随至少一个消费者交�
     'apps/api/src/features/notices/proposal.ts',
     'apps/api/src/shared/agent-query.ts',
     'apps/api/src/features/proposals/service.ts',
-    'apps/admin/src/config/proposals.installed.ts',
+    'apps/admin/src/app/modules/proposals.installed.ts',
     'apps/admin/src/features/proposals/review.tsx',
     'libs/contract/src/domains/proposals/admin.ts',
     'libs/db/src/schema/proposals.ts',

@@ -2,7 +2,10 @@ module verluma.local/excelize
 
 go 1.27.5
 
-require github.com/xuri/excelize/v2 v2.11.1
+require (
+	github.com/xuri/excelize/v2 v2.11.1
+	golang.org/x/text v0.45.0
+)
 
 require (
 	github.com/richardlehane/mscfb v1.0.10 // indirect
@@ -12,5 +15,4 @@ require (
 	github.com/xuri/nfp v0.0.2-0.20250530014748-2ddeb826f9a9 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
-	golang.org/x/text v0.45.0 // indirect
 )

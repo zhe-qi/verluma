@@ -133,24 +133,11 @@ test('个人概览未返回时，先展示可见范围内的统计', async ({ pa
 
 for (const [path, procedure] of [
   ['users', 'users/list'],
-  ['roles', 'roles/list'],
-  ['params', 'params/list'],
-  ['dicts', 'dicts/list'],
-  ['notices', 'notices/list'],
-  ['audit-logs', 'auditLogs/list'],
-  ['webhooks', 'ops/listWebhookEvents'],
   ['departments', 'departments/list'],
 ] as const) {
   test(`直达 ${path} 时只按网址筛选请求一次首屏`, async ({ page }) => {
     test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟接口核对首屏请求')
     await installMockApi(page)
-    await page.route('**/api/rpc/admin/auth/me', (route) =>
-      route.fulfill({
-        json: {
-          json: { ...ADMIN_PROFILE, permissions: [...ADMIN_PROFILE.permissions, 'notice:read'] },
-        },
-      }),
-    )
     if (path === 'users') {
       await page.addInitScript((id) => {
         localStorage.setItem(

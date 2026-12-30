@@ -159,7 +159,13 @@ describe('核心过期记录清理任务', () => {
             d.insert(webhookEvents).values([
               { ...event, eventId: 'processed', status: 'processed' },
               { ...event, eventId: 'exhausted', status: 'failed', attempts: 5 },
-              { ...event, eventId: 'retryable', status: 'failed', attempts: 4 },
+              {
+                ...event,
+                eventId: 'retryable',
+                status: 'failed',
+                attempts: 4,
+                failureRetryable: true,
+              },
               {
                 ...event,
                 eventId: 'reserved',
@@ -167,7 +173,13 @@ describe('核心过期记录清理任务', () => {
                 attempts: 5,
                 processingStartedAt: now,
               },
-              { ...event, eventId: 'processing', status: 'processing', attempts: 5 },
+              {
+                ...event,
+                eventId: 'processing',
+                status: 'processing',
+                attempts: 5,
+                processingStartedAt: now,
+              },
               { ...event, eventId: 'received', status: 'received' },
               { ...event, eventId: 'boundary', status: 'processed', receivedAt: boundary },
             ]),

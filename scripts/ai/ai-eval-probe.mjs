@@ -3,7 +3,7 @@ import process from 'node:process'
 
 import { createFeatureAiCapabilities } from '../../apps/api/src/composition/ai-capabilities.gen.ts'
 import { describeAiTools } from '../../apps/api/src/http/ai-tools.ts'
-import { createAiCapabilityRegistry } from '../../apps/api/src/shared/ai-capabilities.ts'
+import { createAiCapabilityRegistry } from '../../apps/api/src/shared/ai/capabilities.ts'
 import { AiChatRequestSchema } from '../../libs/contract/src/domains/ai/schema.ts'
 import { dialogues } from './ai-eval-dialogues.ts'
 

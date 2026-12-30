@@ -30,7 +30,7 @@ export const registrySourcePaths = {
 const aiNavigationOutput = 'apps/admin/src/features/ai/navigation.gen.ts'
 const externalOutput = 'apps/api/src/composition/external.gen.ts'
 export const bindingRoots = {
-  admin: 'apps/admin/src/config',
+  admin: 'apps/admin/src/app/modules',
   contract: 'libs/contract/src/extensions',
 } as const
 
@@ -81,7 +81,7 @@ export const moduleNamespaceConventions = [
   'apps/api/src/infra/{id}*.ts',
   'apps/api/src/http/{id}-*.ts',
   'apps/api/src/http/plugins/{id}.plugin*.ts',
-  'apps/admin/src/config/{id}.installed.ts',
+  'apps/admin/src/app/modules/{id}.installed.ts',
   'apps/admin/src/features/{id}/**',
   'apps/admin/src/features/{id}-*/**',
   'apps/admin/src/components/{id}-*/**',
@@ -552,9 +552,12 @@ function generateDomains(scopes: readonly string[], domains: readonly Slice[]): 
           domain.key,
           aliases.get(`${domain.relPath}:${scope}`) ?? `${domain.key}_${scope}`,
         ])
+      // 显式列出各域类型，让编辑器补全单个领域时按需解析契约。
+      const typeName = pascalCase(name)
+      const fields = entries.map(([key, alias]): [string, string] => [key, `typeof ${alias}`])
       return [
-        `export const ${name} = ${renderObject(entries)}`,
-        `export type ${pascalCase(name)} = typeof ${name}`,
+        `export type ${typeName} = ${renderObject(fields)}`,
+        `export const ${name}: ${typeName} = ${renderObject(entries)}`,
       ]
     }),
     [
@@ -950,10 +953,10 @@ function generateAiCapabilities(
   return renderFile(
     [
       ...(queries.some((query) => !relation(query))
-        ? [renderImport('#shared/ai-capability-types', [{ name: 'defineReadTool' }])]
+        ? [renderImport('#shared/ai/capability-types', [{ name: 'defineReadTool' }])]
         : []),
       ...(queries.some(relation)
-        ? [renderImport('#shared/ai-relation', [{ name: 'defineAiRelation' }])]
+        ? [renderImport('#shared/ai/relation', [{ name: 'defineAiRelation' }])]
         : []),
       ...queryImports(queries),
       ...entries.map(({ alias, relPath }) =>
@@ -1060,7 +1063,7 @@ function parseCrudPage(
     return literalProperties(file, node, ['execute', 'check'])
   }
   if (
-    !importsValue(file, '#shared/ai-crud', 'defineCrudAi') ||
+    !importsValue(file, '#shared/ai/crud', 'defineCrudAi') ||
     !ts.isIdentifier(call.expression) ||
     call.expression.text !== 'defineCrudAi' ||
     call.arguments.length !== 1

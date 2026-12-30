@@ -22,7 +22,7 @@ import { z } from 'zod'
 let editor: AiFormPage | undefined
 const finish = vi.fn<(saved?: SavedForm) => void>()
 
-vi.mock('@/config/ai.gen', async () => ({
+vi.mock('@/app/modules/ai.gen', async () => ({
   ...(await import('./use-ai-list-search')),
   getAiCreateForm: () => ({ required: ['dict:read', 'dict:write'], input: ['code'] }),
   useAiFormRun: (_path: string, options: AiFormPage) => {

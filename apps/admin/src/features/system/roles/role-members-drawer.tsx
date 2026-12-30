@@ -1,3 +1,4 @@
+import { installed as departmentsInstalled } from '@/app/modules/departments.gen'
 import { Can } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { RowAction, RowActions } from '@/components/row-actions'
@@ -15,7 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { installed as departmentsInstalled } from '@/config/departments.gen'
 import { useKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { applyServerError } from '@/lib/error-handler'

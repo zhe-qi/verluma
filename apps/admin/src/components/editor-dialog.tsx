@@ -1,3 +1,4 @@
+import { getAiCreateForm, useAiFormRun } from '@/app/modules/ai.gen'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import {
@@ -8,7 +9,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import type { AiCreateForm, SavedForm } from '@/config/ai-form'
-import { getAiCreateForm, useAiFormRun } from '@/config/ai.gen'
 import { applyServerError } from '@/lib/error-handler'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'

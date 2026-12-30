@@ -13,6 +13,8 @@ icon: Layers
 3. **检查实现。** 修改契约、业务查询和页面。类型检查能发现字段不匹配，分层检查能发现跨模块读取仓储。要确认筛选没有扩大可见范围，还要用权限不同的账号验证结果和总数。
 4. **验证影响。** 运行 `pnpm verify --changed --plan` 查看选中的检查，再用 `pnpm verify --changed` 执行。对照需求检查遗漏和跳过的用例，详见[验证指南](/docs/testing-and-ai)。
 
+为什么让前后端共享契约，文件处理却可以跨语言？[架构决策](/docs/architecture-decisions)从这两类改动的频率和维护成本讲起。
+
 ### 哪些能力会交给业务助手
 
 新增一个筛选字段不会自动开放给模型。要让助手设置它，需在业务切片声明允许的页面参数并由管理台接收。要让助手直接返回记录，还需单独声明查询工具，限制输出字段并复用服务端的数据范围。
@@ -147,7 +149,7 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 
 `@verluma/registry-plugin` 按目录、文件名和导出约定发现契约、路由、任务与 AI 能力。生成产物包括 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。
 
-可选切片在 `features/<领域>/module.ts` 导出 `moduleManifest`。用 `id`、`deps` 和 `contributes` 说明依赖及扩展，例如部门范围策略、审批业务适配器和文件下载处理器。模板根据文件归属和依赖交付源码。后端 `composition/modules.gen.ts` 与管理台 `src/config/*.gen.ts` 反映实际装配。
+可选切片在 `features/<领域>/module.ts` 导出 `moduleManifest`。用 `id`、`deps` 和 `contributes` 说明依赖及扩展，例如部门范围策略、审批业务适配器和文件下载处理器。模板根据文件归属和依赖交付源码。后端 `composition/modules.gen.ts` 与管理台 `src/app/modules/*.gen.ts` 反映实际装配。
 
 添加切片后执行 `pnpm gen` 刷新，再用 `pnpm gen:check` 检查生成文件是否过期、目录是否符合约定。开发态 `pnpm dev:api` 中的 Vite 插件也会自动刷新。聚合由生成器维护，新增切片时按约定导出即可，无需手写用于汇总的 `index.ts`。
 

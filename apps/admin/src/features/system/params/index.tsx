@@ -1,3 +1,4 @@
+import { useAiFormRun } from '@/app/modules/ai.gen'
 import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -18,7 +19,6 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
-import { useAiFormRun } from '@/config/ai.gen'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
 import { useRowHighlight } from '@/hooks/use-row-highlight'

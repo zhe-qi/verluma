@@ -1,5 +1,5 @@
+import { isInstalledPage } from '@/app/routing/route-chunks'
 import { evaluateUserPermission, type AuthzSubject } from '@/components/can'
-import { isInstalledPage } from '@/lib/route-chunks'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { defaultParseSearch, type NavigateFn } from '@tanstack/react-router'

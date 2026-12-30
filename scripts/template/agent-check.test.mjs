@@ -2,11 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { expect, it } from 'vitest'
 
-import {
-  checkGuideConventions,
-  checkGuideExamples,
-  checkOperationSpans,
-} from '../dev/agent-check.ts'
+import { checkGuideConventions, checkGuideExamples, checkOperationSpans } from '../agent/check.ts'
 import { projectTemplateFile } from '../dev/template-project.ts'
 
 it('按真实 API 和管理台类型检查独立示例，将多个错误定位到原文行列', () => {

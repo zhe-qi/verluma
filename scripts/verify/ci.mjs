@@ -47,7 +47,7 @@ export function ciChecks(changes, matrix) {
       full ||
       !changes ||
       has(
-        /^(?:scripts\/(?:deploy\/|verify\/ci\.mjs$)|\.github\/workflows\/ci\.yml$|(?:apps\/admin\/)?Dockerfile$|\.env\.example$)/,
+        /^(?:apps\/api\/dev\/deployment-check(?:\.mjs$|\/)|scripts\/(?:deploy\/|verify\/ci\.mjs$)|\.github\/workflows\/ci\.yml$|(?:apps\/admin\/)?Dockerfile$|\.env\.example$)/,
       ),
     units,
     tools:

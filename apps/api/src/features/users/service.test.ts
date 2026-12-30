@@ -12,6 +12,8 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { currentInstant } from '#shared/current-instant'
+import { resolveActionAuthority } from '#shared/data-scope/plan'
+import { setUserDepartment } from '#shared/data-scope/strategy'
 import { appError, type AppError } from '#shared/errors'
 import { loadPrincipalFromDb, loadActiveActionPrincipals } from '#shared/principal-loader'
 import {
@@ -19,8 +21,6 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { resolveActionAuthority } from '#shared/scope-plan'
-import { setUserDepartment } from '#shared/scope-strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
 import { LoginLogSchema } from '@verluma/contract'

@@ -16,7 +16,7 @@ import {
 } from '#infra/external-authority'
 import type { ExternalConfig } from '#infra/external-config'
 import { RedisService } from '#infra/redis.layer'
-import { toAuthzPrincipalSlice } from '#shared/data-scope'
+import { toAuthzPrincipalSlice } from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { authorityDigest } from '#shared/proposal-digest'

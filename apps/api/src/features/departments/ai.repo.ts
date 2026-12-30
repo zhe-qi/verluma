@@ -2,7 +2,7 @@ import { and, asc, count, eq, exists, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
-import type { DataScopePlan } from '#shared/scope-plan'
+import type { DataScopePlan } from '#shared/data-scope/plan'
 import { resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import type { ListUsersInput } from '@verluma/contract'
 import { departments, userDepartments, users } from '@verluma/db/schema'

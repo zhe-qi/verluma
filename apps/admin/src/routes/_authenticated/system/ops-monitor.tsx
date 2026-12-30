@@ -1,5 +1,5 @@
+import { requireRoutePermission } from '@/app/routing/route-guard'
 import { orpc } from '@/lib/orpc'
-import { requireRoutePermission } from '@/lib/route-guard'
 import { type QueryClient, noop } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 

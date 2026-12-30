@@ -38,7 +38,7 @@ pnpm verify apps/api/src/features/users/service.ts --explain --json
 
 ### 声明模块入口
 
-在 [ModuleManifest](../apps/api/src/shared/module-manifest.ts) 的 `registry` 中用静态字面量声明生成需求。管理台绑定 `admin:preview` 对应 `apps/admin/src/config/preview`，契约绑定 `contract:document-audit` 对应 `libs/contract/src/extensions/document-audit`。每个入口提供同名的 `.installed.ts` 和 `.absent.ts`，调用方只导入 `.gen.ts`。
+在 [ModuleManifest](../apps/api/src/shared/module-manifest.ts) 的 `registry` 中用静态字面量声明生成需求。管理台绑定 `admin:preview` 对应 `apps/admin/src/app/modules/preview`，契约绑定 `contract:document-audit` 对应 `libs/contract/src/extensions/document-audit`。每个入口提供同名的 `.installed.ts` 和 `.absent.ts`，调用方只导入 `.gen.ts`。
 
 例如在模块清单中声明 `registry: { bindings: ['admin:preview', 'contract:document-audit'] }`。绑定实现随声明它的模块文件交付，无需再写入 `files`。缺省实现随核心保留。依赖不齐或模块裁剪后，生成入口只导出缺省实现。彻底移除入口时同步移除声明和两份实现，运行 `pnpm gen` 清理旧产物，再运行 `pnpm gen:check`。
 
@@ -160,7 +160,7 @@ pnpm verify --changed --json > /tmp/verify.json
 - `pnpm context --toolchain --json` 列出本机 Node、pnpm、安装包版本和锁文件摘要，按精确版本核对信任例外。来源只显示主机名。发布者身份和线上镜像版本需要另行核实。
 - TypeScript MCP 能刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开或读取失败的文件不会因此得到验证，最终以编译结果为准。
 
-本指南和 `agent-check` 列出的核心 Skill（含已安装的 AI 扩展指南）中，TypeScript 围栏须注明示例类别。用 `node scripts/dev/agent-check.ts --guides-only` 可单独复查指南，错误会指向原文行列。
+本指南和 `agent-check` 列出的核心 Skill（含已安装的 AI 扩展指南）中，TypeScript 围栏须注明示例类别。用 `node scripts/agent/check.ts --guides-only` 可单独复查指南，错误会指向原文行列。
 
 - `ts api` 和 `ts admin` 是独立模块，分别在 `apps/api/src` 和 `apps/admin/src` 下用项目配置检查语法和类型。写全导入，直接使用真实契约和函数。检查不会执行示例。
 - `ts fragment` 用于依赖外部上下文的片段，只检查语法。请说明省略了哪些上下文。
@@ -342,7 +342,7 @@ pnpm agent:eval --report candidate.json --baseline baseline.json --json
 
 **多轮对话**用 `pnpm ai:eval --dialogues --dry-run` 查看 [24 组场景](../scripts/ai/ai-eval-dialogues.ts)及合成数据。用 `pnpm ai:eval --dialogues --replay observations.json` 离线核对实际观测。输入为非空 JSON 数组，每项的 `id` 必须匹配场景且不能重复，`turns` 按顺序提供该场景每一轮的观测。按[回放测试](../scripts/ai/ai-eval-dialogues.test.mjs)准备合成样本和脱敏事件，核对会话延续、工具调用、页面效果及回执。预览结果不能直接回放。多轮模式只支持预览或回放，不调用真实模型，也不支持自定义单轮用例、裁判或基线。
 
-先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai-env.ts)配置并启动 API。真实模型评估默认不进入 CI。
+先用 `pnpm ai:eval --dry-run` 预览 `scripts/ai/ai-eval-cases.json` 中的用例和评分维度。下面的命令会调用真实模型，可能产生费用。先确认模型、样本和预算，再按[模型配置定义](../apps/api/src/infra/ai/env.ts)配置并启动 API。真实模型评估默认不进入 CI。
 
 本项目的 `/api/ai/chat` 要求使用已登录测试账号的 Cookie。可通过环境变量 `AI_EVAL_COOKIE` 或参数 `--cookie` 提供。只有目标服务另行支持 Bearer 时，才使用 `AI_EVAL_TOKEN` 或 `--token`。
 
@@ -354,6 +354,6 @@ pnpm ai:eval --judge --json
 
 第一条保存基线。修改提示词、工具描述或 `AI_REDACT_FIELDS` 后再跑第二条对照。第三条额外启用模型评分。API 地址默认 `http://127.0.0.1:3000`，可通过 `AI_EVAL_BASE_URL` 或 `--base-url` 修改。来源校验失败时核对 `AI_EVAL_ORIGIN`。
 
-追踪一次模型调用时，在 `verluma-ai` 下依次查看 `ai.generate`、`ai.step`、`ai.tool`。这些 span 由 `apps/api/src/infra/ai-telemetry.ts` 写入。`apps/api/src/infra/otel.layer.ts` 读取 `OTEL_SERVICE_NAME` 和 `OTEL_EXPORTER_OTLP_ENDPOINT`，为后者拼接 `/v1/traces` 与 `/v1/logs`。当前没有读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请扩展 exporter 或通过 Collector 转发。
+追踪一次模型调用时，在 `verluma-ai` 下依次查看 `ai.generate`、`ai.step`、`ai.tool`。这些 span 由 `apps/api/src/infra/ai/telemetry.ts` 写入。`apps/api/src/infra/otel.layer.ts` 读取 `OTEL_SERVICE_NAME` 和 `OTEL_EXPORTER_OTLP_ENDPOINT`，为后者拼接 `/v1/traces` 与 `/v1/logs`。当前没有读取 `OTEL_EXPORTER_OTLP_HEADERS`，需要认证头时请扩展 exporter 或通过 Collector 转发。
 
 <!-- endmodule -->

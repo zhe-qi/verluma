@@ -21,7 +21,11 @@ import {
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
   'apps/admin/e2e/enterprise-identity.spec.ts': ['departments'],
-  'apps/api/dev/deployment-check.mjs': ['approvals', 'departments', 'exports', 'imports', 'ops'],
+  'apps/api/dev/deployment-check/ops.mjs': ['ops'],
+  'apps/api/dev/deployment-check/departments.mjs': ['departments'],
+  'apps/api/dev/deployment-check/approvals.mjs': ['approvals'],
+  'apps/api/dev/deployment-check/transfers.mjs': ['exports', 'imports'],
+  'apps/api/dev/deployment-check/approved-export.mjs': ['approvals', 'exports', 'imports'],
   'apps/api/src/contract-consistency.test.ts': ['ai', 'departments'],
   'apps/api/src/features/approvals/adapters.test.ts': ['departments', 'exports'],
   'apps/api/src/features/ai/eval.test.ts': ['departments', 'exports'],
@@ -282,7 +286,7 @@ function isAssemblySource(file) {
     file.startsWith('libs/registry-plugin/') ||
     file.startsWith('apps/api/src/composition/') ||
     file === 'apps/api/src/shared/module-manifest.ts' ||
-    file.startsWith('apps/admin/src/config/') ||
+    file.startsWith('apps/admin/src/app/modules/') ||
     file === 'apps/admin/scripts/generate-routes.ts' ||
     file === '.github/workflows/template.yml'
   )
@@ -309,7 +313,7 @@ export function planTemplateMatrix(changes) {
       /^(?:\.agents\/skills\/|(?:apps\/admin\/)?AGENTS\.md$|llms\.txt$|apps\/admin\/component-manifest\.json$|\.gitleaksignore$|\.gitleaks\.toml$)/.test(
         path,
       ) ||
-      /^(?:libs\/dev-console\/|scripts\/(?:mcp\/|dev\/(?:agent-check|dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
+      /^(?:libs\/dev-console\/|scripts\/(?:mcp\/|(?:agent\/check|dev\/dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
         path,
       ) ||
       path.startsWith('docs/audits/') ||

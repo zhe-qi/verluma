@@ -1,13 +1,13 @@
 import type { JsonObject } from '@hatchet-dev/typescript-sdk/v1'
 import { and, isNotNull, isNull } from 'drizzle-orm'
-import { Effect, Option } from 'effect'
+import { Cause, Effect, Option, Queue } from 'effect'
 import { z } from 'zod'
 
 import { CurrentRequestContext } from '#shared/request-context'
 import { outboxEvents } from '@verluma/db/schema'
 import { CurrentWideEvent } from '@verluma/runtime'
 
-import { DbService, type DbServiceShape } from './db.layer.ts'
+import { CurrentTx, DbService, type DbServiceShape } from './db.layer.ts'
 import { linkDevTasks } from './dev-events.ts'
 import {
   defineEffectTask,
@@ -57,6 +57,43 @@ const deliver = Effect.fn('outbox.deliver')(function* (
   return updated.length === 1 && failure === null
 })
 
+/** 常驻投递器只接收已提交的意图 ID。队满、停机或领取失败均由定时任务从数据库恢复。 */
+export const makeOutboxWakeup = Effect.fnUntraced(function* (
+  db: DbServiceShape,
+  hatchet: HatchetServiceShape,
+  task: EffectTaskDescriptor,
+) {
+  const queue = yield* Effect.acquireRelease(Queue.dropping<string>(32), Queue.shutdown)
+  const dispatch = Effect.fnUntraced(function* (id: string) {
+    const [row] = yield* claimWorkflowIntents(db, [task.name], [id])
+    if (row) {
+      yield* deliver(db, hatchet, task, row)
+    }
+  })
+  const worker = Queue.take(queue).pipe(
+    Effect.flatMap((id) =>
+      dispatch(id).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning('后台投递异常，等待发件箱补投', {
+                task: task.name,
+                outboxEventId: id,
+              }),
+        ),
+      ),
+    ),
+    Effect.forever,
+    Effect.provideService(CurrentTx, undefined),
+    Effect.provideService(CurrentRequestContext, undefined),
+    Effect.provideService(CurrentWideEvent, undefined),
+  )
+  for (let i = 0; i < 4; i++) {
+    yield* Effect.forkScoped(worker)
+  }
+  return (ids: readonly string[]) => Queue.offerAll(queue, ids).pipe(Effect.asVoid)
+})
+
 /** 在业务写入的同一事务记录意图。即时尝试与定时任务共用领取协议，进程退出后租约自动到期。 */
 export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
   T extends JsonObject & { outboxEventId?: string },
@@ -70,6 +107,7 @@ export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
     input: Omit<NoInfer<T>, 'outboxEventId'>
   }[],
   traceId?: string,
+  wakeup?: (ids: readonly string[]) => Effect.Effect<void>,
 ) {
   if (intents.length === 0) {
     return []
@@ -89,6 +127,9 @@ export const recordWorkflowIntents = Effect.fn('outbox.record')(function* <
     linkDevTasks((yield* CurrentWideEvent)?.requestId, inserted)
     yield* db.onAfterCommit(
       Effect.gen(function* () {
+        if (wakeup) {
+          return yield* wakeup(inserted.map((row) => row.id))
+        }
         // 快速路径最多占用一轮并发；其余意图留给 Worker，避免提交钩子等待多轮网络请求。
         const ids = inserted.slice(0, 4).map((row) => row.id)
         const claimed = yield* claimWorkflowIntents(db, [task.name], ids)

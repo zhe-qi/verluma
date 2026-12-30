@@ -3,6 +3,8 @@ export const projectedFiles = [
   'package.json',
   'AGENTS.md',
   'apps/api/package.json',
+  'apps/api/dev/deployment-check.mjs',
+  'apps/api/dev/deployment-check/transfers.mjs',
   'apps/api/vite.config.ts',
   'apps/api/src/features/proposals/service.ts',
   'apps/api/src/features/roles/agent.ts',
@@ -10,7 +12,7 @@ export const projectedFiles = [
   'apps/api/src/shared/principal-loader.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
-  'apps/admin/src/config/exports.installed.ts',
+  'apps/admin/src/app/modules/exports.installed.ts',
   'libs/csv/package.json',
   'Dockerfile',
   'apps/admin/Dockerfile',
@@ -50,10 +52,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
     ...(selected.has('external') ? [] : ['@better-auth/mcp', '@better-auth/oauth-provider']),
     ...(selected.has('printing') ? [] : ['@verluma/typst']),
-    ...(selected.has('exports')
-      ? []
-      : ['@verluma/excelize', '@verluma/csv', 'fflate', 'string-width']),
-    ...(selected.has('exports') || selected.has('enterprise-identity') ? [] : ['saxes']),
+    ...(selected.has('exports') ? [] : ['@verluma/excelize', '@verluma/csv', 'fflate']),
+    ...(selected.has('enterprise-identity') ? [] : ['saxes']),
   ]
   switch (path) {
     case 'apps/admin/messages/en.json':
@@ -77,12 +77,14 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case '.gitignore':
     case '.dockerignore':
     case '.github/workflows/ci.yml':
+    case 'apps/api/dev/deployment-check.mjs':
+    case 'apps/api/dev/deployment-check/transfers.mjs':
     case 'apps/api/vite.config.ts':
     case 'apps/api/src/features/proposals/service.ts':
     case 'apps/api/src/features/roles/agent.ts':
     case 'apps/api/src/shared/agent-query.ts':
     case 'apps/api/src/shared/principal-loader.ts':
-    case 'apps/admin/src/config/exports.installed.ts':
+    case 'apps/admin/src/app/modules/exports.installed.ts':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':
     case 'scripts/deploy/bundle.mjs':
@@ -154,11 +156,6 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       if (!selected.has('exports')) {
         delete pkg.scripts['build:transfers']
         delete pkg.scripts['test:transfers']
-      }
-      if (
-        !['approvals', 'departments', 'exports', 'imports', 'ops'].every((id) => selected.has(id))
-      ) {
-        delete pkg.scripts['deployment:check']
       }
       delete pkg.scripts['trial:pg']
       delete pkg.scripts.template

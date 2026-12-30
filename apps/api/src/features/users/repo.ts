@@ -4,7 +4,7 @@ import { Effect } from 'effect'
 import { DbService } from '#infra/db.layer'
 import { activeRoleGrantSql } from '#shared/active-role-grant'
 import { currentInstant } from '#shared/current-instant'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import {
   projectMembership,
   userDepartmentId,
@@ -14,7 +14,7 @@ import {
   setUserDepartments,
   usersInDepartments,
   loadRoleDepartmentIds,
-} from '#shared/scope-strategy'
+} from '#shared/data-scope/strategy'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { usersListWhere } from '#shared/users-list-filters'
 import {
@@ -30,7 +30,7 @@ import { accounts, loginLogs, roles, userRoles, users, toDomainUser } from '@ver
 
 import type { prepareUserProvisioning } from './provisioning.ts'
 
-export { lockReferencedDepartments, clearDepartmentsLeadersRepo } from '#shared/scope-strategy'
+export { lockReferencedDepartments, clearDepartmentsLeadersRepo } from '#shared/data-scope/strategy'
 
 /** 诊断依次核对可见性、完整绑定和实际生效角色，三者必须来自同一份只读快照。 */
 export const beginAccessSnapshot = Effect.gen(function* () {

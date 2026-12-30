@@ -4,8 +4,8 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { activeRoleGrantSql } from '#shared/active-role-grant'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
-import { usersInDepartments } from '#shared/scope-strategy'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
+import { usersInDepartments } from '#shared/data-scope/strategy'
 import { roleGrantScopeSql } from '#shared/users-list-filters'
 import { auditLogs, roles, userRoles, users } from '@verluma/db/schema'
 

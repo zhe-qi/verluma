@@ -201,7 +201,7 @@ ENTERPRISE_SYNC_BATCH_SIZE=100
 在仓库根目录运行以下用例。第一条使用合成通讯录、回环服务和 PGlite，第二条用模拟响应检查管理台交互。首次运行组件测试前先[安装 Chromium](/docs/testing-and-ai#怎样检查管理台交互和截图)。
 
 ```bash
-pnpm test apps/api/src/features/enterprise-identity apps/api/src/infra/enterprise- apps/api/src/http/plugins/enterprise-events apps/admin/src/features/system/enterprise-identity
+pnpm test apps/api/src/features/enterprise-identity apps/api/src/infra/enterprise-identity/ apps/api/src/http/plugins/enterprise-events apps/admin/src/features/system/enterprise-identity
 pnpm --filter @verluma/admin test:browser src/features/system/enterprise-identity
 ```
 

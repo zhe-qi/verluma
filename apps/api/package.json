@@ -83,7 +83,6 @@
     "content-disposition": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
-    "empathic": "catalog:",
     "fastify": "catalog:",
     "ioredis": "catalog:",
     "jose": "6.3.1",
@@ -91,7 +90,6 @@
     "redlock-universal": "catalog:",
     "safe-stable-stringify": "catalog:",
     "saxes": "catalog:",
-    "string-width": "catalog:",
     "ts-pattern": "catalog:",
     "zod": "catalog:"
   },

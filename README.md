@@ -67,12 +67,12 @@ pnpm context users --json
 pnpm verify apps/api/src/features/users/repo.ts --explain --json
 ```
 
-| 开发环节     | 仓库提供的工程支持                                                                                                                                                                                                               |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 定位实现     | [context](scripts/dev/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
-| 约束依赖     | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。                                                                                |
-| 确定回归范围 | [verify](scripts/verify/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                        |
-| 验收行为     | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。                                                                                                    |
+| 开发环节     | 仓库提供的工程支持                                                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 定位实现     | [context](scripts/context/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
+| 约束依赖     | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。                                                                                    |
+| 确定回归范围 | [verify](scripts/verify/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                            |
+| 验收行为     | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。                                                                                                        |
 
 `--explain` 只生成计划。实际修改后，运行 `pnpm verify --changed --json` 查看执行结果、失败步骤、跳过项和复跑命令。新增的业务条件仍需相应的测试断言。
 
@@ -86,13 +86,15 @@ Verluma 按业务领域组织代码，在领域内部区分纯业务逻辑、服
 
 <!-- template:start -->
 
-[编码助手评测工具](scripts/dev/agent-eval.ts)还支持比较模型或 Skills 变更前后的首次无干预通过率、尝试次数和遗漏项。评测基于提交的执行记录，工具本身不调用模型。
+[编码助手评测工具](scripts/agent/eval.ts)还支持比较模型或 Skills 变更前后的首次无干预通过率、尝试次数和遗漏项。评测基于提交的执行记录，工具本身不调用模型。
 
 派生项目通过 `verluma.lock` 记录模板基线和模块选择。业务代码独立演进后，仍可[逐项比较和采纳上游修复](#选择性采纳上游修复)。
 
 <!-- template:end -->
 
 ## 设计理念与技术选型
+
+审批已经交给 Hatchet，为什么还要写一张 Outbox 表？为什么愿意维护 Drizzle 与 Better Auth 之间的适配器？[架构决策](https://zheqi.mom/docs/architecture-decisions)从具体故障出发，解释这些选择的收益、代价和重新评估的条件。
 
 Verluma 按**人机协同（AI Coding）时代**的工程成本结构设计，而非沿用纯手写时代的权衡标准：
 
@@ -242,8 +244,8 @@ node "$upstream/scripts/dev/verluma.ts" updates --upstream "$upstream" --json
 ```bash
 export VERLUMA_UPSTREAM=../verluma
 git -C "$VERLUMA_UPSTREAM" fetch --tags origin
-pnpm verluma diff apps/api/src/shared/scope-sql.ts
-pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
+pnpm verluma diff apps/api/src/shared/data-scope/sql.ts
+pnpm verluma diff apps/api/src/shared/data-scope/sql.ts --to origin/main
 ```
 
 只有 `fetch` 需要联网。`diff` 会显示哪些改动只在上游、哪些只在本地、哪些两边都改了。重叠的文本用三方冲突标记展示，工作树、Git 索引和锁文件保持原样。

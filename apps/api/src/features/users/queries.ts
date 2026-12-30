@@ -4,7 +4,7 @@ import {
   assertCanManageTargetUser,
   assertDataScopeAccess,
   type AuthenticatedUser,
-} from '#shared/data-scope'
+} from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
 import { digest } from '#shared/proposal-digest'
 

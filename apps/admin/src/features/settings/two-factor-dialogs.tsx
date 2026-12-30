@@ -1,3 +1,4 @@
+import { managedEnrollHint } from '@/app/modules/enterprise-identity.gen'
 import { PasswordInput } from '@/components/password-input'
 import { QrCodeSvg } from '@/components/qr-code-svg'
 import { Button } from '@/components/ui/button'
@@ -11,7 +12,6 @@ import {
 } from '@/components/ui/dialog'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { managedEnrollHint } from '@/config/enterprise-identity.gen'
 import { useLayout } from '@/context/layout-provider'
 import { CredentialRefreshDialog } from '@/features/auth/credential-refresh-dialog'
 import { authClient } from '@/lib/auth-client'

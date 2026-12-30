@@ -67,12 +67,12 @@ pnpm context users --json
 pnpm verify apps/api/src/features/users/repo.ts --explain --json
 ```
 
-| Stage                     | Repository support                                                                                                                                                                                                                                                             |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Locate the implementation | [context](scripts/dev/context.ts) links the [page](apps/admin/src/features/system/users), [contract](libs/contract/src/domains/users), permissions, tests and [agent skills](.agents/skills). The local TypeScript MCP server supports reference searches and rename previews. |
-| Enforce dependencies      | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`.                                                                                                          |
-| Select regression tests   | [verify](scripts/verify/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                              |
-| Evaluate behavior         | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts.                                                                                                                               |
+| Stage                     | Repository support                                                                                                                                                                                                                                                                 |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Locate the implementation | [context](scripts/context/context.ts) links the [page](apps/admin/src/features/system/users), [contract](libs/contract/src/domains/users), permissions, tests and [agent skills](.agents/skills). The local TypeScript MCP server supports reference searches and rename previews. |
+| Enforce dependencies      | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`.                                                                                                              |
+| Select regression tests   | [verify](scripts/verify/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                                  |
+| Evaluate behavior         | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts.                                                                                                                                   |
 
 `--explain` only plans checks. After editing, run `pnpm verify --changed --json` to inspect results, failures, skipped tests and rerun commands. New behavior still needs explicit assertions.
 
@@ -86,7 +86,7 @@ Verluma organizes code by business domain. Within each domain, it separates pure
 
 <!-- template:start -->
 
-The [agent evaluation tool](scripts/dev/agent-eval.ts) compares first-attempt success without intervention, attempt counts and missed requirements across models or skills. It summarizes supplied execution records without calling a model.
+The [agent evaluation tool](scripts/agent/eval.ts) compares first-attempt success without intervention, attempt counts and missed requirements across models or skills. It summarizes supplied execution records without calling a model.
 
 Derived projects record their baseline and module selection in `verluma.lock`. Teams can [review and adopt individual upstream fixes](#adopt-individual-upstream-fixes) as their code evolves.
 
@@ -242,8 +242,8 @@ If you have a copy of the template in the adjacent `../verluma` directory, run t
 ```bash
 export VERLUMA_UPSTREAM=../verluma
 git -C "$VERLUMA_UPSTREAM" fetch --tags origin
-pnpm verluma diff apps/api/src/shared/scope-sql.ts
-pnpm verluma diff apps/api/src/shared/scope-sql.ts --to origin/main
+pnpm verluma diff apps/api/src/shared/data-scope/sql.ts
+pnpm verluma diff apps/api/src/shared/data-scope/sql.ts --to origin/main
 ```
 
 Only `fetch` needs a network connection. The diff shows edits made upstream, locally, or on both sides, with three-way conflict markers where edits overlap. It leaves the working tree, Git index, and lock file untouched.

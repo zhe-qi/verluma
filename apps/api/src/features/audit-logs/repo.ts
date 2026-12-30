@@ -2,8 +2,8 @@ import { and, asc, desc, eq, getColumns, gte, inArray, lt, type SQL } from 'driz
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { LOG_RETENTION_KEYS } from '#shared/log-retention'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { type ListAuditLogsInput, type ListLoginLogsInput } from '@verluma/contract'
 import { auditLogs, loginLogs, params } from '@verluma/db/schema'

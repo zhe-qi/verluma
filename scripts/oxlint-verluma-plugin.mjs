@@ -66,9 +66,9 @@ const SERVICE_FORBIDDEN_IMPORTS = [
   },
   {
     matches: (specifier) =>
-      specifier === '#shared/scope-sql' || specifier === '#shared/sql-filters',
+      specifier === '#shared/data-scope/sql' || specifier === '#shared/sql-filters',
     message:
-      '壳层（service.ts）不得依赖 Drizzle SQL 适配器：纯数据范围请用 #shared/scope-plan，SQL 谓词仅允许出现在 repo.ts。',
+      '壳层（service.ts）不得依赖 Drizzle SQL 适配器：纯数据范围请用 #shared/data-scope/plan，SQL 谓词仅允许出现在 repo.ts。',
   },
 ]
 

@@ -1,4 +1,4 @@
-import type { AiReasoningEffort } from '@/config/ai.gen'
+import type { AiReasoningEffort } from '@/app/modules/ai.gen'
 import { replaceEqualDeep } from '@tanstack/react-query'
 import { create } from 'zustand'
 

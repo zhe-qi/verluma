@@ -6,7 +6,7 @@ import { Effect } from 'effect'
 import { beforeAll } from 'vitest'
 
 import { DbService } from '#infra/db.layer'
-import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
 import { CurrentActor } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { auditLayerStub } from '#testing/stubs/index'

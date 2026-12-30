@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createAppRouters } from '#router'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import {
   authLayerStub,
   hatchetLayerStub,
@@ -35,8 +35,8 @@ import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 import { HealthRegistry, WideEventSink } from '@verluma/runtime'
 
 import { createHttpApp } from './http/app.ts'
-import { AiEnvService, parseAiEnv } from './infra/ai-env.ts'
-import { AiService } from './infra/ai.layer.ts'
+import { AiService } from './infra/ai/ai.layer.ts'
+import { AiEnvService, parseAiEnv } from './infra/ai/env.ts'
 import { AuditService } from './infra/audit.layer.ts'
 import { AuthService } from './infra/auth.layer.ts'
 import { AuthzService } from './infra/authz.layer.ts'

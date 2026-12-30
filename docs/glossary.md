@@ -40,9 +40,9 @@
 
 ### 从范围规则到查询
 
-1. `resolveDataScope(actor, action)` 计算**数据范围计划 `DataScopePlan`**。传入多个必要操作时取交集。结果为 `ALL`、`DEPT_SET`、`DEPT`、`SELF` 或空集 `NONE`，这一步不查库。见 `apps/api/src/shared/scope-plan.ts`。
-2. 列表和统计用 `toScopeSql()` 把计划转换为部门或归属人条件。受限计划缺少可用条件时返回恒假。SQL 放在查询层，避免在 `logic.ts` 或 `service.ts` 拼接 `where`。见 `apps/api/src/shared/scope-sql.ts`。
-3. 单条记录另用 `assertDataScopeAccess(actor, action, target)` 检查当前用户能否读写目标行。见 `apps/api/src/shared/data-scope.ts`。
+1. `resolveDataScope(actor, action)` 计算**数据范围计划 `DataScopePlan`**。传入多个必要操作时取交集。结果为 `ALL`、`DEPT_SET`、`DEPT`、`SELF` 或空集 `NONE`，这一步不查库。见 `apps/api/src/shared/data-scope/plan.ts`。
+2. 列表和统计用 `toScopeSql()` 把计划转换为部门或归属人条件。受限计划缺少可用条件时返回恒假。SQL 放在查询层，避免在 `logic.ts` 或 `service.ts` 拼接 `where`。见 `apps/api/src/shared/data-scope/sql.ts`。
+3. 单条记录另用 `assertDataScopeAccess(actor, action, target)` 检查当前用户能否读写目标行。见 `apps/api/src/shared/data-scope/access.ts`。
 
 **租户 `Tenant`** 是业务数据的隔离单位。一个租户里可以有多个部门。项目默认单租户。按需启用 PostgreSQL 行级安全策略（RLS）后，`tenantColumns` 和 `tenantRlsPolicy()` 定义表级约束，`CurrentTenant` 提供当前租户，`withTenant` 在事务中设置 `TENANT_SETTING_KEY` 对应的 `app.tenant_id`。见 `libs/db/src/columns.ts` 和 `apps/api/src/shared/tenant.ts`。
 
@@ -71,19 +71,19 @@
 
 ### 助手能读到哪些页面信息
 
-- **路由上下文 `AiRouteContext`** 只接受 `{ pathname }`。服务端从切片的 `AiPageCapability` 声明中查找路径、标题和所需权限，核验后才使用标题。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai-capability-types.ts`。
+- **路由上下文 `AiRouteContext`** 只接受 `{ pathname }`。服务端从切片的 `AiPageCapability` 声明中查找路径、标题和所需权限，核验后才使用标题。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai/capability-types.ts`。
 - **按需读取页面 `readPageContext`** 需要筛选条件或选中项时才发起。服务端 `readAiBrowserPage` 通过 SSE 的 `data-page-read` 请求数据，浏览器用 `provide-page-context` 回传，Redis Pub/Sub 负责转发。读取绑定提问时的 `sourcePathname`。见 `apps/api/src/http/ai-page-read.ts`。
 - **运行时上下文 `<runtime_context>`** 每轮包含 `nowIso`、`timezone`、`actor` 和路由标题等不可信数据。先用 `redactAiFields` 脱敏，再将 `<` 转义成 `\u003c`，与静态 `instructions` 分开。见 `apps/api/src/features/ai/logic.ts`。
 - **可恢复的工具错误 `AiActionableToolError`** 用 `kind: 'recoverable_error'` 返回。保留 `code`、`message` 和 `retryable`，必要时附上 `hint` 和最多五个 `candidates`，便于用户重试或消除歧义。见 `libs/contract/src/domains/ai/schema.ts`。
 
 ### 提案、执行和历史记录
 
-- **写操作提案 `AiWriteProposal`** 对应普通写卡片。`createPreview` 和 `updatePreview` 固定执行前提，`publicProposal` 生成可展示的预览。卡片处于 `pending` 时仍在等待确认。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai-write-proposal.ts`。
+- **写操作提案 `AiWriteProposal`** 对应普通写卡片。`createPreview` 和 `updatePreview` 固定执行前提，`publicProposal` 生成可展示的预览。卡片处于 `pending` 时仍在等待确认。见 `libs/contract/src/domains/ai/schema.ts` 和 `apps/api/src/shared/ai/write-proposal.ts`。
 - **受控操作提案 `Proposal`** 由内置或外部助手发起。`proposals` 保存变更预览、摘要和决定，具体操作决定由本人确认还是由另一名合资格人员复核。见 `libs/contract/src/domains/proposals/schema.ts`。
 - **工具执行记录 `AiToolExecution`** 在 `ai_tool_executions` 中保存状态、`scopeSnapshot`、`egressPolicyId` 和脱敏指纹。查工具审计看 `ai_tool_execution_audit_logs`，查管理操作看 `audit_logs`。见 `libs/db/src/schema/ai.ts`。
-- **历史快照** 保存当时的结果。回放前，`canAccessExecutionSnapshot` 重新检查主体、部门、读取权限、数据范围和外发策略，无需重跑当时的查询。见 `apps/api/src/shared/ai-snapshot-projection.ts`。
+- **历史快照** 保存当时的结果。回放前，`canAccessExecutionSnapshot` 重新检查主体、部门、读取权限、数据范围和外发策略，无需重跑当时的查询。见 `apps/api/src/shared/ai/snapshot-projection.ts`。
 - **部门锚点** 是会话、消息或执行记录保存的 `departmentId`。调岗后若当前部门与它不匹配，历史卡片会隐藏，依赖原部门的审批返回 `409`。见 `libs/db/src/schema/ai.ts`。
-- **外发脱敏字段 `AI_REDACT_FIELDS`** 用逗号分隔。先按字段脱敏，再组装发送给模型的内容。配置变化会改变 `redactFieldsHash`，历史正文随之隐藏，卡片和模型输入输出按新规则处理。遇到疑似个人信息先确认脱敏需求。见 `apps/api/src/infra/ai-env.ts`。
+- **外发脱敏字段 `AI_REDACT_FIELDS`** 用逗号分隔。先按字段脱敏，再组装发送给模型的内容。配置变化会改变 `redactFieldsHash`，历史正文随之隐藏，卡片和模型输入输出按新规则处理。遇到疑似个人信息先确认脱敏需求。见 `apps/api/src/infra/ai/env.ts`。
 
 ## 5. 异步与集成
 

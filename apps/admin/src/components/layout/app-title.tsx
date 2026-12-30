@@ -1,3 +1,4 @@
+import { preloadRouteChunk } from '@/app/routing/route-chunks'
 import { Logo } from '@/assets/logo'
 import {
   SidebarMenu,
@@ -6,7 +7,6 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
-import { preloadRouteChunk } from '@/lib/route-chunks'
 import { useSiteName } from '@/lib/startup-config'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'

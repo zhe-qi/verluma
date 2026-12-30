@@ -18,11 +18,11 @@ import { expect, it } from 'vitest'
 
 import { syncRegistries } from '@verluma/registry-plugin'
 
-import { readOperation } from '../dev/operation-context.ts'
+import { readOperation } from '../context/operation-context.ts'
 import { selectTemplateFiles } from './modules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
-const cli = join(root, 'scripts/dev/context.ts')
+const cli = join(root, 'scripts/context/context.ts')
 const context = (cwd, ...args) =>
   JSON.parse(
     execFileSync(process.execPath, [cli, ...args, '--json'], {
@@ -335,10 +335,11 @@ it('按真实模板规则投影最小核心，清单只加载派生工程的契�
       [
         'apps/api/src/features/**/*.ts',
         'apps/api/src/http/plugins/*.module.ts',
-        'apps/admin/src/config/*.ts',
+        'apps/admin/src/app/modules/*.ts',
         'libs/contract/src/**/*.ts',
         'libs/contract/package.json',
-        'scripts/dev/{context,operation-context,application-manifest,state-transitions,toolchain}.ts',
+        'scripts/context/*.ts',
+        'scripts/dev/toolchain.ts',
         'scripts/verify/test-impact.ts',
         'scripts/effect-script.ts',
         'libs/registry-plugin/src/source.ts',
@@ -357,7 +358,7 @@ it('按真实模板规则投影最小核心，清单只加载派生工程的契�
     writeFileSync(service, "throw new Error('禁止执行'); audit.record('secret-canary')\n")
     await syncRegistries({ rootDir: cwd })
     const run = () =>
-      spawnSync(process.execPath, ['scripts/dev/context.ts', '--manifest', '--json'], {
+      spawnSync(process.execPath, ['scripts/context/context.ts', '--manifest', '--json'], {
         cwd,
         encoding: 'utf8',
       })
@@ -375,9 +376,9 @@ it('按真实模板规则投影最小核心，清单只加载派生工程的契�
     expect(app.operations.some((op) => op.id === 'admin.users.assignRoles')).toBe(true)
     expect(app.operations.some((op) => op.domain === 'exports')).toBe(false)
     expect(app.permissions.some((p) => p.key.startsWith('export:'))).toBe(false)
-    expect(readFileSync(join(cwd, 'apps/admin/src/config/proposals.gen.ts'), 'utf8')).toContain(
-      'proposals.absent.ts',
-    )
+    expect(
+      readFileSync(join(cwd, 'apps/admin/src/app/modules/proposals.gen.ts'), 'utf8'),
+    ).toContain('proposals.absent.ts')
     writeFileSync(service, 'const broken = (')
     const partial = run()
     expect(partial.status).toBe(1)

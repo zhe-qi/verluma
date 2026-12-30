@@ -66,10 +66,8 @@
     "zustand": "catalog:"
   },
   "devDependencies": {
-    "@babel/core": "catalog:",
     "@inlang/paraglide-js": "catalog:",
     "@playwright/test": "catalog:",
-    "@rolldown/plugin-babel": "catalog:",
     "@tanstack/react-router-devtools": "catalog:",
     "@tanstack/router-plugin": "catalog:",
     "@types/node": "catalog:",
@@ -78,7 +76,7 @@
     "@vitejs/plugin-react": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "@vitest/ui": "catalog:",
-    "babel-plugin-react-compiler": "catalog:",
+    "oxc-transform-react": "catalog:",
     "playwright": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

@@ -25,6 +25,7 @@ const (
 	sheetEnd
 	done
 	failed
+	sample
 )
 
 const (
@@ -76,7 +77,7 @@ func (r *request) valid(op string) bool {
 			return false
 		}
 	}
-	if r.Op != op || r.Version != 1 ||
+	if r.Op != op || r.Version != 2 ||
 		l.Rows <= 0 || l.Rows > excelize.TotalRows ||
 		l.Columns <= 0 || l.Columns > excelize.MaxColumns ||
 		l.Sheets <= 0 || l.Sheets > 1024 ||
@@ -103,6 +104,7 @@ func (r *request) valid(op string) bool {
 }
 
 type failure struct {
+	Reason     string `json:"reason,omitempty"`
 	Code       string `json:"code"`
 	SheetIndex *int   `json:"sheetIndex,omitempty"`
 	Row        int    `json:"row,omitempty"`
@@ -119,7 +121,7 @@ var (
 )
 
 func (e *failure) at(index, row, col int) *failure {
-	return &failure{Code: e.Code, SheetIndex: &index, Row: row, Column: col}
+	return &failure{Code: e.Code, Reason: e.Reason, SheetIndex: &index, Row: row, Column: col}
 }
 
 // 文件路径和第三方错误可能含表名或原始字段，不出进程。
@@ -204,7 +206,7 @@ func decode(data []byte, value any) error {
 }
 
 func (s *session) handle(args []string) error {
-	if len(args) != 2 || args[1] != "1" {
+	if len(args) != 2 || args[1] != "2" {
 		return protocolError
 	}
 	kind, data, err := s.receive(controlLimit)

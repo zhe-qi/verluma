@@ -5,13 +5,13 @@ import {
   defineWriteTool,
   type AiCapabilityContribution,
   type AiPageForm,
-} from '#shared/ai-capability-types'
+} from '#shared/ai/capability-types'
 import {
   type AiCreateFieldProjection,
   projectAiCreateCard,
   Unmasked,
-} from '#shared/ai-field-projection'
-import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
+} from '#shared/ai/field-projection'
+import { createPreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import { CreateNoticeBaseSchema, CreateNoticeInputSchema, UuidSchema } from '@verluma/contract'

@@ -1,3 +1,7 @@
+import {
+  useDepartmentOptions,
+  installed as departmentsInstalled,
+} from '@/app/modules/departments.gen'
 import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
@@ -16,7 +20,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { SavedForm } from '@/config/ai-form'
-import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { invalidateNoticeQueries } from '@/lib/notice-query'

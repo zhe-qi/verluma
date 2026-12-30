@@ -42,6 +42,8 @@ icon: CircleQuestionMark
 
 ## 技术选型 Q&A
 
+想知道审批已经接入 Hatchet，为什么还要多写一张 Outbox 表？[架构决策](/docs/architecture-decisions)从一次进程退出讲起，也讨论数据库适配器的维护成本和更换工作流引擎的条件。
+
 第一次选型时，可以先看[团队是否合适](#市面上模板这么多为什么选-verluma适合谁)、[要维护哪些服务](#能不能只维护一个-postgresql)，再决定要不要花时间试用。
 
 ### 运行态与后端框架
@@ -170,7 +172,7 @@ Verluma 是按 **AI 辅助开发（Human + AI）的成本结构**设计的：强
 | :---------------------------- | :--------------------------------------------------------------------------------------- |
 | Node 26 / pnpm `12.31.0`      | 原生 `Temporal` 和类型擦除（`erasableSyntaxOnly: true`）。pnpm 由 `packageManager` 锁定 |
 | TypeScript `7.1.2`            | 原生 Go 编译器，用 `tsc --noEmit` 检查类型，注册表和 lint 使用公开的 AST 与快照 API                  |
-| Effect `4.2.2`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
+| Effect `4.2.3`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
 | Zod `4.6.7`                   | 用于业务契约、配置与任务载荷校验                       |
 | `@orpc/*`           | `2.0.0-beta.55`，前后端必须经 `catalog:` 锁同一版本                                       |
 | Drizzle             | `drizzle-orm` / `drizzle-kit` 均为 `1.0.0-rc.6`，避免与 `0.45.x` 混用                 |

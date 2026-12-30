@@ -2,8 +2,8 @@ import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import type { ScopeStrategy } from '#shared/module-manifest'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import {
   departmentLeaders,
   departments,

@@ -22,6 +22,7 @@ import { deleteSessionCookie } from 'better-auth/cookies'
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Clock, Context, Effect, Option } from 'effect'
 
+import { userDepartmentId } from '#shared/data-scope/strategy'
 import { appError } from '#shared/errors'
 import {
   LOGIN_MAX_FAILURES_KEY,
@@ -29,7 +30,6 @@ import {
   parseLoginLockoutValue,
 } from '#shared/login-lockout'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
-import { userDepartmentId } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
 import {
   requiresTwoFactor,

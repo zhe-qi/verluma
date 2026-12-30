@@ -7,7 +7,7 @@ import { beforeAll, expect, vi } from 'vitest'
 import { z } from 'zod'
 
 import { DbService } from '#infra/db.layer'
-import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
 import { currentInstant } from '#shared/current-instant'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'

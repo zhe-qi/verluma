@@ -1,3 +1,4 @@
+import { AuthorizedClients } from '@/app/modules/oauth.gen'
 import { CodeValue } from '@/components/code-value'
 import {
   AlertDialog,
@@ -10,7 +11,6 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { AuthorizedClients } from '@/config/oauth.gen'
 import { useLayout } from '@/context/layout-provider'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'

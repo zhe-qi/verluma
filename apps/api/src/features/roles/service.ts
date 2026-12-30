@@ -10,11 +10,15 @@ import {
   assertCanManageTargetUser,
   assertDataScopeAccess,
   type AuthenticatedUser,
-} from '#shared/data-scope'
+} from '#shared/data-scope/access'
+import {
+  isDepartmentRoleAllowed,
+  requiresDepartment,
+  resolveDataScope,
+} from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentActor } from '#shared/request-context'
-import { isDepartmentRoleAllowed, requiresDepartment, resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   buildOffsetPage,

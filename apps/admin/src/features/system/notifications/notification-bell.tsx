@@ -1,13 +1,13 @@
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   ApprovalNotificationPanel,
   approvalNotificationTabLabel,
   approvalsInstalled,
   useApprovalCounts,
-} from '@/config/approvals.gen'
+} from '@/app/modules/approvals.gen'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { applyServerError } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'
 import { invalidateNoticeQueries } from '@/lib/notice-query'

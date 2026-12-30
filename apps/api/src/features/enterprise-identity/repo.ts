@@ -16,8 +16,8 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { userDepartmentId, userMemberships } from '#shared/data-scope/strategy'
 import { appError } from '#shared/errors'
-import { userDepartmentId, userMemberships } from '#shared/scope-strategy'
 import { requireReturningRow } from '#shared/sql-filters'
 import {
   enterpriseConnectors as connectors,

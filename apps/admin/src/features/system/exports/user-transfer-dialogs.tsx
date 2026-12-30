@@ -1,3 +1,5 @@
+import { approvalsInstalled } from '@/app/modules/approvals.gen'
+import { installed as departmentsInstalled } from '@/app/modules/departments.gen'
 import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -9,8 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { approvalsInstalled } from '@/config/approvals.gen'
-import { installed as departmentsInstalled } from '@/config/departments.gen'
 import type {
   UserTransferDialogsProps,
   UsersExportSelection,

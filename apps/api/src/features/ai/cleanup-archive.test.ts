@@ -10,7 +10,7 @@ import { beforeAll, beforeEach } from 'vitest'
 
 import { LogArchiveService } from '#infra/log-archive.layer'
 import { StorageService } from '#infra/storage.layer'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import { currentInstant } from '#shared/current-instant'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'

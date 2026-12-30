@@ -1,7 +1,7 @@
 import { Effect } from 'effect'
 
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import { buildOffsetPage } from '@verluma/contract'
 
 import {

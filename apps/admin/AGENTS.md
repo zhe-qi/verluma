@@ -5,7 +5,7 @@
 ## 技术栈与核心约束
 
 - **框架**：React 19 + Vite 8 + TanStack Router / Query / Table + Tailwind CSS v4 + **Base UI（`@base-ui/react`）**。
-- **React Compiler 已全局启用**（[vite.config.ts](vite.config.ts) 中经 `babel({ presets: [reactCompilerPreset()] })` 挂载）：
+- **React Compiler 已全局启用**（[vite.config.ts](vite.config.ts) 中通过 `react({ compiler: true })` 启用 Oxc 原生实现）：
   - 性能优化交给编译器：**不要再为性能手写** `useMemo` / `useCallback`；仅在确有跨组件引用稳定性需求（如传给编译范围外的第三方库、或作为外部订阅的依赖项）时才保留，并写明中文原因。
   - 需要让编译器跳过某个函数时，在该函数体首行加 `'use no memo'` 指令并写明中文原因，不要靠改构建配置绕过。
   - 组件必须保持纯函数语义：render 期禁止改 ref / 改 props / 写外部可变状态，否则编译器会静默 bail out（该组件退出优化，但不会报错）。

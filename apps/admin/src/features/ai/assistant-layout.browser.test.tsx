@@ -23,7 +23,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
-vi.mock('@/lib/sse', () => ({ useAdminSseStream: () => {} }))
+vi.mock('@/app/events/sse', () => ({ useAdminSseStream: () => {} }))
 
 type SelectLayout = ReturnType<typeof useLayout>['setLayoutMode']
 

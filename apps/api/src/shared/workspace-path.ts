@@ -1,10 +1,17 @@
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { up as findUp } from 'empathic/find'
-
 export function findWorkspaceRoot(): string | undefined {
-  const manifest = findUp('pnpm-workspace.yaml', { cwd: import.meta.dirname })
-  return manifest && dirname(manifest)
+  let dir = import.meta.dirname
+  // oxlint-disable-next-line verluma/no-sync-io -- 保持启动脚本和运行时共用的同步路径接口，仅检查清单是否存在。
+  while (!existsSync(join(dir, 'pnpm-workspace.yaml'))) {
+    const parent = dirname(dir)
+    if (parent === dir) {
+      return undefined
+    }
+    dir = parent
+  }
+  return dir
 }
 
 export function resolveWorkspacePath(relativePath: string): string {

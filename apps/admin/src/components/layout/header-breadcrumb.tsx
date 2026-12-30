@@ -1,3 +1,4 @@
+import { normalizeTabKey, resolveTabMeta } from '@/app/routing/route-tabs'
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -6,7 +7,6 @@ import {
   BreadcrumbPage,
   BreadcrumbSeparator,
 } from '@/components/ui/breadcrumb'
-import { normalizeTabKey, resolveTabMeta } from '@/lib/route-tabs'
 import { Link, useMatches } from '@tanstack/react-router'
 import { Fragment } from 'react'
 

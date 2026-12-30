@@ -1,3 +1,4 @@
+import { preloadRouteChunk } from '@/app/routing/route-chunks'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -6,7 +7,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { preloadRouteChunk } from '@/lib/route-chunks'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'

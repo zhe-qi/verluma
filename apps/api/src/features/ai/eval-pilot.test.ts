@@ -1,8 +1,8 @@
 import { simulateReadableStream } from 'ai'
 import { describe, expect, it } from 'vitest'
 
-import { parseAiEnv } from '#infra/ai-env'
-import { createAiService } from '#infra/ai.layer'
+import { createAiService } from '#infra/ai/ai.layer'
+import { parseAiEnv } from '#infra/ai/env'
 import type { PilotCase } from '#testing/ai-pilot/cases'
 import { createPilot } from '#testing/ai-pilot/run'
 

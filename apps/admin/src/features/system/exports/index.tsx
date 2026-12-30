@@ -1,5 +1,5 @@
+import { resolveTaskCenterTab, type CenterTabKey } from '@/app/modules/exports.gen'
 import { evaluateUserPermission } from '@/components/can'
-import { resolveTaskCenterTab, type CenterTabKey } from '@/config/exports.gen'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { Tabs } from '@base-ui/react/tabs'

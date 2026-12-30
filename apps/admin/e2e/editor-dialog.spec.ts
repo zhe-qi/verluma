@@ -50,7 +50,7 @@ test('用户表单定位错误，连续新建后清空密码，重复提交仅�
 test('连续创建子部门时保留上级部门，关闭空白表单无需二次确认', async ({ page }) => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '使用固定组织与模拟写入')
   test.skip(
-    !existsSync(new URL('../src/config/departments.installed.ts', import.meta.url)),
+    !existsSync(new URL('../src/app/modules/departments.installed.ts', import.meta.url)),
     '未安装部门模块',
   )
   await installMockApi(page, 'admin')

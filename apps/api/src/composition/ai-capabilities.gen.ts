@@ -14,8 +14,8 @@ import { createAiCapabilities as create_params_aiCapabilities } from '#features/
 import { agentQuery as agentQuery4 } from '#features/roles/agent'
 import { createAiCapabilities as create_roles_aiCapabilities } from '#features/roles/ai'
 import { createAiCapabilities as create_users_aiCapabilities } from '#features/users/ai'
-import { defineReadTool } from '#shared/ai-capability-types'
-import { defineAiRelation } from '#shared/ai-relation'
+import { defineReadTool } from '#shared/ai/capability-types'
+import { defineAiRelation } from '#shared/ai/relation'
 
 export function createFeatureAiCapabilities() {
   return [

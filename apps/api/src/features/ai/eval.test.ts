@@ -25,8 +25,8 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { createHttpApp } from '#http/app'
-import { AiEnvService, parseAiEnv } from '#infra/ai-env'
-import { AiService, createAiService } from '#infra/ai.layer'
+import { AiService, createAiService } from '#infra/ai/ai.layer'
+import { AiEnvService, parseAiEnv } from '#infra/ai/env'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
@@ -35,14 +35,14 @@ import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { createAppRouters } from '#router'
-import { AiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai-capabilities'
-import { type projectAiCreateCard, type Unmasked } from '#shared/ai-field-projection'
+import { AiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai/capabilities'
+import { type projectAiCreateCard, type Unmasked } from '#shared/ai/field-projection'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { setTestDepartmentAsync } from '#testing/ai-department-fixture'
 import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
+import { createHttpTestRouters } from '#testing/http-routers'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
@@ -536,7 +536,7 @@ async function build(
         }),
     }),
     effectRuntime: runtime,
-    routers: createAppRouters(),
+    routers: createHttpTestRouters(),
   })
   // 先关闭 HTTP 连接，再释放该应用运行时。
   cleanup.pop()

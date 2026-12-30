@@ -6,8 +6,8 @@ import {
   aiPaginationShape,
   defineReadTool,
   type AiCapabilityContribution,
-} from '#shared/ai-capability-types'
-import { authorizeAction } from '#shared/data-scope'
+} from '#shared/ai/capability-types'
+import { authorizeAction } from '#shared/data-scope/access'
 import { ListAuditLogsInputSchema, ListLoginLogsInputSchema } from '@verluma/contract'
 
 import { getAuditLogById, listAuditLogs, listLoginLogs } from './service.ts'

@@ -13,6 +13,7 @@ import {
   frames,
   type Operation,
   type Options,
+  protocolVersion,
   tag,
   within,
 } from './protocol.ts'
@@ -181,7 +182,13 @@ function launch(binary: string, dir: string, op: Operation, limits: ExcelizeLimi
     GOMAXPROCS: String(limits.cpu),
     GOMEMLIMIT: String(limits.memoryBytes),
   }
-  return spawn(binary, [op, '1'], { shell: false, windowsHide: true, cwd: dir, env, stdio: 'pipe' })
+  return spawn(binary, [op, String(protocolVersion)], {
+    shell: false,
+    windowsHide: true,
+    cwd: dir,
+    env,
+    stdio: 'pipe',
+  })
 }
 
 export class Session {

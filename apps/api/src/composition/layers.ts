@@ -29,8 +29,9 @@ import { SessionStoreService } from '../infra/session-store.ts'
 import { StorageService } from '../infra/storage.layer.ts'
 import {
   WebhookService,
-  createHmacWebhookAdapter,
+  createStandardWebhookAdapter,
   type WebhookEventProcessor,
+  type WebhookProviderAdapter,
 } from '../infra/webhook.layer.ts'
 import { ModuleRegistry } from '../shared/module-manifest.ts'
 import { SseHubService } from '../shared/sse-hub.ts'
@@ -39,35 +40,31 @@ import { buildModuleLayers, moduleRegistry } from './modules.gen.ts'
 
 export type CoreAppServices = Layer.Success<ReturnType<typeof buildCoreAppLayer>>
 
-/** 默认 HMAC Webhook 适配器的防重放时间戳请求头名称与最大允许时钟偏差（300 秒） */
-export const DEFAULT_WEBHOOK_TIMESTAMP_HEADER = 'x-webhook-timestamp'
-export const DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS = 300
+type WebhookEnv = Pick<
+  AppEnv,
+  | 'WEBHOOK_PROVIDER_NAME'
+  | 'WEBHOOK_VERIFICATION_KEY'
+  | 'WEBHOOK_PREVIOUS_VERIFICATION_KEY'
+  | 'WEBHOOK_ENDPOINT_ID'
+>
 
-/**
- * 构造运行态默认 HMAC Webhook 渠道适配器列表：
- * - 未配置 `WEBHOOK_HMAC_SECRET` 时不注册任何回调渠道，避免默认暴露弱验签入口；
- * - 启用后强制开启 `timestampHeader` 签名绑定与 300 秒防重放时间窗校验。
- */
-export function createDefaultWebhookAdapters(
-  env: Pick<AppEnv, 'WEBHOOK_PROVIDER_NAME' | 'WEBHOOK_HMAC_SECRET'>,
-) {
-  if (env.WEBHOOK_HMAC_SECRET === '') {
+export function createDefaultWebhookAdapters(env: WebhookEnv): WebhookProviderAdapter[] {
+  if (!env.WEBHOOK_VERIFICATION_KEY) {
     return []
   }
   return [
-    createHmacWebhookAdapter({
+    createStandardWebhookAdapter({
       provider: env.WEBHOOK_PROVIDER_NAME,
-      signingSecret: env.WEBHOOK_HMAC_SECRET,
-      timestampHeader: DEFAULT_WEBHOOK_TIMESTAMP_HEADER,
-      maxClockSkewSeconds: DEFAULT_WEBHOOK_MAX_CLOCK_SKEW_SECONDS,
+      verificationKey: env.WEBHOOK_VERIFICATION_KEY,
+      ...(env.WEBHOOK_PREVIOUS_VERIFICATION_KEY && {
+        previousVerificationKey: env.WEBHOOK_PREVIOUS_VERIFICATION_KEY,
+      }),
+      ...(env.WEBHOOK_ENDPOINT_ID && { endpointId: env.WEBHOOK_ENDPOINT_ID }),
     }),
   ]
 }
 
-export function buildWebhookLayer(
-  env: Pick<AppEnv, 'WEBHOOK_PROVIDER_NAME' | 'WEBHOOK_HMAC_SECRET'>,
-  processor?: WebhookEventProcessor,
-) {
+export function buildWebhookLayer(env: WebhookEnv, processor?: WebhookEventProcessor) {
   const adapters = createDefaultWebhookAdapters(env)
   if (adapters.length > 0 && !processor) {
     throw new Error('启用 Webhook 前，请为 API 和 Worker 装配 webhookProcessor')

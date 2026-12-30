@@ -77,7 +77,7 @@ icon: Workflow
 
 如果改了 `AI_MODEL` 却没有生效，先看 `AI_MODELS_JSON` 是否仍有内容。非空清单会替代单模型设置。生产环境逐个检查最终注册的模型，只要清单里还留着一项 `stub`，即使没有选它作默认模型，服务也会拒绝启动。
 
-当前真实模型统一通过 OpenAI 兼容的聊天接口访问。即使把 `provider` 标为 `openai` 或 `anthropic`，所填端点也必须兼容该接口。单模型模式下，官方 DeepSeek 端点的 `deepseek-flash` 和 `deepseek-v4-pro` 有预设容量。其他端点和多模型清单应显式提供容量。校验规则见 `apps/api/src/infra/ai-env.ts`，实际适配器见 `ai.layer.ts`。
+当前真实模型统一通过 OpenAI 兼容的聊天接口访问。即使把 `provider` 标为 `openai` 或 `anthropic`，所填端点也必须兼容该接口。单模型模式下，官方 DeepSeek 端点的 `deepseek-flash` 和 `deepseek-v4-pro` 有预设容量。其他端点和多模型清单应显式提供容量。校验规则见 `apps/api/src/infra/ai/env.ts`，实际适配器见 `ai.layer.ts`。
 
 ## 能力全景
 
@@ -307,7 +307,7 @@ pnpm ai:eval --cookie "$AI_EVAL_COOKIE" --judge --json
 
 ### 三层 OTel Span
 
-`apps/api/src/infra/ai-telemetry.ts` 使用 `verluma-ai` 记录一次对话中的生成步骤和工具调用。
+`apps/api/src/infra/ai/telemetry.ts` 使用 `verluma-ai` 记录一次对话中的生成步骤和工具调用。
 
 ```text
 ai.generate        # 一次完整生成（含多步）

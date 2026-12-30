@@ -10,7 +10,7 @@ import { afterAll, beforeAll } from 'vitest'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { buildPrincipalCacheKey, RedisService } from '#infra/redis.layer'
-import { setUserDepartment, setUserDepartments } from '#shared/scope-strategy'
+import { setUserDepartment, setUserDepartments } from '#shared/data-scope/strategy'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { redisLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
@@ -19,17 +19,17 @@ import { departments, roleDepartments, roles, userRoles, users } from '@verluma/
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
 import { currentInstant } from './current-instant.ts'
-import { authorizeAction } from './data-scope.ts'
-import { appError, type AppError } from './errors.ts'
-import { loadPrincipalFromDb } from './principal-loader.ts'
-import { CurrentRequestContext, type RequestContext } from './request-context.ts'
+import { authorizeAction } from './data-scope/access.ts'
 import {
   evaluateGrantAuthority,
   explainScopeGrants,
   prepareGrantActor,
   resolveActionAuthority,
   resolveDataScope,
-} from './scope-plan.ts'
+} from './data-scope/plan.ts'
+import { appError, type AppError } from './errors.ts'
+import { loadPrincipalFromDb } from './principal-loader.ts'
+import { CurrentRequestContext, type RequestContext } from './request-context.ts'
 
 const MEMBER_USER_ID = SEED_IDS.userMember
 

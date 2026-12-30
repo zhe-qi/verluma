@@ -15,11 +15,7 @@ import {
   assertCanManageTargetUser,
   assertDataScopeAccess,
   type AuthenticatedUser,
-} from '#shared/data-scope'
-import { appError } from '#shared/errors'
-import { hashNewPassword } from '#shared/password'
-import { loadPrincipalFromDb, reauthorizeLockedActor } from '#shared/principal-loader'
-import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+} from '#shared/data-scope/access'
 import {
   canAccessRow,
   createRowAccessCheck,
@@ -28,7 +24,11 @@ import {
   prepareGrantActor,
   resolveActionAuthority,
   resolveDataScope,
-} from '#shared/scope-plan'
+} from '#shared/data-scope/plan'
+import { appError } from '#shared/errors'
+import { hashNewPassword } from '#shared/password'
+import { loadPrincipalFromDb, reauthorizeLockedActor } from '#shared/principal-loader'
+import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
 import { requiresTwoFactor } from '#shared/two-factor-policy'
 import { GLOBAL_RESOURCE } from '@verluma/authz'

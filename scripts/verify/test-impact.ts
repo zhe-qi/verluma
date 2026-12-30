@@ -5,7 +5,7 @@ const consumers = new Map([
   ['apps/admin/src/stores/ai-assistant-store.ts', ['apps/admin/src/features/ai/assistant.test.ts']],
   ['apps/api/src/infra/auth.layer.ts', ['apps/api/src/http/plugins/auth.plugin.test.ts']],
   [
-    'apps/api/src/shared/scope-strategy.ts',
+    'apps/api/src/shared/data-scope/strategy.ts',
     [features + 'departments/user-query-cost.test.ts', features + 'ai/service.test.ts'],
   ],
   [
@@ -29,7 +29,7 @@ const consumers = new Map([
       features + 'ai/eval.test.ts',
       features + 'ai/service.test.ts',
       'apps/api/src/http/plugins/ai.plugin.test.ts',
-      'apps/api/src/infra/ai-quota.test.ts',
+      'apps/api/src/infra/ai/quota.test.ts',
     ],
   ],
   // 导入服务直接执行行校验，并用结果决定真实持久化和错误工作簿。
@@ -80,7 +80,7 @@ export function impactedTests(paths: string[]) {
     // module:exports
     // Go、Rust 及协议文件不在 Vitest 模块依赖图，显式关联两种格式的闭环。
     if (
-      /^libs\/(?:csv|excelize)\/|^apps\/api\/src\/infra\/(?:spreadsheet|csv(?:\.layer)?|transfer-policy|xlsx-preflight)\.ts$/.test(
+      /^libs\/(?:csv|excelize)\/|^apps\/api\/src\/infra\/(?:spreadsheet|csv(?:\.layer)?|transfer-policy)\.ts$/.test(
         path,
       )
     ) {
@@ -106,14 +106,17 @@ export function impactedTests(paths: string[]) {
       extra.add('libs/db/src/db.test.ts')
     }
     if (
-      /^apps\/admin\/src\/(?:lib\/(?:notice-query|sse)\.ts|features\/system\/(?:notices\/(?:index|notice-form-dialog)|notifications\/notification-bell)\.tsx)$/.test(
+      /^apps\/admin\/src\/(?:(?:lib\/notice-query|app\/events\/sse)\.ts|features\/system\/(?:notices\/(?:index|notice-form-dialog)|notifications\/notification-bell)\.tsx)$/.test(
         path,
       )
     ) {
       extra.add('apps/admin/src/lib/notice-query.test.ts')
     }
-    if (path === 'apps/admin/src/lib/sse.ts' || path === 'apps/admin/src/lib/notice-query.ts') {
-      extra.add('apps/admin/src/lib/sse.test.ts')
+    if (
+      path === 'apps/admin/src/app/events/sse.ts' ||
+      path === 'apps/admin/src/lib/notice-query.ts'
+    ) {
+      extra.add('apps/admin/src/app/events/sse.test.ts')
     }
     if (/^apps\/api\/src\/infra\/(?:db\.layer|pglite-effect-adapter)\.ts$/.test(path)) {
       extra.add(features + 'imports/service.test.ts')

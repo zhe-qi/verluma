@@ -122,6 +122,14 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
   const covered = new Set<string>()
   const fallbackPaths: string[] = []
   const notes: string[] = []
+  for (const { path, status } of changes) {
+    if (status !== 'D' && /^apps\/api\/src\/features\/[^/]+\/service\.ts$/.test(path)) {
+      const test = path.replace(/\.ts$/, '.test.ts')
+      if (!existsSync(test)) {
+        notes.push(`未找到同目录服务测试 ${test}，请核对所选用例是否覆盖本次服务改动`)
+      }
+    }
+  }
   if (inputs.length !== changes.length) {
     notes.push('随源码更新的生成文件保留静态校验，按源码选择业务测试')
   }
@@ -135,7 +143,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     template &&
     (paths.some((path) => /(?:\/|\.)module\.ts$/.test(path) && !manifest.test(path)) ||
       has(
-        /^(?:scripts\/(?:template\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/config\/)/,
+        /^(?:scripts\/(?:template\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/app\/modules\/)/,
       ))
   const code = changes
     .filter((c) => /\.[cm]?[jt]sx?$/.test(c.path) && c.status !== 'D')
@@ -147,16 +155,16 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     notes.push('文档站独立安装，本次未验证其类型和构建')
   }
   const docs = has(/\.mdx?$|^llms\.txt$|component-manifest\.json$/)
-  if (has(/^scripts\/(?:mcp|codegen|dev|verify|upgrade|experiments)\//)) {
+  if (has(/^scripts\/(?:agent|context|mcp|codegen|dev|verify|upgrade|experiments)\//)) {
     steps.push(['agent:check'])
   } else {
     if (
       has(/^apps\/api\/src\/features\/.+\/(?:router|(?:ai\.)?service|queries|notifications)\.ts$/)
     ) {
-      steps.push(['exec', 'node', 'scripts/dev/agent-check.ts', '--operations-only'])
+      steps.push(['exec', 'node', 'scripts/agent/check.ts', '--operations-only'])
     }
     if (docs) {
-      steps.push(['exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only'])
+      steps.push(['exec', 'node', 'scripts/agent/check.ts', '--guides-only'])
     }
   }
   if (paths.every(isDocumentation)) {
@@ -238,7 +246,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
   if (has(manifest)) {
     for (const file of [
       'apps/api/src/features/slices.test.ts',
-      'apps/admin/src/config/module-fallbacks.test.ts',
+      'apps/admin/src/app/modules/module-fallbacks.test.ts',
     ]) {
       if (existsSync(file)) {
         addTest(file)
@@ -356,7 +364,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     }
   }
   const sharedPath =
-    /^(?:libs\/(?:authz|db|contract\/src\/(?:core|extensions))\/|apps\/api\/src\/(?:shared|infra|http|composition)\/|apps\/admin\/src\/(?:components|lib|hooks|config)\/)/
+    /^(?:libs\/(?:authz|db|contract\/src\/(?:core|extensions))\/|apps\/api\/src\/(?:shared|infra|http|composition)\/|apps\/admin\/src\/(?:app|components|lib|hooks|config)\/)/
   const shared = global || has(sharedPath)
   // 每条路径独立判断。已有其他测试不能证明未知文件也得到了覆盖。
   for (const path of paths) {
@@ -387,7 +395,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     steps.push(['test', ...[...units].sort()])
   }
   const allBrowser =
-    paths.includes(browserConfig) || has(/^apps\/admin\/src\/(?:components|lib|hooks|config)\//)
+    paths.includes(browserConfig) || has(/^apps\/admin\/src\/(?:app|components|lib|hooks|config)\//)
   if (local && quick && (browser.size || e2e.size || allBrowser)) {
     notes.push('快速验证未运行浏览器和端到端测试，去掉 --quick 可按原计划运行')
   } else if (allBrowser) {
@@ -417,27 +425,27 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     const tests: string[] = []
     if (
       has(
-        /^scripts\/(?:dev\/(?:context|agent-check|agent-eval|agent-evidence|test-env|toolchain)|verify\/(?:verify(?:-report)?|compare-tests|test-impact))\.ts$/,
+        /^scripts\/(?:context\/context|agent\/(?:check|eval|evidence)|dev\/(?:test-env|toolchain)|verify\/(?:verify(?:-report)?|compare-tests|test-impact))\.ts$/,
       )
     ) {
       tests.push('scripts/template/agent-workflow.test.mjs')
     }
-    if (has(/^scripts\/dev\/agent-check\.ts$/)) {
+    if (has(/^scripts\/agent\/check\.ts$/)) {
       tests.push('scripts/template/agent-check.test.mjs')
     }
-    if (has(/^scripts\/dev\/agent-(?:(?:eval|evidence|exams)\.ts|exam-[\w-]+\.mjs)$/)) {
+    if (has(/^scripts\/agent\/(?:(?:eval|evidence|exams)\.ts|exam-[\w-]+\.mjs)$/)) {
       tests.push('scripts/template/agent-exams.test.mjs')
     }
     if (
       has(
-        /^scripts\/(?:dev\/(?:context|operation-context|application-manifest|state-transitions)\.ts|mcp\/ts-lsp-mcp\.mjs)$/,
+        /^scripts\/(?:context\/(?:context|operation-context|application-manifest|state-transitions)\.ts|mcp\/ts-lsp-mcp\.mjs)$/,
       )
     ) {
       tests.push('scripts/template/operation-context.test.mjs')
     }
     if (
       has(
-        /^(?:scripts\/dev\/(?:context|state-transitions)\.ts|libs\/contract\/src\/enums\.ts|apps\/api\/src\/features\/(?:notices|resources|exports|imports)\/(?:logic|repo)\.ts)$/,
+        /^(?:scripts\/context\/(?:context|state-transitions)\.ts|libs\/contract\/src\/enums\.ts|apps\/api\/src\/features\/(?:notices|resources|exports|imports)\/(?:logic|repo)\.ts)$/,
       )
     ) {
       tests.push('scripts/template/state-transitions.test.mjs')
@@ -727,6 +735,12 @@ const cli = {
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
+    }
+    if (!values.json && report.rerun) {
+      const command = report.rerun
+        .map((arg) => (/^[\w./:@=-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'"))
+        .join(' ')
+      console.error('验证失败，可复跑 ' + command)
     }
     if (values.json) {
       if (report.status === 'passed' && report.unitResults?.skippedFiles.length) {

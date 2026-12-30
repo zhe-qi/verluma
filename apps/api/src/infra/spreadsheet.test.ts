@@ -1,7 +1,4 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 
 import { Effect, Layer, ManagedRuntime } from 'effect'
@@ -13,10 +10,9 @@ import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { storageLayerStub } from '#testing/stubs/storage.stub'
 
 import { CsvService } from './csv.ts'
-import { readSpreadsheet, spreadsheetTemplate } from './spreadsheet.ts'
+import { readSpreadsheet, spreadsheetTemplate, writePagedSpreadsheet } from './spreadsheet.ts'
 import { StorageService } from './storage.layer.ts'
 import { transferPolicy } from './transfer-policy.ts'
-import { preflightXlsx } from './xlsx-preflight.ts'
 
 const dbLayer = Layer.unwrap(
   Effect.acquireRelease(
@@ -68,6 +64,16 @@ async function overlappingWorkbook() {
   return zip
 }
 
+function columnWidths(buffer: Uint8Array) {
+  const sheet = strFromU8(unzipSync(buffer)[sheetPath]!)
+  return Array.from(sheet.matchAll(/<col\b[^>]*>/gu), ([tag]) => ({
+    index: Number(/\bmin="(\d+)"/u.exec(tag)?.[1]),
+    width: Number(/\bwidth="([^"]+)"/u.exec(tag)?.[1]),
+  }))
+    .sort((a, b) => a.index - b.index)
+    .map((column) => column.width)
+}
+
 function encodeFixture({
   headers,
   rows,
@@ -96,36 +102,6 @@ function encodeFixture({
     }),
   )
 }
-async function checkCoordinates({
-  buffer,
-  maxRows,
-  maxColumns = 64,
-}: {
-  buffer: Uint8Array
-  maxRows: number
-  maxColumns?: number
-}) {
-  const dir = await mkdtemp(join(tmpdir(), 'bounds-'))
-  try {
-    const path = join(dir, 'sheet.xlsx')
-    await writeFile(path, buffer, { mode: 0o600 })
-    const file = await open(path, 'r')
-    try {
-      await preflightXlsx(file, buffer.byteLength, new AbortController().signal, {
-        maxRows,
-        maxColumns,
-        maxUnzipBytes: 20 * 1024 * 1024,
-        maxCells: 8000000,
-        maxSheets: 64,
-      })
-    } finally {
-      await file.close()
-    }
-  } finally {
-    await rm(dir, { force: true, recursive: true })
-  }
-}
-
 function decodeFixture({
   buffer,
   filename,
@@ -245,14 +221,47 @@ describe('流式表格适配', () => {
       headers: ['短', '数据', '很长'.repeat(15)],
       rows: [['a', '中𠮷'.repeat(4), '']],
     })
-    const sheet = strFromU8(unzipSync(buffer)['xl/worksheets/sheet1.xml']!)
-    const widths = Array.from(sheet.matchAll(/<col\b[^>]*>/gu), ([tag]) => ({
-      index: Number(/\bmin="(\d+)"/u.exec(tag)?.[1]),
-      width: Number(/\bwidth="([^"]+)"/u.exec(tag)?.[1]),
-    }))
-      .sort((a, b) => a.index - b.index)
-      .map((column) => column.width)
-    expect(widths).toEqual([12, 18, 48])
+    expect(columnWidths(buffer)).toEqual([12, 18, 48])
+  })
+
+  it('数组按前 100 行的显示宽度采样，第 101 行仅参与写入', async () => {
+    const rows = Array.from({ length: 99 }, () => ['', '', '', ''])
+    rows.push(['e\u0301'.repeat(12), '👩‍💻'.repeat(7), '👍🏽'.repeat(8), '🇨🇳'.repeat(9)])
+    rows.push(Array.from({ length: 4 }, () => '中'.repeat(30)))
+    const buffer = await encodeFixture({ headers: ['组合', '职业', '肤色', '旗帜'], rows })
+    expect(columnWidths(buffer)).toEqual([14, 16, 18, 20])
+    expect(strFromU8(unzipSync(buffer)[sheetPath]!)).toContain('r="A102"')
+  })
+
+  it('分页导出只按表头估宽，完整写入各页', async () => {
+    const chunks: Uint8Array[] = []
+    const pages = [[['中'.repeat(30), '第 1 页']], [['下一行', '第 2 页']]]
+    await runtime.runPromise(
+      Effect.gen(function* () {
+        const storage = yield* StorageService
+        const policy = yield* transferPolicy('users')
+        const file = yield* writePagedSpreadsheet(
+          {
+            format: 'xlsx',
+            name: '分页',
+            objectKey: 'exports/paged-width',
+            headers: ['短', '👩🏽‍💻'.repeat(6)],
+            policy,
+          },
+          () => Effect.succeed(pages.shift() ?? []),
+        )
+        yield* storage.downloadTo({
+          ...file,
+          maxBytes: policy.maxOutputBytes,
+          write: async (chunk) => {
+            chunks.push(chunk)
+          },
+        })
+      }),
+    )
+    const buffer = Buffer.concat(chunks)
+    expect(columnWidths(buffer)).toEqual([12, 14])
+    expect(strFromU8(unzipSync(buffer)[sheetPath]!)).toContain('第 2 页')
   })
 
   it('CSV 解析支持 UTF-8 BOM、引号逗号、转义引号与 CRLF/LF 混合换行', async () => {
@@ -531,6 +540,10 @@ describe('流式表格适配', () => {
 
   it.each([
     ['DOCTYPE', sheetPath, '<!DOCTYPE worksheet><worksheet/>'],
+    ['多根', sheetPath, '<worksheet/><worksheet/>'],
+    ['未声明前缀', sheetPath, '<w:worksheet/>'],
+    ['重复属性', sheetPath, '<worksheet a="1" a="2"/>'],
+    ['相同展开属性名', sheetPath, '<worksheet xmlns:p="u" xmlns:q="u" p:x="1" q:x="2"/>'],
     [
       '重叠行号',
       sheetPath,
@@ -587,12 +600,11 @@ describe('流式表格适配', () => {
   )
 
   it('xlsx 稀疏超大行在读取前即以 422 拒绝，避免按最大行分配巨量数组', async () => {
-    const buffer = await buildSparseXlsx('A100')
+    const buffer = await buildSparseXlsx('A1048577')
     await expect(
-      checkCoordinates({
+      decodeFixture({
         buffer,
-
-        maxRows: 50,
+        filename: 'sparse-rows.xlsx',
       }),
     ).rejects.toMatchObject({
       code: 'UNPROCESSABLE_ENTITY',
@@ -638,15 +650,14 @@ describe('流式表格适配', () => {
     delete source['xl/worksheets/sheet1.xml']
     source['xl/worksheets/sheet1.part'] = strToU8(
       '<?xml version="1.0"?>' +
-        ' '.repeat(1500) +
+        ' '.repeat(70000) +
         "<w:worksheet xmlns:w='http://schemas.openxmlformats.org/spreadsheetml/2006/main'>" +
-        "<w:sheetData><w:row r = '8'><w:c r='A8'/></w:row></w:sheetData></w:worksheet>",
+        "<w:sheetData><w:row r = '1048577'><w:c r='A1048577'/></w:row></w:sheetData></w:worksheet>",
     )
     await expect(
-      checkCoordinates({
+      decodeFixture({
         buffer: zipSync(source, { level: 0 }),
-
-        maxRows: 5,
+        filename: 'relocated.xlsx',
       }),
     ).rejects.toMatchObject({
       code: 'UNPROCESSABLE_ENTITY',
@@ -666,14 +677,15 @@ describe('流式表格适配', () => {
   })
 
   it.each([
-    ['显式维度', "<dimension ref = 'A1:A8'/>", '数据行数'],
-    ['单独的行号', '<sheetData><row r="8"/></sheetData>', '数据行数'],
+    ['显式维度', "<dimension ref = 'A1:A1048577'/>", '数据行数'],
+    ['单独的行号', '<sheetData><row r="1048577"/></sheetData>', '数据行数'],
     ['单元格行号', '<sheetData><row r="1"><c r="A8"/></row></sheetData>', '数据行数'],
     ['单元格列号', '<sheetData><row r="1"><c r="C1"/></row></sheetData>', '列数'],
     ['限额内的重复列', '<sheetData><row><c r="A1"/><c r="A1"/></row></sheetData>', '列数'],
     ['限额内的逆序列', '<sheetData><row><c r="B1"/><c r="A1"/></row></sheetData>', '列数'],
     ['限额内的错位行', '<sheetData><row><c r="A2"/></row></sheetData>', '数据行数'],
-    ['无坐标的物理行', '<sheetData>' + '<row/>'.repeat(8) + '</sheetData>', '数据行数'],
+    ['无坐标的物理行', '<sheetData><row r="1048576"/><row/></sheetData>', '数据行数'],
+    ['无坐标的物理列', '<sheetData><row><c/><c/><c/></row></sheetData>', '列数'],
     [
       '重复坐标的物理列',
       "<sheetData><row><c r='A1'/><c r='A1'/><c r='A1'/></row></sheetData>",
@@ -682,10 +694,9 @@ describe('流式表格适配', () => {
   ])('展开前校验 %s', async (_name, body, message) => {
     const xml = '<worksheet>' + body + '</worksheet>'
     await expect(
-      checkCoordinates({
-        buffer: zipSync({ 'xl/worksheets/sheet1.xml': strToU8(xml) }),
-
-        maxRows: 5,
+      decodeFixture({
+        buffer: zipSync({ [sheetPath]: strToU8(xml) }),
+        filename: 'bounds.xlsx',
         maxColumns: 2,
       }),
     ).rejects.toMatchObject({

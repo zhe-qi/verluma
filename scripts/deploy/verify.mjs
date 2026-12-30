@@ -30,6 +30,8 @@ const { values } = parseArgs({
     storage: { type: 'string' },
     'api-image': { type: 'string', default: 'verluma-api:ci' },
     'admin-image': { type: 'string', default: 'verluma-admin:ci' },
+    'upgrade-api-image': { type: 'string' },
+    'upgrade-admin-image': { type: 'string' },
     offline: { type: 'boolean' },
     split: { type: 'boolean' },
     plan: { type: 'boolean' },
@@ -41,8 +43,17 @@ const { values } = parseArgs({
 })
 const selected = deployment(values)
 const browserCheck = join(import.meta.dirname, '../../apps/api/dev/deployment-check.mjs')
-if (values.browser && !existsSync(browserCheck)) {
-  throw new Error('浏览器验收需要审批、部门、导入导出及运维模块')
+const targetApi = values['upgrade-api-image']
+const targetAdmin = values['upgrade-admin-image']
+if (targetApi !== undefined || targetAdmin !== undefined) {
+  if (!targetApi || !targetAdmin || !values.recovery || values.offline || values.plan) {
+    throw new Error(
+      '请在联网 --recovery 演练中同时指定 --upgrade-api-image 和 --upgrade-admin-image',
+    )
+  }
+  if (targetApi === values['api-image'] && targetAdmin === values['admin-image']) {
+    throw new Error('目标镜像引用未变，同版演练请省略升级镜像参数')
+  }
 }
 const timings = {}
 const clock = performance.now()
@@ -62,7 +73,7 @@ const run = (...args) => {
 const read = (dir) => parseEnv(readFileSync(join(dir, 'deploy.env'), 'utf8'))
 const projects = []
 let passed = false
-let originalObject
+let originalData
 const selection = [
   '--state',
   selected.state,
@@ -201,7 +212,7 @@ function startExternal(project, initial) {
   docker(['start', external])
 }
 
-function probe(project, initial) {
+function probe(project, initial, upgraded = false) {
   const service = (name) =>
     docker([
       'ps',
@@ -213,6 +224,18 @@ function probe(project, initial) {
     ])
   const api = service('api')
   assert.ok(api)
+  const apiImage = upgraded ? targetApi : values['api-image']
+  const adminImage = upgraded ? targetAdmin : values['admin-image']
+  const assertImage = (container, ref) =>
+    assert.equal(
+      docker(['inspect', '--format', '{{.Image}}', container]),
+      docker(['image', 'inspect', '--format', '{{.Id}}', ref]),
+    )
+  assertImage(api, apiImage)
+  assertImage(service('admin'), adminImage)
+  if (selected.split) {
+    assertImage(service('worker'), apiImage)
+  }
   if (values.offline) {
     assert.equal(
       docker(['network', 'inspect', '--format', '{{.Internal}}', project + '_default']),
@@ -268,13 +291,18 @@ function probe(project, initial) {
     assert.equal((await fetch('http://localhost:3000/readyz')).status,200)
     assert.equal((await (await fetch('http://localhost:3000/api/auth/captcha/challenge')).json()).provider, 'cap')
     const db=postgres(env.DATABASE_URL,{max:1})
+    let admin
     try {
       const [roles]=await db.unsafe("select current_user, rolsuper,rolbypassrls,has_schema_privilege(current_user,'public','create') as ddl,has_database_privilege(current_user,'hatchet','connect') as engine from pg_roles where rolname=current_user")
       assert.equal(roles.current_user,'verluma_app')
       assert.equal(roles.rolsuper || roles.rolbypassrls || roles.ddl || roles.engine,false)
       assert.ok((await db.unsafe('select name, hash from drizzle.__drizzle_migrations')).length > 0)
       await assert.rejects(db.unsafe('update drizzle.__drizzle_migrations set hash=hash where false'), {code:'42501'})
-      assert.deepEqual((await db.unsafe('select username from "user"')).map(r=>r.username),['admin'])
+      // 初始管理员 ID 固定，同时比较实际建库时生成的时间，避免误认重新播种的空库。
+      const users=await db.unsafe('select id, username, created_at from "user"')
+      assert.deepEqual(users.map(r=>r.username),['admin'])
+      admin=users[0]
+      assert.ok(admin.id && admin.created_at)
       await db.unsafe('select 1 from state_entries limit 1')
     } finally { await db.end() }
     const s3 = new S3Client({region:env.S3_REGION,endpoint:env.S3_ENDPOINT,forcePathStyle:true,
@@ -309,7 +337,7 @@ function probe(project, initial) {
     const url=await getSignedUrl(s3,new GetObjectCommand({...key,VersionId}),{expiresIn:120})
     assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()),body)
     s3.destroy()
-    process.stdout.write(JSON.stringify({VersionId,ETag}))
+    process.stdout.write(JSON.stringify({admin,VersionId,ETag}))
   `
   const response = execFileSync(
     'docker',
@@ -317,9 +345,9 @@ function probe(project, initial) {
     { input: check, encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] },
   )
   if (initial) {
-    originalObject = JSON.parse(response)
+    originalData = JSON.parse(response)
   } else {
-    assert.deepEqual(JSON.parse(response), originalObject)
+    assert.deepEqual(JSON.parse(response), originalData)
   }
   if (selected.split) {
     const worker = service('worker')
@@ -538,6 +566,9 @@ try {
   }
   if (!values.plan) {
     certificates()
+    if (values.browser) {
+      appendFileSync(join(site, 'runtime.env'), 'AUTH_2FA_POLICY=super-admin\n')
+    }
   }
   const file = join(site, 'deploy.env')
   if (values.offline) {
@@ -607,8 +638,27 @@ try {
     assert.equal(installation(site).status, 'installed')
     probe(PROJECT, true)
     if (values.recovery) {
+      const previous = installation(site)
+      const original = read(site)
+      if (targetApi) {
+        const id = (image) => docker(['image', 'inspect', '--format', '{{.Id}}', image])
+        const apiChanged = id(targetApi) !== previous.images[values['api-image']]
+        const adminChanged = id(targetAdmin) !== previous.images[values['admin-image']]
+        console.log(apiChanged || adminChanged ? '升级镜像 ID 变化' : '仅标签变化，镜像 ID 相同', {
+          apiChanged,
+          adminChanged,
+        })
+        writeFileSync(
+          file,
+          readFileSync(file, 'utf8')
+            .replace(/^API_IMAGE=.*$/m, () => "API_IMAGE='" + targetApi + "'")
+            .replace(/^ADMIN_IMAGE=.*$/m, () => "ADMIN_IMAGE='" + targetAdmin + "'"),
+        )
+        rejects(['start', site], /服务镜像与安装记录不符/)
+        rejects(['status', site], /服务镜像与安装记录不符/)
+      }
       docker(['rm', '-f', PROJECT + '-proxy'])
-      // 只在本次空卷演练同版升级路径及冷回滚，独立的 WAL/PITR 验收须由现场执行。
+      // 只在本次空卷演练升级及冷回滚，独立的 WAL/PITR 验收须由现场执行。
       if (!local) {
         saveExternal(PROJECT)
       }
@@ -619,22 +669,39 @@ try {
         '--pitr-ready',
         ...(local ? [] : ['--external-snapshot', 'external.tar']),
       ]
+      rejects(['upgrade', site, backup], /请先验证 PITR/)
+      if (!local) {
+        rejects(['upgrade', site, backup, '--pitr-ready'], /外部快照编号/)
+      }
+      assert.ok(!existsSync(backup))
+      assert.deepEqual(installation(site), previous)
       if (values.faults) {
         failLaunch(site, upgrade)
         failRestore()
       } else {
         run(...upgrade)
         assert.equal(installation(site).status, 'installed')
-        probe(PROJECT, false)
+        run('status', site)
+        probe(PROJECT, false, Boolean(targetApi))
         docker(['rm', '-f', PROJECT + '-proxy'])
         run('stop', site)
         assertStopped(PROJECT)
       }
-      run('restore', copy, backup)
-      projects.push(read(copy).PROJECT)
-      assert.equal(installation(copy).status, 'installed')
+      try {
+        run('restore', copy, backup)
+      } finally {
+        if (existsSync(join(copy, 'deploy.env'))) {
+          const restored = read(copy).PROJECT
+          assert.notEqual(restored, PROJECT)
+          projects.push(restored)
+        }
+      }
+      assert.deepEqual(installation(copy), previous)
       run('start', copy)
+      assert.equal(read(copy).API_IMAGE, original.API_IMAGE)
+      assert.equal(read(copy).ADMIN_IMAGE, original.ADMIN_IMAGE)
       probe(read(copy).PROJECT, false)
+      console.log('新卷已启动原版，管理员 ID 和创建时间、对象版本、ETag 与内容一致')
     }
     if (values.browser) {
       const started = performance.now()

@@ -15,6 +15,7 @@ export const webhooksComments = [
       status: '消费处理状态',
       attempts: '累计投递/重试次数',
       lastError: '最近一次消费失败原因',
+      failureRetryable: '本次失败是否允许自动重试，仅失败状态下的明确许可生效',
       receivedAt: '首次验签落库时间（UTC）',
       processingStartedAt: '最近一次抢占开始消费时间（UTC，用于僵尸任务超时判定）',
       processedAt: '最终消费完成时间（UTC）',

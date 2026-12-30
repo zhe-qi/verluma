@@ -17,8 +17,8 @@ import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { appError } from '#shared/errors'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
   type AiToolProjectionSourceSchema,

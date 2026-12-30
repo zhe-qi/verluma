@@ -1,7 +1,7 @@
+import { normalizeTabKey } from '@/app/routing/route-tabs'
 import { evaluateUserPermission } from '@/components/can'
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
-import { normalizeTabKey } from '@/lib/route-tabs'
 import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { isSigningOut, useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'

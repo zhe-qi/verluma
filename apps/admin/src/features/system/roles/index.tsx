@@ -1,3 +1,8 @@
+import { approvalPermissionMessages } from '@/app/modules/approvals.gen'
+import {
+  useDepartmentOptions,
+  installed as departmentsInstalled,
+} from '@/app/modules/departments.gen'
 import { canUseOptionalAction, Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -28,8 +33,6 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
-import { approvalPermissionMessages } from '@/config/approvals.gen'
-import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'

@@ -117,6 +117,31 @@ describe('真实工作簿', () => {
     ])
   })
 
+  it('自动列宽的样本跨多个小帧传输，只对正式数据计费，显式列和空表可混用', async () => {
+    const columns = [{ header: '自动' }, { header: '显式', width: 7.5 }]
+    const rows = Array.from({ length: 101 }, (_, i) => ['中'.repeat(200), String(i)])
+    const file = await workbook(
+      [
+        { ...sheet, columns, rows },
+        { name: '空表', columns, rows: [] },
+      ],
+      { ...options, limits: { ...limits, maxRows: 102, maxCells: 206 } },
+    )
+    const result = await Array.fromAsync(readRows(source(file), options))
+    expect(result.flatMap((b) => b.rows.map((r) => r.fields))).toEqual([['自动', '显式'], ...rows])
+  })
+
+  it('未选中的第二表也计入预检，两个入口都在首批返回前拒绝', async () => {
+    const file = await workbook([
+      { ...sheet, rows: [] },
+      { ...sheet, name: '附表' },
+    ])
+    const settings = { ...options, limits: { ...limits, maxCells: 11 } }
+    const expected = { code: 'LIMIT_EXCEEDED', reason: 'WORKBOOK_CELLS' }
+    await expect(inspectWorkbook(source(file), settings)).rejects.toMatchObject(expected)
+    await expect(readRows(source(file), settings).next()).rejects.toMatchObject(expected)
+  })
+
   it('超目标单行独占一批，32767 个 UTF-16 单元和 253 个换行可回读', async () => {
     const text = '中' + '👋'.repeat(16383)
     const lines = '\n'.repeat(253)
@@ -241,6 +266,9 @@ describe('帧验证', () => {
     binaryFrame(255),
     binaryFrame(tag.ack, Buffer.of(1)),
     binaryFrame(tag.error, Buffer.of(255)),
+    binaryFrame(tag.error, Buffer.from('{"code":"FILE_INVALID","reason":"越界原文"}')),
+    binaryFrame(tag.error, Buffer.from('{"code":"IO_ERROR","reason":"ZIP_INVALID"}')),
+    binaryFrame(tag.error, Buffer.from('{"code":"LIMIT_EXCEEDED","reason":"ROWS"}')),
   ])('拒绝截断、超限、错误类型、非空 ACK 和非法 UTF-8 %i', async (data) => {
     await expect(Array.fromAsync(frames(source(data), 65536))).rejects.toMatchObject({
       code: 'PROTOCOL_ERROR',
@@ -385,7 +413,7 @@ describe('资源回收', () => {
 
 describe('独立进程的协议失败', () => {
   it.each([
-    ['版本错位', 'send(2,{...hello,version:2})', 'PROTOCOL_ERROR'],
+    ['拒绝不执行预检的旧程序', 'send(2,{...hello,version:1})', 'PROTOCOL_ERROR'],
     ['进程异常退出', 'process.exit(3)', 'PROCESS_CRASHED'],
     ['标准错误超限', 'process.stderr.write(Buffer.alloc(65537))', 'PROCESS_CRASHED'],
     ['截断', 'process.stdout.write(Buffer.of(4,0,0,0,5));process.exit(0)', 'PROTOCOL_ERROR'],

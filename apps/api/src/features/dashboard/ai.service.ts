@@ -3,10 +3,10 @@ import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
 import { currentInstant } from '#shared/current-instant'
-import { toAuthzPrincipalSlice } from '#shared/data-scope'
+import { toAuthzPrincipalSlice } from '#shared/data-scope/access'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { isPermission } from '@verluma/contract/permissions'
 

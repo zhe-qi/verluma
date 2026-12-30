@@ -11,8 +11,8 @@ import {
   type AiCapabilityContribution,
   type AiJson,
   type AiPageForm,
-} from '#shared/ai-capability-types'
-import { updatePreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
+} from '#shared/ai/capability-types'
+import { updatePreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import { appError, type AppError } from '#shared/errors'
 import { parseConfiguredRetentionDays } from '#shared/log-retention'
 import { CurrentActor } from '#shared/request-context'

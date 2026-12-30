@@ -4,7 +4,7 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import { UPLOAD_MAX_MB_PARAM_KEY } from '#shared/upload-limit'
 import { escapeLike, type ListResourcesInput } from '@verluma/contract'

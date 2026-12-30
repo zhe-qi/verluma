@@ -138,8 +138,17 @@ describe('注册表同步', () => {
       "import { contract as templateProbe_admin } from './domains/acceptance/template-probe/admin.ts'",
     )
     expect(domains).toContain("export * from './domains/acceptance/template-probe/schema.ts'")
-    expect(domains).toMatch(
-      /export const adminContract = \{\n  templateProbe: templateProbe_admin,\n  auditLogs: auditLogs_admin,\n\}\nexport type AdminContract = typeof adminContract/,
+    expect(domains).toContain(
+      [
+        'export type AdminContract = {',
+        '  templateProbe: typeof templateProbe_admin,',
+        '  auditLogs: typeof auditLogs_admin,',
+        '}',
+        'export const adminContract: AdminContract = {',
+        '  templateProbe: templateProbe_admin,',
+        '  auditLogs: auditLogs_admin,',
+        '}',
+      ].join('\n'),
     )
     expect(domains).toMatch(/export const clientContract[\s\S]*export const publicContract/)
     expect(domains).toContain('export const CONTRACT_ROUTERS = {')
@@ -185,7 +194,8 @@ describe('注册表同步', () => {
       read(routersOutput),
       read(tasksOutput),
     ])
-    expect(domains).toContain('export const clientContract = {}')
+    expect(domains).toContain('export type ClientContract = {}')
+    expect(domains).toContain('export const clientContract: ClientContract = {}')
     expect(routers).toContain('client: clientImpl.router({})')
     expect(routers).toContain('public: publicImpl.router({})')
     expect(tasks).toContain('return [] as const')
@@ -582,7 +592,7 @@ describe('助手能力注册门禁', () => {
     ])
   })
 
-  const crud = `import { defineCrudAi } from '#shared/ai-crud'
+  const crud = `import { defineCrudAi } from '#shared/ai/crud'
     import { adminContract } from '@verluma/contract'
     export const createAiCapabilities = defineCrudAi({
       pathname: '/system/dicts', title: '字典', permission: 'dict:read',
@@ -621,7 +631,7 @@ describe('助手能力注册门禁', () => {
     ['dicts.get', 'users.get', '本切片'],
     ['read: findById', 'read: findById, stepUp: "always"', 'stepUp'],
     ['execute: list', 'execute: list, external: true', 'external'],
-    ['#shared/ai-crud', './custom.ts', 'defineCrudAi'],
+    ['#shared/ai/crud', './custom.ts', 'defineCrudAi'],
   ])('拒绝违规 CRUD 声明 %s → %s', async (from, to, reason) => {
     await addProvider('ai')
     await addFile(pagePath, crud.replace(from, to))
@@ -766,9 +776,9 @@ describe('助手能力注册门禁', () => {
 
   it('撤掉字典适配后仅保留独立外部查询，交接路由和前端入口一并撤下', async () => {
     const external = 'apps/api/src/composition/external.gen.ts'
-    const frontend = 'apps/admin/src/config/external.gen.ts'
-    await addBinding('apps/admin/src/config/external')
-    await addBinding('apps/admin/src/config/external-notices')
+    const frontend = 'apps/admin/src/app/modules/external.gen.ts'
+    await addBinding('apps/admin/src/app/modules/external')
+    await addBinding('apps/admin/src/app/modules/external-notices')
     await addFile(
       agentPath,
       query("external: true, resource: 'dict_type', externalAdapter: 'external-dicts'"),
@@ -779,7 +789,7 @@ describe('助手能力注册门禁', () => {
         .replace("'dict:read'", "'item:read'")
         .replace("'lookup'", "'lookupItem'"),
     )
-    const noticeFrontend = 'apps/admin/src/config/external-notices.gen.ts'
+    const noticeFrontend = 'apps/admin/src/app/modules/external-notices.gen.ts'
     await addSlice('external-notices', ['admin'])
     await addFile(
       featuresPath + '/external-notices/module.ts',
@@ -886,7 +896,7 @@ describe('注册表源文件校验', () => {
   })
 
   it('打印模块共享 JSON 输入并通过 HTTP 提供 PDF，不生成空的 RPC 路由', async () => {
-    await addBinding('apps/admin/src/config/printing')
+    await addBinding('apps/admin/src/app/modules/printing')
     await addSlice('printing', [], [])
     await addFile(
       featuresPath + '/printing/module.ts',
@@ -897,7 +907,7 @@ describe('注册表源文件校验', () => {
     await syncRegistries({ rootDir })
     expect(await read(domainsOutput)).toContain('./domains/printing/schema.ts')
     expect(await read(routersOutput)).not.toContain('printing')
-    expect(await read('apps/admin/src/config/printing.gen.ts')).toContain('printing.installed')
+    expect(await read('apps/admin/src/app/modules/printing.gen.ts')).toContain('printing.installed')
   })
 
   it('分别报告缺少 schema.ts 和作用域文件', async () => {
@@ -1002,7 +1012,7 @@ describe('注册表源文件校验', () => {
 })
 
 describe('模块声明驱动的静态入口', () => {
-  const admin = 'apps/admin/src/config/preview'
+  const admin = 'apps/admin/src/app/modules/preview'
   const contract = 'libs/contract/src/extensions/document-audit'
   const module = featuresPath + '/documents/module.ts'
 
@@ -1058,7 +1068,7 @@ describe('模块声明驱动的静态入口', () => {
       rm(join(rootDir, admin + '.installed.ts')),
       rm(join(rootDir, contract + '.installed.ts')),
       rm(join(rootDir, contract + '.absent.ts')),
-      addFile('apps/admin/src/config/local.gen.ts', '// 私有文件'),
+      addFile('apps/admin/src/app/modules/local.gen.ts', '// 私有文件'),
     ])
     expect((await syncRegistries({ rootDir, check: true })).driftedFiles).toContain(
       contract + '.gen.ts',
@@ -1069,7 +1079,7 @@ describe('模块声明驱动的静态入口', () => {
     expect(await read(outputPaths[7]!)).not.toContain('documents')
     expect(await read(admin + '.gen.ts')).toContain('./preview.absent.ts')
     await expect(read(contract + '.gen.ts')).rejects.toMatchObject({ code: 'ENOENT' })
-    expect(await read('apps/admin/src/config/local.gen.ts')).toBe('// 私有文件')
+    expect(await read('apps/admin/src/app/modules/local.gen.ts')).toBe('// 私有文件')
     expect((await syncRegistries({ rootDir })).changedFiles).toEqual([])
   })
 

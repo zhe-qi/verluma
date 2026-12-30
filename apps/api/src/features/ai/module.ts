@@ -2,9 +2,9 @@ import process from 'node:process'
 
 import { Effect, Layer } from 'effect'
 
-import { AiEnvService, parseAiEnv } from '#infra/ai-env'
-import { AiService } from '#infra/ai.layer'
-import { AiCapabilityRegistry, createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiService } from '#infra/ai/ai.layer'
+import { AiEnvService, parseAiEnv } from '#infra/ai/env'
+import { AiCapabilityRegistry, createAiCapabilityRegistry } from '#shared/ai/capabilities'
 import type { ModuleManifest } from '#shared/module-manifest'
 
 import { createFeatureAiCapabilities } from '../../composition/ai-capabilities.gen.ts'
@@ -29,8 +29,8 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     'apps/admin/src/components/ui/{bubble,input-group,item,message-scroller,message,trace,dropdown-menu-radio}.tsx',
     'apps/api/src/http/ai-*.ts',
     'apps/api/src/http/plugins/ai.plugin*.ts',
-    'apps/api/src/shared/ai-*.ts',
-    'apps/api/src/infra/ai*.ts',
+    'apps/api/src/shared/ai/**',
+    'apps/api/src/infra/ai/**',
     'apps/admin/src/features/ai/**',
     'apps/admin/src/features/ai-audit/**',
     'apps/admin/src/components/ai-elements/**',

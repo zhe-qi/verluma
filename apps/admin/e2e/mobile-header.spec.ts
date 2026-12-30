@@ -36,7 +36,7 @@ test('移动端从顶栏菜单打开搜索、消息、主题、账户和语言�
   const github = header.getByRole('link', { name: 'GitHub', exact: true })
   const showProposals =
     process.env.VITE_AGENT_WRITES === 'true' &&
-    existsSync(new URL('../src/config/proposals.installed.ts', import.meta.url))
+    existsSync(new URL('../src/app/modules/proposals.installed.ts', import.meta.url))
   await expect(header.getByRole('button', { name: '切换侧边栏', exact: true })).toBeVisible()
   await expect(header.getByRole('button', { name: '受控操作', exact: true })).toHaveCount(
     showProposals ? 1 : 0,

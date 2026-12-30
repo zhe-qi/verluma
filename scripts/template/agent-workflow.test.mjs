@@ -9,7 +9,7 @@ import { beforeAll, expect, it } from 'vitest'
 
 import { readDomainIndex } from '@verluma/registry-plugin'
 
-import { checkDocumentLinks, checkRootGuide } from '../dev/agent-check.ts'
+import { checkDocumentLinks, checkRootGuide } from '../agent/check.ts'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { trustReport } from '../dev/toolchain.ts'
 import { readUnitSummary } from '../verify/verify-report.ts'
@@ -23,7 +23,7 @@ function run(script, ...args) {
     execFileSync(
       process.execPath,
       [
-        script === 'verify' ? 'scripts/verify/verify.ts' : 'scripts/dev/' + script + '.ts',
+        script === 'agent-eval' ? 'scripts/agent/eval.ts' : `scripts/${script}/${script}.ts`,
         ...args,
         '--json',
       ],
@@ -392,6 +392,13 @@ it('跨领域的设置、复验和导航改动保留专用浏览器用例', () =
   )
 })
 
+it('服务缺少同目录专测时保留领域选测并提示复核', () => {
+  const report = plan('apps/api/src/features/notices/service.ts')
+  expect(report.notes.join('\n')).toContain('apps/api/src/features/notices/service.test.ts')
+  expect(report.steps.flat()).toContain('apps/api/src/features/notices/publish-errors.test.ts')
+  expect(plan('apps/api/src/features/users/service.ts').notes.join('\n')).not.toContain('服务测试')
+})
+
 it('无效参数、路径或基线在 stdout 留下可解析的失败阶段', () => {
   for (const [phase, ...args] of [
     ['arguments', '--unknown'],
@@ -623,7 +630,7 @@ it('领域索引包含权限、真实测试与共用任务中心，支持路由�
 
 it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运行指引检查', () => {
   expect(run('verify', '--plan', 'docs/ai-workflow.md')).toMatchObject({
-    steps: [['exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only']],
+    steps: [['exec', 'node', 'scripts/agent/check.ts', '--guides-only']],
     completed: 0,
     status: 'planned',
   })
@@ -672,7 +679,7 @@ it('合并路径时保留独立验证，未归属的代码回退全量，升级�
     'scripts/upgrade/upgrade-patch.ts',
     'scripts/codegen/rename.ts',
     'scripts/splinter.sql',
-    'scripts/dev/operation-context.ts',
+    'scripts/context/operation-context.ts',
     'scripts/verify/compare-tests.ts',
   )
   expect(tooling.steps.flat()).toEqual(
@@ -688,7 +695,7 @@ it('合并路径时保留独立验证，未归属的代码回退全量，升级�
   expect(service.steps).toContainEqual([
     'exec',
     'node',
-    'scripts/dev/agent-check.ts',
+    'scripts/agent/check.ts',
     '--operations-only',
   ])
   expect(plan('apps/api/src/features/imports/repo.ts').steps.flat()).toContain(
@@ -772,7 +779,7 @@ it('业务源文件随附的生成产物保留校验，不扩大到全仓测试'
     generated,
     'apps/api/src/composition/routers.gen.ts',
     'libs/db/src/schema/schema.gen.ts',
-    'apps/admin/src/config/approvals.gen.ts',
+    'apps/admin/src/app/modules/approvals.gen.ts',
     'apps/admin/src/routeTree.gen.ts',
   )
   expect(result.fallbackPaths).toEqual([])
@@ -788,7 +795,7 @@ it('业务源文件随附的生成产物保留校验，不扩大到全仓测试'
   expect(result.steps.flat()).not.toContain('test:browser')
   expect(result.steps.flat()).not.toContain('template:check')
   const remote = planVerification(
-    [source, 'apps/admin/src/config/approvals.gen.ts'].map((path) => ({ path, status: 'M' })),
+    [source, 'apps/admin/src/app/modules/approvals.gen.ts'].map((path) => ({ path, status: 'M' })),
     domainIndex,
     { local: false },
   )
@@ -917,7 +924,7 @@ const executedTests = {
 }
 
 it.each([
-  ['scope', 'apps/api/src/shared/scope-sql.test.ts'],
+  ['scope', 'apps/api/src/shared/data-scope/sql.test.ts'],
   ['role-cap', 'apps/api/src/features/roles/service.test.ts'],
   ['role-cap', 'apps/api/src/features/system-closed-loop.test.ts'],
   ['notice-push', 'apps/api/src/features/notifications/notice-visibility.test.ts'],

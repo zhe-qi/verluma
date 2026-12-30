@@ -5,7 +5,7 @@ import {
   type DataScopePrincipal,
   type TargetUserAuthority,
   type GrantTarget,
-} from '#shared/scope-plan'
+} from '#shared/data-scope/plan'
 import type { Permission, DataScopeType } from '@verluma/contract'
 
 export interface ReadFixture {

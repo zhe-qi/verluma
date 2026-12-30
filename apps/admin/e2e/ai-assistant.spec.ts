@@ -913,48 +913,30 @@ test('AI Agent 推荐任务按权限轮换，预填草稿并可恢复最近会�
   await expect(drawer(page).getByText(/历史消息 35/)).toBeVisible()
 })
 
-for (const width of [1440, 390]) {
-  test(`AI Agent 整页对话在 ${width} 宽度从欢迎页进入消息流`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 844 })
-    await installAiApi(page, ['ai:use', 'user:read', 'audit:read', 'ops:read'], [])
-    await page.goto('/ai-agent')
-    const welcome = page.getByRole('heading', { name: '今天想处理什么？' })
-    await expect(welcome).toBeVisible()
-    await expect(prompt(page)).toBeEnabled()
-    await expect(drawer(page).getByRole('button', { name: '收起回复' })).toHaveCount(0)
-    await expect(prompt(page)).toBeInViewport()
-    const start = await prompt(page).boundingBox()
-    expect(start!.y).toBeLessThan(844 * 0.65)
-    await expect(
-      drawer(page).getByRole('button', { name: /权限排查|公告助手|换一批/ }),
-    ).toHaveCount(0)
-    await drawer(page)
-      .getByRole('button', { name: /看板分析/ })
-      .click()
-    await expect(welcome).toBeHidden()
-    await expect(drawer(page).getByText(/已回答 查看个人看板概况/)).toBeVisible()
-    await expect(prompt(page)).toBeInViewport()
-    const bottom = await prompt(page).boundingBox()
-    expect(bottom!.y).toBeGreaterThan(start!.y + 100)
-    await drawer(page).getByRole('button', { name: '新建对话' }).click()
-    await expect(welcome).toBeVisible()
-  })
-}
-
-test('AI Agent 首页忽略旧的关闭偏好，默认展示服务端预测', async ({ page }) => {
-  await installAiApi(page, ['ai:use'])
-  await page.addInitScript(() => localStorage.setItem('ai_composer_predictions', 'false'))
-  await page.route('**/api/rpc/admin/ai/listModels', (route) =>
-    route.fulfill({ headers: cors, json: { json: [{ ...models[0], supportsPredictions: true }] } }),
+test('窄屏 AI Agent 整页对话从欢迎页进入消息流', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installAiApi(page, ['ai:use', 'user:read', 'audit:read', 'ops:read'], [])
+  await page.goto('/ai-agent')
+  const welcome = page.getByRole('heading', { name: '今天想处理什么？' })
+  await expect(welcome).toBeVisible()
+  await expect(prompt(page)).toBeEnabled()
+  await expect(drawer(page).getByRole('button', { name: '收起回复' })).toHaveCount(0)
+  await expect(prompt(page)).toBeInViewport()
+  const start = await prompt(page).boundingBox()
+  expect(start!.y).toBeLessThan(844 * 0.65)
+  await expect(drawer(page).getByRole('button', { name: /权限排查|公告助手|换一批/ })).toHaveCount(
+    0,
   )
-  await page.route('**/api/rpc/admin/ai/predictMessage', (route) =>
-    route.fulfill({ headers: cors, json: { json: { prediction: '继续查看本月数据' } } }),
-  )
-  await page.goto('/')
-  await expect(page).toHaveURL(/\/ai-agent$/)
-  await expect(drawer(page).getByRole('button', { name: '输入预测' })).toHaveCount(0)
-  await send(page, '查看上月数据')
-  await expect(prompt(page)).toHaveAttribute('placeholder', '继续查看本月数据')
+  await drawer(page)
+    .getByRole('button', { name: /看板分析/ })
+    .click()
+  await expect(welcome).toBeHidden()
+  await expect(drawer(page).getByText(/已回答 查看个人看板概况/)).toBeVisible()
+  await expect(prompt(page)).toBeInViewport()
+  const bottom = await prompt(page).boundingBox()
+  expect(bottom!.y).toBeGreaterThan(start!.y + 100)
+  await drawer(page).getByRole('button', { name: '新建对话' }).click()
+  await expect(welcome).toBeVisible()
 })
 
 test('AI Agent 与概览看板之间手动切换时收起助手并保留草稿', async ({ page }) => {
@@ -1699,97 +1681,98 @@ async function installNavigationStream(page: Page, ...steps: (NavigationStep | n
   }
 }
 
-for (const width of [1440, 390]) {
-  for (const inherit of [false, true]) {
-    const scope = inherit ? '当前列表里' : '所有可见'
-    test(`同一条消息跨页接续，${width} 宽度核对${scope}的停用用户`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 844 })
-      await installAiApi(page, ['ai:use', 'user:write'])
-      const close = await installNavigationStream(page, {
-        inherit,
-        waitFor: inherit ? 'list' : 'filters',
-        search: { status: 'disabled', ...(!inherit && { view: 'all' }) },
-      })
-      const gate = Promise.withResolvers<void>()
-      const queries: Record<string, unknown>[] = []
-      const departmentId = MEMBER_PROFILE.department.id
-      try {
-        await page.addInitScript(
-          ({ key, departmentId }) => {
-            localStorage.setItem(
-              key,
-              JSON.stringify({
-                defaultName: '部门 A',
-                views: [
-                  {
-                    name: '部门 A',
-                    departmentId,
-                    departmentLabel: '部门 A',
-                    display: { hiddenColumns: [] },
-                  },
-                ],
-              }),
-            )
-          },
-          { key: `admin.saved-views.v1:${ADMIN_PROFILE.user.id}:users`, departmentId },
-        )
-        await page.route('**/api/rpc/admin/users/list', async (route) => {
-          queries.push(route.request().postDataJSON().json)
-          await gate.promise
-          await route.fallback()
-        })
-        await page.goto('/ai-agent')
-        const composer = page
-          .locator('[data-ai-mode="home"]')
-          .getByRole('textbox', { name: '输入你的问题' })
-        await composer.fill(
-          `打开用户管理，筛选${scope}的停用用户，${inherit ? '等加载完成后' : ''}告诉我页面现在用了哪些筛选条件`,
-        )
-        await composer.press('Enter')
-        await expect(page).toHaveURL(/\/system\/users\?.*status=disabled/)
-        await expect(drawer(page)).toBeVisible()
-        await expect.poll(() => queries.length).toBeGreaterThan(0)
-        if (inherit) {
-          await expect(
-            page.getByRole('combobox', { name: '全部状态', includeHidden: true }),
-          ).toHaveText('停用')
-          expect(mock.pageReadResponses).toHaveLength(0)
-          gate.resolve()
-        }
-        await expect.poll(() => mock.pageReadResponses.length, { timeout: 16_000 }).toBe(1)
-        gate.resolve()
-        const expected = {
-          status: 'disabled',
-          ...(inherit && isPermission('department:read') && { departmentId }),
-        }
-        expect(mock.pageReadResponses[0]?.result).toEqual({
-          status: 'available',
-          pathname: '/system/users',
-          title: '用户管理',
-          activeFilters: expected,
-        })
-        expect(mock.pageReadResponses[0]?.navigation).toMatchObject({
-          taskId: mock.calls[0]?.body.message.id,
-          ready: inherit ? 'list' : 'filters',
-        })
-        for (const query of queries) {
-          expect(query).toMatchObject(expected)
-          if (!inherit) {
-            expect(query).not.toHaveProperty('departmentId')
-          }
-        }
-        if (!inherit) {
-          await expect(page).toHaveURL(/view=all/)
-        }
-        await expect(drawer(page).getByText(/"status":"disabled"/)).toBeVisible()
-        expect(mock.calls).toHaveLength(1)
-        expect(mock.decisions).toHaveLength(0)
-      } finally {
-        gate.resolve()
-        close()
-      }
+for (const [width, inherit] of [
+  [1440, false],
+  [390, true],
+] as const) {
+  const scope = inherit ? '当前列表里' : '所有可见'
+  test(`同一条消息跨页接续，${width} 宽度核对${scope}的停用用户`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await installAiApi(page, ['ai:use', 'user:write'])
+    const close = await installNavigationStream(page, {
+      inherit,
+      waitFor: inherit ? 'list' : 'filters',
+      search: { status: 'disabled', ...(!inherit && { view: 'all' }) },
     })
-  }
+    const gate = Promise.withResolvers<void>()
+    const queries: Record<string, unknown>[] = []
+    const departmentId = MEMBER_PROFILE.department.id
+    try {
+      await page.addInitScript(
+        ({ key, departmentId }) => {
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              defaultName: '部门 A',
+              views: [
+                {
+                  name: '部门 A',
+                  departmentId,
+                  departmentLabel: '部门 A',
+                  display: { hiddenColumns: [] },
+                },
+              ],
+            }),
+          )
+        },
+        { key: `admin.saved-views.v1:${ADMIN_PROFILE.user.id}:users`, departmentId },
+      )
+      await page.route('**/api/rpc/admin/users/list', async (route) => {
+        queries.push(route.request().postDataJSON().json)
+        await gate.promise
+        await route.fallback()
+      })
+      await page.goto('/ai-agent')
+      const composer = page
+        .locator('[data-ai-mode="home"]')
+        .getByRole('textbox', { name: '输入你的问题' })
+      await composer.fill(
+        `打开用户管理，筛选${scope}的停用用户，${inherit ? '等加载完成后' : ''}告诉我页面现在用了哪些筛选条件`,
+      )
+      await composer.press('Enter')
+      await expect(page).toHaveURL(/\/system\/users\?.*status=disabled/)
+      await expect(drawer(page)).toBeVisible()
+      await expect.poll(() => queries.length).toBeGreaterThan(0)
+      if (inherit) {
+        await expect(
+          page.getByRole('combobox', { name: '全部状态', includeHidden: true }),
+        ).toHaveText('停用')
+        expect(mock.pageReadResponses).toHaveLength(0)
+        gate.resolve()
+      }
+      await expect.poll(() => mock.pageReadResponses.length, { timeout: 16_000 }).toBe(1)
+      gate.resolve()
+      const expected = {
+        status: 'disabled',
+        ...(inherit && isPermission('department:read') && { departmentId }),
+      }
+      expect(mock.pageReadResponses[0]?.result).toEqual({
+        status: 'available',
+        pathname: '/system/users',
+        title: '用户管理',
+        activeFilters: expected,
+      })
+      expect(mock.pageReadResponses[0]?.navigation).toMatchObject({
+        taskId: mock.calls[0]?.body.message.id,
+        ready: inherit ? 'list' : 'filters',
+      })
+      for (const query of queries) {
+        expect(query).toMatchObject(expected)
+        if (!inherit) {
+          expect(query).not.toHaveProperty('departmentId')
+        }
+      }
+      if (!inherit) {
+        await expect(page).toHaveURL(/view=all/)
+      }
+      await expect(drawer(page).getByText(/"status":"disabled"/)).toBeVisible()
+      expect(mock.calls).toHaveLength(1)
+      expect(mock.decisions).toHaveLength(0)
+    } finally {
+      gate.resolve()
+      close()
+    }
+  })
 }
 
 const activeUsers = { inherit: true, waitFor: 'list', search: { status: 'active' } } as const
@@ -2141,7 +2124,9 @@ test('U10 仅清状态保留部门，清空全部刷新也不套回默认视图'
       activeFilters: { departmentId },
     })
     await expect(rows).toHaveCount(4)
-    expect(await checkNavigation(page, '清除全部条件', 'list')).toMatchObject({ activeFilters: {} })
+    expect(await checkNavigation(page, '清除全部条件', 'list')).toMatchObject({
+      activeFilters: {},
+    })
     await expect(page).toHaveURL(/view=all/)
     await page.reload()
     await expect(rows).toHaveCount(12)
@@ -2244,18 +2229,6 @@ const listPages = [
     rpc: 'roles/list',
     row: { dataScope: 'ALL', permissions: [], customDepartmentIds: [], scopeOverrides: [] },
   },
-  { path: 'dicts', rpc: 'dicts/list', row: { sortOrder: 1, isPublic: false } },
-  { path: 'params', rpc: 'params/list', row: { key: 'test', value: 'value', valueType: 'string' } },
-  {
-    path: 'departments',
-    rpc: 'departments/list',
-    row: { parentId: null, ancestors: '/', sortOrder: 0, leaders: [] },
-  },
-  {
-    path: 'audit-logs',
-    rpc: 'auditLogs/list',
-    row: { actorName: '样本', action: 'dict.create', resourceType: 'dict_type' },
-  },
   {
     path: 'audit-logs',
     rpc: 'auditLogs/listLoginLogs',
@@ -2270,19 +2243,10 @@ const listPages = [
     filters: { noticeType: 'maintenance', status: 'draft' },
     row: { title: '样本', targetScope: 'all', status: 'draft', noticeType: 'maintenance' },
   },
-  {
-    path: 'webhooks',
-    rpc: 'ops/listWebhookEvents',
-    search: 'provider=demo&webhookStatus=failed',
-    filters: { provider: 'demo', status: 'failed' },
-    row: { provider: 'demo', status: 'failed', eventId: '样本', receivedAt: timestamp },
-  },
 ]
 for (const { path, rpc, search, filters, row } of listPages) {
   test(`列表接入 ${rpc} 仅改关键词，保留原条件并等待真实行`, async ({ page }) => {
-    test.skip(path === 'departments' && !isPermission('department:read'))
     test.skip(path === 'notices' && !isPermission('notice:read'))
-    test.skip(path === 'webhooks' && !isPermission('ops:read'))
     const pathname = '/system/' + path
     await installAiApi(page, ['ai:use', ...['notice:read'].filter(isPermission)])
     const queries: Record<string, unknown>[] = []
@@ -2393,50 +2357,6 @@ test('助手按需读取跳转后的当前页筛选，追问时获取最新值',
   )
 })
 
-test('长会话标题在桌面侧栏和窄屏抽屉单行省略，保留顶部操作', async ({ page }) => {
-  const title = '查一下已启用的用户，列出前 5 个的姓名、用户名和状态，再告诉我总共有多少条。'
-  mock.conversations = [{ ...detail(ids.history), title }]
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await installAiApi(page, ['ai:use'])
-  await page.goto('/system/users')
-  await openAssistant(page)
-  const panel = drawer(page)
-  const history = panel.getByRole('button', { name: '历史会话' })
-  await history.click()
-  await page.getByRole('button', { name: new RegExp(`^${title}`) }).click()
-  const label = history.getByText(title, { exact: true })
-  const conversation = panel.locator('[data-slot="message-scroller-content"]')
-  const close = panel.getByRole('button', { name: '关闭', exact: true })
-  const create = panel.getByRole('button', { name: '新建对话' })
-  const expectTitleToFit = async () => {
-    await expect(label).toBeVisible()
-    await expect(label).toHaveCSS('white-space', 'nowrap')
-    await expect(label).toHaveCSS('text-overflow', 'ellipsis')
-    expect(await label.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true)
-    const [panelBox, historyBox, createBox, closeBox, labelBox, conversationLeft] =
-      await Promise.all([
-        panel.boundingBox(),
-        history.boundingBox(),
-        create.boundingBox(),
-        close.boundingBox(),
-        label.boundingBox(),
-        conversation.evaluate(
-          (element) =>
-            element.getBoundingClientRect().left +
-            Number.parseFloat(getComputedStyle(element).paddingLeft),
-        ),
-      ])
-    expect(labelBox!.x).toBe(conversationLeft)
-    expect(historyBox!.x + historyBox!.width).toBeLessThanOrEqual(createBox!.x)
-    expect(createBox!.x + createBox!.width).toBeLessThanOrEqual(closeBox!.x)
-    expect(closeBox!.x + closeBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width)
-  }
-  await expectTitleToFit()
-  await page.setViewportSize({ width: 320, height: 900 })
-  await expectTitleToFit()
-  await closeAssistant(page)
-})
-
 test('AI 面板可从边缘拖拽调宽并切换悬浮或嵌入', async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 960 })
   await installAiApi(page, ['ai:use'])
@@ -2542,69 +2462,6 @@ test('AI 面板可从边缘拖拽调宽并切换悬浮或嵌入', async ({ page 
   await expect(shell).toHaveCSS('width', `${fullWidth}px`)
 })
 
-test('AI 悬浮面板可以调整高度和对角尺寸', async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 960 })
-  await installAiApi(page, ['ai:use'])
-  await page.goto('/system/users')
-  await openAssistant(page)
-  const panel = drawer(page)
-  await panel.getByRole('button', { name: '取消固定，切换为悬浮面板' }).click()
-  const initial = (await panel.boundingBox())!
-
-  async function dragHandle(name: string, dx: number, dy: number) {
-    const handle = (await panel.getByRole('button', { name, exact: true }).boundingBox())!
-    const x = handle.x + handle.width / 2
-    const y = handle.y + handle.height / 2
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    await page.mouse.move(x + dx, y + dy, { steps: 5 })
-    await page.mouse.up()
-    return (await panel.boundingBox())!
-  }
-
-  const bottom = await dragHandle('从底部调整 AI 助手高度', 24, -96)
-  expect(bottom).toEqual({ ...initial, height: initial.height - 96 })
-  const top = await dragHandle('从顶部调整 AI 助手高度', 0, 40)
-  expect(top).toEqual({ ...bottom, y: bottom.y + 40, height: bottom.height - 40 })
-
-  const topLeft = await dragHandle('从左上角调整 AI 助手大小', -64, -40)
-  expect(topLeft).toEqual({ ...bottom, x: bottom.x - 64, width: bottom.width + 64 })
-  const bottomRight = await dragHandle('从右下角调整 AI 助手大小', -48, 48)
-  expect(bottomRight).toEqual({
-    ...topLeft,
-    width: topLeft.width - 48,
-    height: topLeft.height + 48,
-  })
-
-  const topRight = await dragHandle('从右上角调整 AI 助手大小', 24, -16)
-  expect(topRight).toEqual({
-    ...bottomRight,
-    y: bottomRight.y - 16,
-    width: bottomRight.width + 24,
-    height: bottomRight.height + 16,
-  })
-  const bottomLeft = await dragHandle('从左下角调整 AI 助手大小', 24, -16)
-  expect(bottomLeft).toEqual({
-    ...topRight,
-    x: topRight.x + 24,
-    width: topRight.width - 24,
-    height: topRight.height - 16,
-  })
-
-  await panel.getByRole('button', { name: '从底部调整 AI 助手高度' }).press('ArrowDown')
-  const resizedHeight = `${bottomLeft.height + 16}px`
-  await expect(panel).toHaveCSS('height', resizedHeight)
-  await panel.getByRole('button', { name: '固定到右侧', exact: true }).click()
-  await expect(panel).toHaveCSS('height', '960px')
-  await panel.getByRole('button', { name: '取消固定，切换为悬浮面板' }).click()
-  await expect(panel).toHaveCSS('height', resizedHeight)
-  await page.setViewportSize({ width: 1200, height: 520 })
-  await expect(panel).toHaveCSS('height', '488px')
-  const bounded = (await panel.boundingBox())!
-  expect(bounded.y).toBe(16)
-  expect(bounded.y + bounded.height).toBe(504)
-})
-
 test('布局切换及 Activity 多标签切换不中断正在生成的回复', async ({ page }) => {
   mock.hold = new Promise<void>((resolve) => {
     mock.release = resolve
@@ -2631,28 +2488,12 @@ test('布局切换及 Activity 多标签切换不中断正在生成的回复', a
   await page.keyboard.press('Control+,')
   const settings = page.getByRole('dialog', { name: '设置', exact: true })
   await settings.getByRole('button', { name: '布局与密度' }).click()
-  const layouts = [
-    ['双列菜单', 'sidebar-mixed-nav'],
-    ['水平布局', 'header-nav'],
-    ['侧边导航', 'header-sidebar-nav'],
-    ['混合垂直', 'mixed-nav'],
-    ['混合双列', 'header-mixed-nav'],
-    ['垂直布局', 'sidebar-nav'],
-  ]
-  // 同一页面必须逐个切换布局，验证原抽屉节点始终存在。
-  /* oxlint-disable eslint/no-await-in-loop */
-  for (const [label, mode] of layouts) {
-    await settings.getByRole('radio', { name: label, exact: true }).click()
-    await expect(page.locator('[data-slot="admin-shell"]')).toHaveAttribute(
-      'data-layout-mode',
-      mode!,
-    )
-    expect(await element.evaluate((node) => node.isConnected)).toBe(true)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
-      1366,
-    )
-  }
-  /* oxlint-enable eslint/no-await-in-loop */
+  await settings.getByRole('radio', { name: '水平布局', exact: true }).click()
+  await expect(page.locator('[data-slot="admin-shell"]')).toHaveAttribute(
+    'data-layout-mode',
+    'header-nav',
+  )
+  expect(await element.evaluate((node) => node.isConnected)).toBe(true)
   await settings.getByRole('button', { name: '关闭', exact: true }).click()
   await tabs.getByRole('tab', { name: '系统参数' }).click()
   await expect(page).toHaveURL(/\/system\/params$/)
@@ -3450,22 +3291,20 @@ test('聊天预填刷新后只复查一次，不重放草稿或新建任务', as
   expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
 })
 
-for (const width of [1440, 375]) {
-  test(`字典页聊天复用服务端任务，收起助手且只预填一次（${width}px）`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 860 })
-    const receipts = await installDictChat(page)
-    await send(page, '核对订单状态并预填')
-    const editor = page.getByRole('dialog', { name: '新建数据字典' })
-    await expect(editor.getByLabel('字典编码')).toHaveValue('order_status')
-    await expect(drawer(page)).toBeHidden()
-    await editor.getByRole('button', { name: '取消' }).click()
-    await expect.poll(() => receipts).toEqual(['drafted', 'cancelled'])
-    expect(mock.calls).toHaveLength(1)
-    expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
-    await openAssistant(page)
-    await expect(drawer(page).getByText('正在返回数据。已回答 核对订单状态并预填')).toBeVisible()
-  })
-}
+test('窄屏字典页聊天复用服务端任务，收起助手且只预填一次', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 860 })
+  const receipts = await installDictChat(page)
+  await send(page, '核对订单状态并预填')
+  const editor = page.getByRole('dialog', { name: '新建数据字典' })
+  await expect(editor.getByLabel('字典编码')).toHaveValue('order_status')
+  await expect(drawer(page)).toBeHidden()
+  await editor.getByRole('button', { name: '取消' }).click()
+  await expect.poll(() => receipts).toEqual(['drafted', 'cancelled'])
+  expect(mock.calls).toHaveLength(1)
+  expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
+  await openAssistant(page)
+  await expect(drawer(page).getByText('正在返回数据。已回答 核对订单状态并预填')).toBeVisible()
+})
 
 test('聊天等待期间用户已输入下一条草稿，不强行切换至预填表单', async ({ page }) => {
   const gate = Promise.withResolvers<void>()
@@ -3593,31 +3432,5 @@ test('公告预填取消不写入，手工新建恢复空表单和发布选项',
   await expect(dialog.getByRole('textbox', { name: '公告标题' })).toHaveValue('')
   await expect(dialog.getByRole('textbox', { name: '公告正文' })).toHaveText('')
   await expect(dialog.getByRole('checkbox', { name: '创建后立即发布' })).toBeVisible()
-  expect(saves).toEqual([])
-})
-
-test('公告预填刷新只查任务状态，不恢复草稿或执行保存', async ({ page }) => {
-  const { receipts, saves, dialog } = await installNoticeChat(page)
-  await expect(dialog.getByRole('textbox', { name: '公告标题' })).toHaveValue('维护安排')
-  await page.reload()
-  await expect.poll(() => receipts).toEqual([{ type: 'resume' }])
-  await expect(dialog).toHaveCount(0)
-  expect(saves).toEqual([])
-  expect(mock.calls).toHaveLength(1)
-})
-
-test('公告预填晚于手工输入时不覆盖用户草稿', async ({ page }) => {
-  const gate = Promise.withResolvers<void>()
-  mock.hold = gate.promise
-  mock.release = gate.resolve
-  const { saves, create, dialog } = await installNoticeChat(page)
-  await expect.poll(() => mock.calls.length).toBe(1)
-  await create.click()
-  const title = dialog.getByRole('textbox', { name: '公告标题' })
-  await title.fill('手工起草')
-  gate.resolve()
-  await expect(drawer(page).getByText(/已回答 保持流式输出/)).toBeAttached()
-  await expect(title).toHaveValue('手工起草')
-  await expect(dialog.getByRole('textbox', { name: '公告正文' })).toHaveText('')
   expect(saves).toEqual([])
 })

@@ -16,13 +16,13 @@ import {
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { setUserDepartment } from '#shared/data-scope/strategy'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
   CurrentActor,
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { setUserDepartment } from '#shared/scope-strategy'
 import { postgresAuditLayer, whileWriterHoldsLock } from '#testing/postgres-lock'
 import { auditLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'

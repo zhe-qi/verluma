@@ -1,5 +1,5 @@
+import { installed as aiInstalled } from '@/app/modules/ai.gen'
 import { Switch } from '@/components/ui/switch'
-import { installed as aiInstalled } from '@/config/ai.gen'
 import { useLayout } from '@/context/layout-provider'
 import { m } from '@/paraglide/messages.js'
 

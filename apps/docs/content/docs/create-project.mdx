@@ -122,7 +122,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 
 ```bash
 git -C ../verluma fetch origin main
-pnpm verluma diff apps/api/src/shared/scope-sql.ts --upstream ../verluma --to origin/main
+pnpm verluma diff apps/api/src/shared/data-scope/sql.ts --upstream ../verluma --to origin/main
 ```
 
 命令在终端显示哪一侧改过文件，以及重叠修改的冲突位置。默认稳定标签和基线丢失时的用法见[项目 README](https://github.com/zhe-qi/verluma#比对单个文件的上游修复)。

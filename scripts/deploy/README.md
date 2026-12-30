@@ -63,7 +63,7 @@ API 镜像已包含 Typst、中文字体、模板和许可。离线构建前，�
 
 ## 文件任务
 
-API 与 Worker 共用镜像。构建阶段从锁定源码生成 Go 1.27.5 的 Excelize 程序、Rust 1.92.0 的 CSV WASM 和配套 Worker。运行镜像内的文件分别位于 `/app/bin/verluma-excelize` 和 `/app/apps/api/dist/csv/`，均随镜像离线交付。使用只读根文件系统时另挂可写、私有且有容量限制的临时卷。非容器部署将 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR` 设置为对应的绝对路径。
+API 与 Worker 共用镜像。构建阶段从锁定源码生成 Go 1.27.5 的 Excelize 程序、Rust 1.92.0 的 CSV WASM 和配套 Worker。Excelize 使用标准流协议 v2，须随 API 和 Worker 同步升级，旧程序会在握手时被拒绝。运行镜像内的文件分别位于 `/app/bin/verluma-excelize` 和 `/app/apps/api/dist/csv/`，均随镜像离线交付。使用只读根文件系统时另挂可写、私有且有容量限制的临时卷。非容器部署将 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR` 设置为对应的绝对路径。
 
 先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在 `runtime.env` 显式配置 `VERLUMA_TRANSFER_BUDGET`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。
 
@@ -121,28 +121,45 @@ GRANT SELECT (name, hash) ON drizzle.__drizzle_migrations TO verluma_app;
 
 ## 备份、升级和回滚
 
-先停止入口写入，等在途请求、预签名上传、任务和清理完成。保留上一版镜像、部署目录及对应配置。外部 S3 或外部 Hatchet 需先独立备份，在 `backup`、`upgrade` 后附 `--external-snapshot <快照编号>`。所有备份均含敏感配置，须加密保存在独立故障域。
+先停止入口写入，等在途请求、预签名上传、任务和清理完成。保留上一版镜像、部署工具及对应配置。使用独立版本标签，禁止覆盖旧标签。下例使用本地存储和 Hatchet Lite。外部 S3 或外部 Hatchet 需先独立备份，在 `backup`、`upgrade` 后附 `--external-snapshot <快照编号>`。所有备份均含敏感配置，须加密保存在独立故障域。
 
 ```bash
 node scripts/deploy/manage.mjs backup /srv/verluma/site /backup/v1
 node scripts/deploy/manage.mjs start /srv/verluma/site
-# 使用新版本工具，确认已在副本演练和验证 PITR 之后再升级
+# 在副本演练并验证 PITR。联网升级只改 deploy.env 中的 API_IMAGE 和 ADMIN_IMAGE，使用新版本工具
 node scripts/deploy/manage.mjs upgrade /srv/verluma/site /backup/pre-v2 --pitr-ready
+node scripts/deploy/manage.mjs status /srv/verluma/site
 # 回退时使用匹配旧版的工具和镜像，恢复到独立目录与全新卷
 node scripts/deploy/manage.mjs restore /srv/verluma/restored /backup/pre-v2
+# 完成外部快照、会话和权限核对后，使用恢复目录启动
+node scripts/deploy/manage.mjs start /srv/verluma/restored
 ```
 
-`backup` 停止全部服务，冷复制 PostgreSQL 完整数据目录、工作流配置及所选附加卷，保留属主与扩展属性，校验后保持停机。`upgrade` 先冷备，成功才用一次性所有者任务向前迁移，随后启动。`installation.json` 必须含有 `status: installed` 和镜像清单 `images`，直接 `start` 会拒绝更换镜像。旧记录缺字段时使用原发布包核实安装状态和备份，切勿手填成功标记。联网升级需事先保留旧配置，再设置新镜像标签。离线升级用新发布包的 `load` 和 `upgrade`，回退时用旧发布包及旧配置。冷备无法代替 PITR，需另行配置并演练 WAL 归档和快照。禁止直接跨 PostgreSQL 大版本、平台架构或文件系统恢复。
+`backup` 停止全部服务，冷复制 PostgreSQL 完整数据目录、工作流配置及所选附加卷，保留属主与扩展属性，校验后保持停机。`upgrade` 先冷备，成功才用一次性所有者任务向前迁移，随后启动。冷备无法代替 PITR，需另行配置并演练 WAL 归档和快照。禁止直接跨 PostgreSQL 大版本、平台架构或文件系统恢复。
+
+- **联网**。工具从 `installation.json` 的 `imageRefs` 取回各服务上次成功安装的镜像引用，按 `images` 核对本地 ID，写入备份的 `deploy.env`，站点保留目标标签。旧记录只有 `images` 时，已改动的引用从原项目容器核实。无法对应会在停机前拒绝备份，请保留原容器或先恢复原配置。其余参数、令牌、`runtime.env` 和证书按备份时的值保存，配置轮换请另行安排。
+- **离线**。新发布包先 `load` 再 `upgrade`，恢复和启动均使用已经导入的旧发布包。冷备不包含镜像，恢复机应提前准备好原版全部镜像。
+- **核对版本**。`status` 检查当前配置和本地镜像是否与安装记录相符，不拉取镜像。改完目标标签、尚未升级时报告不符属预期。`start` 仍拒绝更换镜像。`installation.json` 必须含有 `status: installed` 和有效的 `images`，缺失时使用原发布包核实安装状态和备份，切勿手填成功标记。
 
 `install`、`upgrade` 和 `restore` 在写入目标卷前将安装记录原子更新为 `in-progress`。安装或升级中断时先用 `status`、`stop` 检查并保持停机。只有所有角色通过启动检查，或所有恢复卷都解包成功，才发布 `installed` 记录。中断后禁止手改标记、重复安装、直接启动或继续升级。新装中断可在独立新目录重新创建站点，保留失败现场。升级或恢复中断用上次完整备份和匹配版本恢复到另一组新卷。
 
-`restore` 不启动流量。先核对外部快照与对象版本映射，在隔离环境按安全策略清理旧会话和凭据、复核撤权与任务状态，再执行 `start`。恢复后有新写入时应先对账及反向同步，不可直接覆盖。切换状态存储需要停写、迁移有效锁定和配额或等待相应窗口结束、使用新命名空间并强制重新登录。当前自动安装工具只接受新装，不自动转换存量状态或对象。
+`restore` 校验归档和镜像，生成新的 `PROJECT` 并恢复到新卷，不启动流量。不要把旧站点的 `deploy.env` 整份覆盖到恢复目录，否则会指回原卷。先核对外部快照与对象版本映射，在隔离环境按安全策略清理旧会话和凭据、复核撤权与任务状态，再执行 `start`。恢复后有新写入时应先对账及反向同步，不可直接覆盖。切换状态存储需要停写、迁移有效锁定和配额或等待相应窗口结束、使用新命名空间并强制重新登录。当前自动安装工具只接受新装，不自动转换存量状态或对象。
 
 ## 验证
 
 在源码目录使用 `node scripts/deploy/verify.mjs --plan --state postgres --storage versitygw --split` 检查配置。删除 `--plan` 后会使用 OpenSSL、临时 HTTPS 反代和独立 Docker 项目启动真实服务，默认应用镜像标签为 `:ci`。外部 S3 测试通过独立 Silo 实例对照。
 
-- `--browser` 需要完整业务模块、OpenSSL 和 Playwright Chromium。在隔离 HTTPS 反代下检查会话吊销、管理台状态、私有对象防覆盖、导入导出、审批和 SSE，拒绝浏览器第三方请求。
+- `--browser` 需要 OpenSSL 和 Playwright Chromium。所有工程都在一次性 HTTPS 环境启用超级管理员两步验证，检查首次改密、TOTP、会话吊销、SSE 连接、私有对象防覆盖和下载、退出及第三方请求拦截。运维、部门、审批目录和导入导出按安装情况追加，审批和导出同时安装时还验证投票到文件生成。用 `pnpm deployment:check --plan` 查看当前工程的验收项。写入型验收会修改管理员凭据，只能在可销毁的隔离环境运行。
 - `--offline` 测试导出、导入和离线运行。测试将应用、数据库、存储和引擎限制在 Docker 内部网络，只有临时反代另接浏览器入口。现场网络有自己的内网地址，正式安装不会自动封禁出站。`--recovery` 验证同版升级、停机、冷回滚到新卷、原版本内容和服务状态，外部 S3 场景同时冷备并恢复测试用的独立 Silo。演练不会替代生产 PITR 测试。
 - `--recovery --faults` 在独立项目中用端口冲突中断安装和升级，用损坏的最后一份卷归档中断恢复，检查禁止误启动和重试。用完整备份恢复后，在临时副本注入迁移校验和错误，确认升级失败且未重启应用。端口冲突演练不与 `--offline` 同用。
 - 现场仍需验证客户对象服务、目标 HTTPS 网络、账号权限、空缓存离线机、真实负载与灾难恢复。
+
+联网跨版本演练需预先构建两套同模块、迁移历史连续的镜像。下例先装 v1，按生产步骤改标签升级到 v2，检查运行镜像和原数据，再从升级前冷备恢复到新卷并实际启动 v1。追加 `--faults` 可单独演练升级失败后从冷备恢复。两次均比对管理员 ID 和创建时间、对象版本、ETag 和下载内容。
+
+```bash
+node scripts/deploy/verify.mjs --state postgres --storage versitygw --recovery \
+  --api-image verluma-api:v1 --admin-image verluma-admin:v1 \
+  --upgrade-api-image verluma-api:v2 --upgrade-admin-image verluma-admin:v2
+```
+
+两个升级参数须同时传入，仅支持联网 `--recovery`。工具分别比较 API 和管理台镜像 ID。单次构建换标签只能验证标签切换和恢复校验。镜像 ID 不同也不能证明业务兼容，迁移内容、业务读写和在途任务由业务方另验。

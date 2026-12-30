@@ -1,5 +1,5 @@
+import { parseEventData } from '@/app/events/sse-payload'
 import { orpc, orpcClient } from '@/lib/orpc'
-import { parseEventData } from '@/lib/sse-payload'
 import { m } from '@/paraglide/messages.js'
 import type { QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'

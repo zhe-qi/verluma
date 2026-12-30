@@ -1,4 +1,4 @@
-import { requireRoutePermission } from '@/lib/route-guard'
+import { requireRoutePermission } from '@/app/routing/route-guard'
 import { createFileRoute } from '@tanstack/react-router'
 import { z } from 'zod'
 

@@ -6,12 +6,12 @@ import process from 'node:process'
 
 import { expect, it, onTestFinished } from 'vitest'
 
-import { checkCrud, checkFilter, checkNotice } from '../dev/agent-exam-assertions.mjs'
-import { gradeBusiness } from '../dev/agent-exams.ts'
+import { checkCrud, checkFilter, checkNotice } from '../agent/exam-assertions.mjs'
+import { gradeBusiness } from '../agent/exams.ts'
 import { plan } from '../verify/verify.ts'
 
 function run(...args) {
-  return spawnSync(process.execPath, ['scripts/dev/agent-eval.ts', '--json', ...args], {
+  return spawnSync(process.execPath, ['scripts/agent/eval.ts', '--json', ...args], {
     encoding: 'utf8',
   })
 }
@@ -21,8 +21,8 @@ it('只发公开题面，拒绝未知验收，工程选测覆盖独立断言与�
   expect(Object.keys(task)).toEqual(['id', 'prompt', 'surface'])
   expect(task.surface).toContain('twoFactorEnabled')
   expect(run('--task', 'scope', '--accept', '.').status).toBe(1)
-  const changes = ['agent-exam-ui.mjs', 'agent-check.ts'].map((file) => ({
-    path: 'scripts/dev/' + file,
+  const changes = ['exam-ui.mjs', 'check.ts'].map((file) => ({
+    path: 'scripts/agent/' + file,
     status: 'M',
   }))
   expect(plan(changes, []).steps.flat()).toEqual(

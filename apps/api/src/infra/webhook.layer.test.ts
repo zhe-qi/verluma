@@ -1,10 +1,12 @@
 import { assert, describe, it } from '@effect/vitest'
+import { NonRetryableError } from '@hatchet-dev/typescript-sdk/v1'
 import { eq } from 'drizzle-orm'
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Logger } from 'effect'
 import { TestClock } from 'effect/testing'
 import { afterAll, beforeAll } from 'vitest'
 
 import { appError } from '#shared/errors'
+import { WEBHOOK_PROCESSING_TIMEOUT_ERROR } from '#shared/webhook-rules'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub, hatchetLayerStub } from '#testing/stubs/index'
 import { idempotencyKeys, outboxEvents, webhookEvents } from '@verluma/db/schema'
@@ -66,10 +68,12 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       const [failed] = yield* db.use((d) =>
         d.select().from(webhookEvents).where(eq(webhookEvents.id, created!.id)),
       )
-      assert.strictEqual(failed?.status, 'failed')
-      assert.strictEqual(failed?.attempts, 1)
-      assert.strictEqual(failed?.lastError, 'Webhook 业务处理失败，请查看服务端日志')
-      assert.isNull(failed?.processedAt)
+      assert.isDefined(failed)
+      assert.strictEqual(failed.status, 'failed')
+      assert.strictEqual(failed.attempts, 1)
+      assert.isTrue(failed.failureRetryable)
+      assert.strictEqual(failed.lastError, 'Webhook 业务处理失败，请查看服务端日志')
+      assert.isNull(failed.processedAt)
 
       const dispatch = yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })
       assert.deepStrictEqual(dispatch.eventIds, [created!.id])
@@ -80,6 +84,14 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       const payload = WEBHOOK_PROCESS_TASK_DESC.inputSchema.parse(queued.input)
       assert.strictEqual(payload.webhookEventId, created!.id)
       assert.strictEqual(payload.provider, 'provider-a')
+      assert.isFalse(
+        WEBHOOK_PROCESS_TASK_DESC.inputSchema.safeParse({ ...payload, outboxEventId: undefined })
+          .success,
+      )
+      assert.isFalse(
+        WEBHOOK_PROCESS_TASK_DESC.inputSchema.safeParse({ ...payload, maxAttempts: undefined })
+          .success,
+      )
       assert.strictEqual((yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })).requeued, 0)
       assert.deepStrictEqual(hatchet.controller.enqueued, [queued])
 
@@ -90,15 +102,164 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
       const [processed] = yield* db.use((d) =>
         d.select().from(webhookEvents).where(eq(webhookEvents.id, created!.id)),
       )
-      assert.strictEqual(processed?.status, 'processed')
-      assert.strictEqual(processed?.attempts, 2)
-      assert.isNotNull(processed?.processedAt)
-      assert.isNull(processed?.lastError)
+      assert.isDefined(processed)
+      assert.strictEqual(processed.status, 'processed')
+      assert.strictEqual(processed.attempts, 2)
+      assert.isNotNull(processed.processedAt)
+      assert.isNull(processed.lastError)
+      assert.isFalse(processed.failureRetryable)
       assert.deepStrictEqual(yield* webhook.processEvent(created!.id), { outcome: 'skipped' })
       assert.deepStrictEqual(processedAttempts, [1, 2])
     }).pipe(
       Effect.provide(layer),
       Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect('显式禁重试的失败不会被定时巡检、手工巡检或重复任务重新消费', () => {
+    const hatchet = createHatchetStub()
+    const failure = appError('INTERNAL_SERVER_ERROR', undefined, { retryable: false })
+    const layer = WebhookService.layer({ onProcess: () => Effect.fail(failure) }).pipe(
+      Layer.provide([harness.dbLayer, hatchet.layer]),
+    )
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      const [event] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values({
+            provider: 'provider-a',
+            merchantAccount: 'm',
+            eventId: 'permanent',
+            payload: {},
+            receivedAt: now.subtract({ hours: 31 * 24 }),
+          })
+          .returning(),
+      )
+      assert.isDefined(event)
+      assert.strictEqual(yield* Effect.flip(webhook.processEvent(event.id)), failure)
+      for (const trigger of ['scheduled', 'manual'] as const) {
+        const result = yield* webhook.reconcileStaleEvents({ trigger, maxAttempts: 20 })
+        assert.deepEqual(result.eventIds, [])
+      }
+      assert.isEmpty(hatchet.controller.enqueued)
+      assert.deepEqual(yield* webhook.processEvent(event.id), { outcome: 'skipped' })
+      assert.strictEqual(yield* cleanupExpiredWebhookEvents(now, 10), 1)
+    }).pipe(
+      Effect.provide([layer, harness.dbLayer]),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    )
+  })
+
+  it.effect('永久失败仅凭有效令牌重放，领取后崩溃可回收，旧令牌不能再次消费', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      const started = yield* Deferred.make<void>()
+      const layer = WebhookService.layer({
+        onProcess: ({ attempts }) => {
+          if (attempts === 1) {
+            return Effect.fail(new NonRetryableError('不可重试'))
+          }
+          if (attempts === 2) {
+            return Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+          }
+          return Effect.void
+        },
+      }).pipe(Layer.provide([harness.dbLayer, createHatchetStub().layer]))
+      yield* Effect.gen(function* () {
+        const webhook = yield* WebhookService
+        const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+        const [row] = yield* db.use((d) =>
+          d
+            .insert(webhookEvents)
+            .values({
+              provider: 'provider-a',
+              merchantAccount: 'm',
+              eventId: 'replay-crash',
+              payload: {},
+              receivedAt: now.subtract({ hours: 31 * 24 }),
+            })
+            .returning(),
+        )
+        assert.isDefined(row)
+        const read = () =>
+          db.use((d) => d.select().from(webhookEvents).where(eq(webhookEvents.id, row.id)))
+        yield* Effect.flip(webhook.processEvent(row.id))
+        assert.isFalse((yield* read())[0]?.failureRetryable)
+        const replay = yield* webhook.replayEvent(row.id)
+        yield* TestClock.adjust(31_000)
+        assert.strictEqual(yield* cleanupExpiredWebhookEvents(now.add({ minutes: 1 }), 10), 0)
+        assert.strictEqual((yield* webhook.reconcileStaleEvents()).requeued, 0)
+        assert.deepEqual(yield* webhook.processEvent(row.id), { outcome: 'skipped' })
+        const token = { reservedAt: replay.replayedAt, attempts: 1 }
+        const worker = yield* Effect.forkChild(webhook.processEvent(row.id, token))
+        yield* Deferred.await(started)
+        assert.isFalse((yield* read())[0]?.failureRetryable)
+        yield* TestClock.adjust(6 * 60_000)
+        assert.deepEqual((yield* webhook.reconcileStaleEvents()).eventIds, [row.id])
+        yield* Fiber.interrupt(worker)
+        assert.isTrue((yield* read())[0]?.failureRetryable)
+        assert.deepEqual(yield* webhook.processEvent(row.id, token), { outcome: 'skipped' })
+        assert.deepEqual(yield* webhook.processEvent(row.id), { outcome: 'processed' })
+      }).pipe(Effect.provide(layer))
+    }).pipe(
+      Effect.provide(harness.dbLayer),
+      Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
+    ),
+  )
+
+  it.effect('只有明确标记可重试且未耗尽次数的失败才补投，错误文案不参与判断', () => {
+    const layer = WebhookService.layer({ onProcess: () => Effect.interrupt }).pipe(
+      Layer.provide([harness.dbLayer, createHatchetStub().layer]),
+    )
+    return Effect.gen(function* () {
+      const db = yield* DbService
+      const webhook = yield* WebhookService
+      const now = Temporal.Instant.fromEpochMilliseconds(yield* Clock.currentTimeMillis)
+      const base = {
+        provider: 'legacy',
+        merchantAccount: 'm',
+        payload: {},
+        receivedAt: now,
+        status: 'failed' as const,
+        attempts: 1,
+      }
+      const [interrupted, transient, permanent] = yield* db.use((d) =>
+        d
+          .insert(webhookEvents)
+          .values([
+            { ...base, eventId: 'interrupted', status: 'received', attempts: 0 },
+            {
+              ...base,
+              eventId: 'transient',
+              failureRetryable: true,
+              lastError: WEBHOOK_PROCESSING_TIMEOUT_ERROR,
+            },
+            { ...base, eventId: 'permanent', lastError: '临时错误' },
+            { ...base, eventId: 'exhausted', attempts: 5, failureRetryable: true },
+          ])
+          .returning(),
+      )
+      assert.isDefined(interrupted)
+      assert.isDefined(transient)
+      assert.isDefined(permanent)
+      assert.isFalse(permanent.failureRetryable)
+      assert.deepEqual(yield* webhook.processEvent(permanent.id), { outcome: 'skipped' })
+      const exit = yield* Effect.exit(webhook.processEvent(interrupted.id))
+      assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause))
+      const [row] = yield* db.use((d) =>
+        d.select().from(webhookEvents).where(eq(webhookEvents.id, interrupted.id)),
+      )
+      assert.isTrue(row?.failureRetryable)
+      assert.sameMembers(
+        [...(yield* webhook.reconcileStaleEvents({ staleAfterMs: 0 })).eventIds],
+        [interrupted.id, transient.id],
+      )
+    }).pipe(
+      Effect.provide([layer, harness.dbLayer]),
       Effect.ensuring(Effect.promise(() => harness.truncateAllTables())),
     )
   })
@@ -331,7 +492,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
     )
   })
 
-  it.effect('回收末次尝试崩溃的历史行与有开始时间的行，自动投递停止且可单独手工重放', () => {
+  it.effect('按处理开始时间回收已耗尽次数的超时任务，自动投递停止且可单独手工重放', () => {
     const hatchet = createHatchetStub()
     const layer = WebhookService.layer({ onProcess: () => Effect.void }).pipe(
       Layer.provide(Layer.mergeAll(harness.dbLayer, hatchet.layer)),
@@ -347,7 +508,8 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
             {
               provider: 'provider-a',
               merchantAccount: 'm',
-              eventId: 'old',
+              eventId: 'last-attempt',
+              processingStartedAt: now,
               payload: {},
               receivedAt: now.subtract({ hours: 31 * 24 }),
               status: 'processing',
@@ -356,7 +518,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
             {
               provider: 'provider-a',
               merchantAccount: 'm',
-              eventId: 'new',
+              eventId: 'over-limit',
               payload: {},
               receivedAt: now,
               processingStartedAt: now,
@@ -377,6 +539,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
         assert.strictEqual(row.status, 'failed')
         assert.isNull(row.processingStartedAt)
         assert.include(row.lastError, '达到自动重试上限')
+        assert.isFalse(row.failureRetryable)
       }
       assert.deepStrictEqual(yield* webhook.processEvent(first!.id), { outcome: 'skipped' })
       assert.strictEqual((yield* webhook.reconcileStaleEvents({ maxAttempts: 20 })).requeued, 0)
@@ -458,6 +621,7 @@ describe('infra/webhook.layer（processing_started_at 防误回收与终态严�
                 provider: 'provider-a',
                 merchantAccount: 'mch-001',
                 eventId: 'evt-retry-fresh-claim',
+                failureRetryable: true,
                 payload: { orderId: 'o-1' },
                 status: 'failed',
                 attempts: 1,

@@ -1,6 +1,6 @@
 import { Effect, Layer } from 'effect'
 
-import { AI_QUOTA_SCRIPTS } from '#infra/ai-quota'
+import { AI_QUOTA_SCRIPTS } from '#infra/ai/quota'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 
 import { redisLayerStub } from './stubs/redis.stub.ts'

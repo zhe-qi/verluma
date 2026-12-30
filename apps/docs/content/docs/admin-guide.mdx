@@ -7,7 +7,7 @@ icon: LayoutDashboard
 改现有列表时，先在 `apps/admin` 里找到对应页面。比如在系统参数的第 3 页换了搜索词，列表却空了，可以按这两个位置排查。
 
 1. 看 `src/features/system/params/index.tsx`。它用 `useRouteKeywordPagination` 从地址栏读出关键词和页码。搜索词变化时，`changeKeyword` 应该清掉旧页码，让查询回到第 1 页。
-2. 看 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`。预取用 `listPageInput(readListSearch(search))` 生成参数。刷新页面后，预取和页面查询应该请求同一页、同一组搜索结果。
+2. 看 `src/app/routing/route-prefetch.ts` 的 `prefetchParamsPage`。预取用 `listPageInput(readListSearch(search))` 生成参数。刷新页面后，预取和页面查询应该请求同一页、同一组搜索结果。
 
 从零开发页面时，先看 `src/features/_example/index.tsx` 的完整样板，再对照系统参数或用户管理页接入真实接口。下文路径均相对 `apps/admin`。
 
@@ -35,9 +35,9 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 参考 `src/routes/_authenticated/system/params.tsx` 注册 TanStack 文件路由。页面守卫通过 `requireRoutePermission('param:read')` 校验访问权限，包括用户直接输入地址的情况。
 
-需要入口时，在 `src/components/layout/data/sidebar-data.ts` 声明侧栏标题、链接和权限，在 `src/lib/route-chunks.ts` 登记页面组件与路径映射。随后检查面包屑、标签页和入口预加载。
+需要入口时，在 `src/components/layout/data/sidebar-data.ts` 声明侧栏标题、链接和权限，在 `src/app/routing/route-chunks.ts` 登记页面组件与路径映射。随后检查面包屑、标签页和入口预加载。
 
-路由和导航由前端代码声明。可选模块通过 `src/config/*.gen.ts` 装配，菜单、路由和预取须一同随模块裁剪。变更文件路由后可运行 `pnpm --filter @verluma/admin routes:generate` 刷新路由树。
+路由和导航由前端代码声明。可选模块通过 `src/app/modules/*.gen.ts` 装配，菜单、路由和预取须一同随模块裁剪。变更文件路由后可运行 `pnpm --filter @verluma/admin routes:generate` 刷新路由树。
 
 </Step>
 <Step>
@@ -65,7 +65,7 @@ React Compiler 已全局启用，日常开发无需为性能手写 `useMemo` 或
 
 系统参数页用 `orpc.params.list.queryOptions({ input })` 构造查询选项。页面将当前页码、页大小和关键词交给这个过程，响应类型随契约推导。
 
-路由可参考 `src/lib/route-prefetch.ts` 的 `prefetchParamsPage`。使用 `queryClient.query(options).then(noop, noop)` 预热首屏，让页面与组件分块并行加载。由 QueryCache 统一处理请求错误。预取和页面须共用解析后的参数与缓存键。
+路由可参考 `src/app/routing/route-prefetch.ts` 的 `prefetchParamsPage`。使用 `queryClient.query(options).then(noop, noop)` 预热首屏，让页面与组件分块并行加载。由 QueryCache 统一处理请求错误。预取和页面须共用解析后的参数与缓存键。
 
 用户列表把状态、部门和表格显示设置按账号保存在当前浏览器。默认视图仅在没有显式关键词、状态、部门和 `view` 参数时提供筛选。清空默认筛选后用 `view=all` 保留「全部」状态。复用 `src/lib/list-search.ts` 解析地址栏参数，未安装部门模块时省略部门筛选。
 

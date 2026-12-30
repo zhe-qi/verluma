@@ -9,12 +9,12 @@ import {
   type SecurityLogEvent,
 } from '#infra/security-log-event'
 import { currentInstant } from '#shared/current-instant'
-import { assertDataScopeAccess } from '#shared/data-scope'
+import { assertDataScopeAccess } from '#shared/data-scope/access'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { appError, type AppError } from '#shared/errors'
 import { LOG_RETENTION_KEYS } from '#shared/log-retention'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { CurrentActor } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import {
   buildOffsetPage,
   type ListAuditLogsInput,

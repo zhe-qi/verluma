@@ -1,6 +1,6 @@
+import { normalizeTabKey } from '@/app/routing/route-tabs'
 import type { AiListSearchProps } from '@/config/ai-search'
 import { readListSearch } from '@/lib/list-search'
-import { normalizeTabKey } from '@/lib/route-tabs'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useLocation } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect } from 'react'

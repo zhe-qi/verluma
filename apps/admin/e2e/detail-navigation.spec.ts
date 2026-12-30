@@ -99,7 +99,7 @@ for (const kind of ['notices', 'webhooks'] as const) {
     test.skip(Boolean(process.env.E2E_BASE_URL), '使用模拟分页和详情数据')
     test.skip(
       kind === 'webhooks' &&
-        !existsSync(new URL('../src/config/ops.installed.ts', import.meta.url)),
+        !existsSync(new URL('../src/app/modules/ops.installed.ts', import.meta.url)),
       '未安装运维模块',
     )
     await installMockApi(page, 'admin')

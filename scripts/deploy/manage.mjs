@@ -17,7 +17,16 @@ import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isDeepStrictEqual, parseArgs, parseEnv } from 'node:util'
 
-import { docker, lockedImages, newDirectory, pack, seal, verify, writeJson } from './bundle.mjs'
+import {
+  docker,
+  imageVariables,
+  lockedImages,
+  newDirectory,
+  pack,
+  seal,
+  verify,
+  writeJson,
+} from './bundle.mjs'
 import {
   choose,
   composeDir,
@@ -145,7 +154,7 @@ function context(directory, settings) {
     }
     return config
   }
-  return { directory, env, selected, volumes, call, run, check }
+  return { directory, settings, env, selected, volumes, call, run, check }
 }
 
 function validate(ctx, install) {
@@ -260,19 +269,91 @@ function copyVolumes(ctx, dir, restore) {
   }
 }
 
-function backup(ctx, dir, values) {
+function resolveImages(config, pull) {
+  const images = {}
+  for (const image of new Set(Object.values(config.services).map((service) => service.image))) {
+    const identify = () => docker(['image', 'inspect', '--format', '{{.Id}}', image])
+    try {
+      images[image] = identify()
+    } catch {
+      if (!pull) {
+        throw new Error('本地镜像缺失 ' + image)
+      }
+      docker(['image', 'pull', image], {}, 'inherit')
+      images[image] = identify()
+    }
+  }
+  return images
+}
+
+function imageRefs(config) {
+  return Object.fromEntries(
+    Object.entries(imageVariables)
+      .filter(([name]) => config.services[name])
+      .map(([name, key]) => [key, config.services[name].image]),
+  )
+}
+
+function assertInstalledImages(installed, config, images) {
+  if (
+    !isDeepStrictEqual(installed.images, images) ||
+    (installed.imageRefs !== undefined &&
+      !isDeepStrictEqual(installed.imageRefs, imageRefs(config)))
+  ) {
+    throw new Error('服务镜像与安装记录不符。恢复需使用原发布包，升级请执行 upgrade')
+  }
+}
+
+function backupContext(ctx, installed) {
+  // 离线镜像由恢复时的旧发布包锁定，不把新包的标签写入站点配置。
+  if (ctx.selected.offline) {
+    return ctx
+  }
+  const settings = { ...ctx.settings }
+  const configured = imageRefs(ctx.check())
+  for (const [name, key] of Object.entries(imageVariables)) {
+    if (!Object.hasOwn(configured, key)) {
+      continue
+    }
+    let ref = installed.imageRefs?.[key]
+    if (installed.imageRefs === undefined) {
+      // 旧记录只有引用到 ID 的映射。配置已改时从本项目原容器取回角色，禁止按标签名猜测。
+      ref = configured[key]
+      if (!Object.hasOwn(installed.images, ref)) {
+        const id = ctx.call('ps', '--all', '--quiet', name)
+        if (!id || id.includes('\n')) {
+          throw new Error('无法确定旧镜像，请先用原部署配置和发布包核对 ' + name)
+        }
+        ref = docker(['inspect', '--format', '{{.Config.Image}}', id])
+      }
+    }
+    if (typeof ref !== 'string' || !Object.hasOwn(installed.images, ref)) {
+      throw new Error('无法匹配安装记录中的旧镜像 ' + name)
+    }
+    settings[key] = ref
+  }
+  const previous = context(ctx.directory, settings)
+  const config = previous.check()
+  assertInstalledImages(installed, config, resolveImages(config, false))
+  return previous
+}
+
+function backup(ctx, dir, values, installed) {
   if (
     (ctx.selected.cluster || ctx.selected.storage === 'external') &&
     !values['external-snapshot']
   ) {
     throw new Error('请先冻结写入并用 --external-snapshot 记录外部快照编号')
   }
+  const previous = backupContext(ctx, installed)
   newDirectory(dir)
-  stop(ctx)
-  for (const file of ['deploy.env', 'runtime.env', 'certificates', 'installation.json']) {
+  saveSettings(dir, previous.settings)
+  for (const file of ['runtime.env', 'certificates']) {
     cpSync(join(ctx.directory, file), join(dir, file), { recursive: true })
   }
-  copyVolumes(ctx, dir, false)
+  writeJson(join(dir, 'installation.json'), installed)
+  stop(previous)
+  copyVolumes(previous, dir, false)
   writeJson(join(dir, 'backup.json'), {
     createdAt: Temporal.Instant.fromEpochMilliseconds(
       Math.trunc(performance.timeOrigin + performance.now()),
@@ -340,7 +421,11 @@ function restore(dir, source) {
   const installed = JSON.parse(read(join(source, 'installation.json')))
   requireInstalled(installed, ctx.selected)
   assertVolumes(ctx, true)
-  Object.assign(ctx.env, lockedImages(projectRoot))
+  const locked = lockedImages(projectRoot)
+  Object.assign(ctx.env, locked)
+  // 在创建新卷之前，用备份中的运行配置和原发布包核对恢复所需镜像。
+  const config = context(source, { ...settings, ...locked }).check()
+  assertInstalledImages(installed, config, resolveImages(config, false))
   newDirectory(dir)
   for (const file of ['runtime.env', 'certificates']) {
     cpSync(join(source, file), join(dir, file), { recursive: true })
@@ -514,6 +599,9 @@ async function main() {
     requireInstalled(installed, ctx.selected)
     assertVolumes(ctx)
     Object.assign(ctx.env, lockedImages(projectRoot))
+    const config = ctx.check()
+    assertInstalledImages(installed, config, resolveImages(config, false))
+    output('配置与本地镜像符合安装记录')
     if (ctx.selected.storage === 'versitygw') {
       ctx.run('run', '--rm', '--pull', 'never', '--no-deps', '-T', 'storage-check')
     }
@@ -534,7 +622,7 @@ async function main() {
   }
   Object.assign(ctx.env, lockedImages(projectRoot))
   if (command === 'backup') {
-    backup(ctx, resolve(backupPath), values)
+    backup(ctx, resolve(backupPath), values, installed)
     return
   }
   if (!['install', 'start', 'upgrade'].includes(command)) {
@@ -542,36 +630,22 @@ async function main() {
   }
   validate(ctx, install)
   const config = ctx.check()
-  const images = {}
-  for (const image of new Set(Object.values(config.services).map((service) => service.image))) {
-    const identify = () => docker(['image', 'inspect', '--format', '{{.Id}}', image])
-    try {
-      images[image] = identify()
-    } catch {
-      if (ctx.selected.offline) {
-        throw new Error('离线镜像缺失 ' + image)
-      }
-      docker(['image', 'pull', image], {}, 'inherit')
-      images[image] = identify()
-    }
-  }
-  if (command === 'start' && !isDeepStrictEqual(installed.images, images)) {
-    throw new Error('服务镜像与安装记录不符。恢复需使用原发布包，升级请执行 upgrade')
+  const images = resolveImages(config, !ctx.selected.offline)
+  if (command === 'start') {
+    assertInstalledImages(installed, config, images)
+    await launch(ctx, settings, command)
+    return
   }
   if (command === 'upgrade') {
     if (!values['pitr-ready']) {
       throw new Error('请先验证 PITR 和隔离升级演练，再用 --pitr-ready 确认')
     }
-    backup(ctx, resolve(backupPath), values)
-  }
-  if (command === 'start') {
-    await launch(ctx, settings, command)
-    return
+    backup(ctx, resolve(backupPath), values, installed)
   }
   const complete = transition(ctx, command, installed)
   try {
     await launch(ctx, settings, command)
-    complete({ selection: ctx.selected, images })
+    complete({ selection: ctx.selected, images, imageRefs: imageRefs(config) })
   } catch (error) {
     stop(ctx)
     throw error

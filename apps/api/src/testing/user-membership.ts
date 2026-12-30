@@ -3,7 +3,7 @@ import type { PgAsyncDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
-import { setUserDepartment } from '#shared/scope-strategy'
+import { setUserDepartment } from '#shared/data-scope/strategy'
 import { users } from '@verluma/db/schema'
 
 type Fixture = typeof users.$inferInsert & { departmentId?: string | null }

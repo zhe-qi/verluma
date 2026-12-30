@@ -2,8 +2,8 @@ import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { AiEnvService } from '#infra/ai-env'
-import { semanticMatch } from '#shared/ai-capabilities'
+import { AiEnvService } from '#infra/ai/env'
+import { semanticMatch } from '#shared/ai/capabilities'
 import {
   aiKeywordSchema,
   aiOptionalRecordIdSchema,
@@ -12,7 +12,7 @@ import {
   defineReadTool,
   projectModelFields,
   type AiCapabilityContribution,
-} from '#shared/ai-capability-types'
+} from '#shared/ai/capability-types'
 import { appError } from '#shared/errors'
 import { ListRolesInputSchema, type Role } from '@verluma/contract'
 

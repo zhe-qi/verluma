@@ -1,3 +1,4 @@
+import { preloadRouteChunk } from '@/app/routing/route-chunks'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
   DropdownMenu,
@@ -24,7 +25,6 @@ import {
   SidebarMenuSubItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { preloadRouteChunk } from '@/lib/route-chunks'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'

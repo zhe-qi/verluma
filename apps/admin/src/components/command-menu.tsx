@@ -1,3 +1,5 @@
+import { getAiCommands } from '@/app/modules/ai.gen'
+import { preloadRouteChunk } from '@/app/routing/route-chunks'
 import { canUseOptionalAction } from '@/components/can'
 import { Badge } from '@/components/ui/badge'
 import {
@@ -10,10 +12,8 @@ import {
   CommandList,
   CommandSeparator,
 } from '@/components/ui/command'
-import { getAiCommands } from '@/config/ai.gen'
 import { useSearch, type PageCommandGroup } from '@/context/search-provider'
 import { useTheme } from '@/context/theme-provider'
-import { preloadRouteChunk } from '@/lib/route-chunks'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore, type AiLaunch } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'

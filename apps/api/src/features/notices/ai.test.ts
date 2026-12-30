@@ -7,7 +7,7 @@ import { beforeAll } from 'vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { DbService } from '#infra/db.layer'
-import { createAiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai/capabilities'
 import { CurrentActor } from '#shared/request-context'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { CreateNoticeInputSchema, MAX_PAGE } from '@verluma/contract'

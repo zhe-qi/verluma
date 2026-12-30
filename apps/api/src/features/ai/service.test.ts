@@ -16,8 +16,8 @@ import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { listRoleMembers } from '#features/roles/service'
 import { getUserById, listUsers } from '#features/users/service'
-import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai-env'
-import { AiService, createAiService } from '#infra/ai.layer'
+import { AiService, createAiService } from '#infra/ai/ai.layer'
+import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai/env'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
@@ -31,11 +31,12 @@ import {
   defineWriteTool,
   type AiCapabilityContribution,
   type AiWriteToolCapability,
-} from '#shared/ai-capabilities'
-import { resolveSemanticDepartmentForAi } from '#shared/ai-department'
-import { redactAiFields } from '#shared/ai-snapshot-projection'
-import { updatePreview } from '#shared/ai-write-proposal'
+} from '#shared/ai/capabilities'
+import { resolveSemanticDepartmentForAi } from '#shared/ai/department'
+import { redactAiFields } from '#shared/ai/snapshot-projection'
+import { updatePreview } from '#shared/ai/write-proposal'
 import { currentInstant } from '#shared/current-instant'
+import { setUserDepartment, setUserDepartments } from '#shared/data-scope/strategy'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
@@ -43,7 +44,6 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { setUserDepartment, setUserDepartments } from '#shared/scope-strategy'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
@@ -1242,7 +1242,10 @@ describe('AI 会话基础切片', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const actor = (yield* loadPrincipalFromDb(userSuperAdmin))!
-          const { id } = yield* conversation({ userId: actor.id, departmentId: actor.departmentId })
+          const { id } = yield* conversation({
+            userId: actor.id,
+            departmentId: actor.departmentId,
+          })
           const secret = 'old-secret'
           const safe = '[REDACTED_PRIVATE_PARAM]'
           const pub = { key: 'public', isPublic: true, value: 'public-value' }

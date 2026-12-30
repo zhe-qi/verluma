@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { aiToolContext } from '#features/ai/logic'
-import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
 
 import { APPLY_FILTERS, planPageNavigation } from './ai-page-action.ts'
 import { describeAiTools, fitAiTools, aiToolTokens } from './ai-tools.ts'

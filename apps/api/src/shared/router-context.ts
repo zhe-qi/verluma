@@ -1,6 +1,6 @@
 import { Context, Option } from 'effect'
 
-import { requireAuthenticatedUser } from '#shared/data-scope'
+import { requireAuthenticatedUser } from '#shared/data-scope/access'
 import type { AppRouterServices } from '#shared/module-manifest'
 import { middlewareGen } from '#shared/orpc'
 import type { OrpcHandlerContext } from '#shared/orpc'

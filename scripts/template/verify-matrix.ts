@@ -75,16 +75,23 @@ const verify = Effect.fnUntraced(function* (
     'scripts/deploy/workflow/compose.workflow.yml',
     'scripts/deploy/manage.mjs',
     'scripts/deploy/verify.mjs',
+    'apps/api/dev/deployment-check.mjs',
     'apps/api/dev/state-transfer.mjs',
   ]) {
     assert.ok(existsSync(join(cwd, file)), `派生工程缺少部署文件 ${file}`)
   }
-  const browser = 'apps/api/dev/deployment-check.mjs'
-  assert.equal(
-    existsSync(join(cwd, browser)),
-    requiredModules(browser).every((id: string) => selected.includes(id)),
-    browser,
-  )
+  const checks = ['ops', 'departments', 'approvals'].filter((id) => selected.includes(id))
+  const transfers = selected.includes('exports') && selected.includes('imports')
+  if (transfers) {
+    checks.push('transfers')
+  }
+  const files = checks.map((name) => name + '.mjs')
+  if (transfers && selected.includes('approvals')) {
+    files.push('approved-export.mjs')
+  }
+  const checkDir = join(cwd, 'apps/api/dev/deployment-check')
+  const actual = existsSync(checkDir) ? yield* tryAsync(() => readdir(checkDir)) : []
+  assert.deepEqual(actual.sort(), files.sort())
   const migrations = join(cwd, 'libs/db/migrations')
   const entries = yield* tryAsync(() => readdir(migrations))
   entries.sort()
@@ -144,6 +151,16 @@ const verify = Effect.fnUntraced(function* (
     }
   }
   yield* pnpm('install', '--frozen-lockfile')
+  const browserPlan = yield* trySync(() =>
+    execFileSync('pnpm', ['--silent', 'deployment:check', '--plan'], {
+      cwd,
+      env,
+      encoding: 'utf8',
+    }),
+  )
+  assert.equal(browserPlan.trim(), ['core', ...checks].join(' '))
+  const apiPackage = yield* tryAsync(() => readFile(join(cwd, 'apps/api/package.json'), 'utf8'))
+  assert.equal(apiPackage.includes('"fflate"'), transfers)
   for (const pkg of ['excelize', 'csv']) {
     assert.equal(existsSync(join(cwd, 'libs', pkg)), selected.includes('exports'), pkg)
   }
@@ -154,15 +171,15 @@ const verify = Effect.fnUntraced(function* (
     'apps/admin/src/features/system/enterprise-identity',
     'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
     'apps/api/src/http/plugins/enterprise-events.plugin.ts',
-    'apps/api/src/infra/enterprise-dingtalk-stream.ts',
-    'apps/api/src/infra/enterprise-feishu-stream.ts',
-    'apps/api/src/infra/enterprise-login.ts',
-    'apps/api/src/infra/enterprise-login-provider.ts',
+    'apps/api/src/infra/enterprise-identity/dingtalk-stream.ts',
+    'apps/api/src/infra/enterprise-identity/feishu-stream.ts',
+    'apps/api/src/infra/enterprise-identity/login.ts',
+    'apps/api/src/infra/enterprise-identity/login-provider.ts',
   ]) {
     assert.equal(existsSync(join(cwd, path)), enterprise, path)
   }
   const enterpriseBinding = yield* tryAsync(() =>
-    readFile(join(cwd, 'apps/admin/src/config/enterprise-identity.gen.ts'), 'utf8'),
+    readFile(join(cwd, 'apps/admin/src/app/modules/enterprise-identity.gen.ts'), 'utf8'),
   )
   assert.ok(
     enterpriseBinding.includes(
@@ -173,7 +190,7 @@ const verify = Effect.fnUntraced(function* (
   assert.equal(existsSync(join(cwd, 'apps/admin/src/features/printing')), printing)
   assert.equal(existsSync(join(cwd, 'apps/api/src/http/plugins/printing.plugin.ts')), printing)
   const binding = yield* tryAsync(() =>
-    readFile(join(cwd, 'apps/admin/src/config/printing.gen.ts'), 'utf8'),
+    readFile(join(cwd, 'apps/admin/src/app/modules/printing.gen.ts'), 'utf8'),
   )
   assert.ok(binding.includes(printing ? 'printing.installed' : 'printing.absent'))
   for (const locale of ['en', 'zh-CN']) {
@@ -252,7 +269,7 @@ const verify = Effect.fnUntraced(function* (
       assert.equal(moduleRegistry.auth(enterpriseEnv)?.route('/enterprise/start'),
         hasEnterprise && installed.includes('departments') ? 'login' : undefined)
       if (!hasEnterprise) {
-        const { enterpriseIdentityNavItems, EnterpriseLogin } = await import('./apps/admin/src/config/enterprise-identity.gen.ts')
+        const { enterpriseIdentityNavItems, EnterpriseLogin } = await import('./apps/admin/src/app/modules/enterprise-identity.gen.ts')
         assert.deepEqual(enterpriseIdentityNavItems(), [])
         assert.equal(EnterpriseLogin({ disabled: false }), null)
       } else if (!installed.includes('departments')) {
@@ -341,14 +358,14 @@ const verify = Effect.fnUntraced(function* (
           : []),
         'apps/api/src/features/users/service.test.ts',
         'apps/api/src/features/roles/service.test.ts',
-        'apps/api/src/shared/scope-plan.test.ts',
-        'apps/api/src/shared/scope-sql.test.ts',
+        'apps/api/src/shared/data-scope/plan.test.ts',
+        'apps/api/src/shared/data-scope/sql.test.ts',
         'apps/api/src/shared/tenant-scope.test.ts',
       ]
     : []
   yield* pnpm(
     'test',
-    'apps/admin/src/config/module-fallbacks.test.ts',
+    'apps/admin/src/app/modules/module-fallbacks.test.ts',
     ...(enterprise ? ['apps/admin/src/features/system/enterprise-identity/access.test.ts'] : []),
     'apps/api/src/features/dashboard/core.test.ts',
     ...(selected.includes('external') ? ['apps/api/src/http/plugins/external.plugin.test.ts'] : []),
@@ -366,7 +383,7 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
   yield* pnpm('check:static')
-  yield* pnpm('exec', 'node', 'scripts/dev/agent-check.ts', '--guides-only')
+  yield* pnpm('exec', 'node', 'scripts/agent/check.ts', '--guides-only')
   yield* pnpm('--filter', '@verluma/api', 'build')
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing-check.js')), printing)
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing')), printing)

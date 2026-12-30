@@ -1,3 +1,4 @@
+import { normalizeTabKey } from '@/app/routing/route-tabs'
 import { Can, canUseOptionalAction } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import {
@@ -10,7 +11,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { applyServerError, getRequestErrorStatus } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
-import { normalizeTabKey } from '@/lib/route-tabs'
 import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'

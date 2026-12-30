@@ -5,8 +5,8 @@ import { tool, type ModelMessage } from 'ai'
 import sdk from 'ai/package.json' with { type: 'json' }
 import { z } from 'zod'
 
-import { parseAiEnv } from '#infra/ai-env'
-import { createAiService, type AiServiceShape } from '#infra/ai.layer'
+import { createAiService, type AiServiceShape } from '#infra/ai/ai.layer'
+import { parseAiEnv } from '#infra/ai/env'
 
 import { createFixture, type PilotCase } from './cases.ts'
 

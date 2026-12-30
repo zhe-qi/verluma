@@ -36,7 +36,7 @@ import {
 } from '@verluma/contract/errors'
 import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 
-import { authorizeAction, type AuthenticatedUser } from './data-scope.ts'
+import { authorizeAction, type AuthenticatedUser } from './data-scope/access.ts'
 import {
   CapacityUnavailable,
   appError,

@@ -1,4 +1,4 @@
-import { isOAuthLogin } from '@/config/oauth.gen'
+import { isOAuthLogin } from '@/app/modules/oauth.gen'
 import { SignIn } from '@/features/auth/sign-in'
 import { useAuthStore } from '@/stores/auth-store'
 import { createFileRoute, redirect } from '@tanstack/react-router'

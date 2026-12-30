@@ -1,8 +1,8 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
 
-import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai-capability-types'
-import { createPreview, type ProposalFormatSpec } from '#shared/ai-write-proposal'
+import { defineWriteTool, type AiCapabilityContribution } from '#shared/ai/capability-types'
+import { createPreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import {
   CreateExportJobInputSchema,
   ExportJobTypeSchema,

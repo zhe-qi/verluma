@@ -4,8 +4,12 @@ import type { ListUsersInput } from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { activeRoleGrantSql } from './active-role-grant.ts'
-import { toScopeSql, type DataScopePlan } from './scope-sql.ts'
-import { userDepartmentFilter, userDepartmentId, usersInDepartments } from './scope-strategy.ts'
+import { toScopeSql, type DataScopePlan } from './data-scope/sql.ts'
+import {
+  userDepartmentFilter,
+  userDepartmentId,
+  usersInDepartments,
+} from './data-scope/strategy.ts'
 import { keywordFilter } from './sql-filters.ts'
 
 /** 账号级授权归主部门，兼职仅使对应任职上的授权可见。 */

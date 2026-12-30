@@ -1,4 +1,4 @@
-import { exportListKeys } from '@/config/exports.gen'
+import { exportListKeys } from '@/app/modules/exports.gen'
 import { orpc, orpcPublic } from '@/lib/orpc'
 import { startupConfigQuery } from '@/lib/startup-config'
 import { QueryClient } from '@tanstack/react-query'

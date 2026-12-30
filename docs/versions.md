@@ -20,13 +20,13 @@
 
 | 依赖 / 运行时                                        | 版本线                           | 在本项目中的用法                                                                                         |
 | :--------------------------------------------------- | :------------------------------- | :------------------------------------------------------------------------------------------------------- |
-| `effect` / `@effect/vitest` / `@effect/sql-pg`       | `4.2.2`                          | 用 v4 的 `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect` 和 `Semaphore.make` |
+| `effect` / `@effect/vitest` / `@effect/sql-pg`       | `4.2.3`                          | 用 v4 的 `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect` 和 `Semaphore.make` |
 | `zod`                                                | `4.6.7`                          | 契约、配置与任务载荷的运行时校验                                                                         |
 | `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.32`                         | 使用 `relations-v2` 和 `defineRelations` 启用 `joins: true`。`@better-auth/passkey` 保持同版本           |
 | `postgres`                                           | `4.4.0`                          | 用于迁移、种子数据和只读数据库诊断。运行时 `DbService` 使用 `@effect/sql-pg`                             |
-| `@hatchet-dev/typescript-sdk`                        | `1.53.1`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
+| `@hatchet-dev/typescript-sdk`                        | `1.53.2`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
 | `@cap.js/server`                                     | `4.0.5`                          | CJS 默认导出 `Cap` 类                                                                                    |
-| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.20` / `3.0.112` / `4.0.216` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`       |
+| `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.23` / `3.0.112` / `4.0.219` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`    |
 
 <!-- module:external -->
 
@@ -36,17 +36,17 @@
 
 ### 管理台
 
-| 依赖 / 运行时            | 版本线             | 在本项目中的用法                                                                                                |
-| :----------------------- | :----------------- | :-------------------------------------------------------------------------------------------------------------- |
-| `react` / React Compiler | `19.3.1` / `1.0.0` | 支持 `<Activity>` 和 `<ViewTransition>`。使用内置的 `react/compiler-runtime`，无需另装 `react-compiler-runtime` |
-| `@inlang/paraglide-js`   | `3.5.1`            | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                |
-| `@xyflow/react`          | `13.1.0`           | 用于审批流程设计器，移除审批模块时一起移除                                                                      |
+| 依赖 / 运行时            | 版本线               | 在本项目中的用法                                                                                                     |
+| :----------------------- | :------------------- | :------------------------------------------------------------------------------------------------------------------- |
+| `react` / React Compiler | `19.3.1` / `0.164.0` | 通过 `oxc-transform-react` 编译，支持 `<Activity>` 和 `<ViewTransition>`。使用 React 内置的 `react/compiler-runtime` |
+| `@inlang/paraglide-js`   | `3.5.1`              | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                     |
+| `@xyflow/react`          | `13.1.0`             | 用于审批流程设计器，移除审批模块时一起移除                                                                           |
 
 ### 日志、追踪和工具库
 
 | 依赖 / 运行时                                   | 版本线             | 在本项目中的用法                                                                                                        |
 | :---------------------------------------------- | :----------------- | :---------------------------------------------------------------------------------------------------------------------- |
-| `@effect/opentelemetry`                         | `4.2.2`            | 从主入口导入 `OtelTracer`、`OtelLogger`、`OtelMetrics` 和 `Resource`，从子路径导入 `NodeSdk`                            |
+| `@effect/opentelemetry`                         | `4.2.3`            | 从主入口导入 `OtelTracer`、`OtelLogger`、`OtelMetrics` 和 `Resource`，从子路径导入 `NodeSdk`                            |
 | `@opentelemetry/api` / `sdk-trace` / `sdk-logs` | `1.10.0` / `3.2.0` | 日志已并入 `@opentelemetry/api`，无需 `api-logs`。追踪包已合并到 `sdk-trace`。构造 Processor 时传入 `{ exporter }` 对象 |
 | `safe-stable-stringify`                         | `3.0.1`            | ESM 默认导出，`configure` 命名导出                                                                                      |
 | `content-disposition`                           | `3.1.0`            | 按名称导入 `create`、`parse` 或 `format`，不能直接调用默认导出。包内自带类型，无需另装 `@types/*`                       |

@@ -1,9 +1,12 @@
+import {
+  installed as departmentsInstalled,
+  useDepartmentOptions,
+} from '@/app/modules/departments.gen'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Combobox } from '@/components/ui/combobox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { installed as departmentsInstalled, useDepartmentOptions } from '@/config/departments.gen'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { updateSelectedIds } from '@/lib/selected-ids'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'

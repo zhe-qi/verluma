@@ -3,8 +3,8 @@ import type { FastifyInstance } from 'fastify'
 
 import { enqueueEnterpriseEvent } from '#features/enterprise-identity/notifications'
 import { eventSource } from '#features/enterprise-identity/service'
-import { loadEnterpriseConfig } from '#infra/enterprise-config'
-import { verifyEnterpriseEvent } from '#infra/enterprise-events'
+import { loadEnterpriseConfig } from '#infra/enterprise-identity/config'
+import { verifyEnterpriseEvent } from '#infra/enterprise-identity/events'
 import type { AppRouterServices } from '#shared/module-manifest'
 import { CurrentTenant } from '#shared/tenant'
 

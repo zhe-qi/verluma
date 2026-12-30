@@ -1,3 +1,9 @@
+import { useAiListSearch, useAiPageSelection, useDisableSelection } from '@/app/modules/ai.gen'
+import {
+  useDepartmentOptions,
+  installed as departmentsInstalled,
+} from '@/app/modules/departments.gen'
+import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/app/modules/exports.gen'
 import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
@@ -23,9 +29,6 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CodeBlockCopyButton } from '@/components/ui/code-block'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useAiListSearch, useAiPageSelection, useDisableSelection } from '@/config/ai.gen'
-import { useDepartmentOptions, installed as departmentsInstalled } from '@/config/departments.gen'
-import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/config/exports.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'

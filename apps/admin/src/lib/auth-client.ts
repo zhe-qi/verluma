@@ -1,4 +1,4 @@
-import { oauthPlugins } from '@/config/oauth.gen'
+import { oauthPlugins } from '@/app/modules/oauth.gen'
 import { API_BASE_URL, buildApiUrl } from '@/lib/api-base'
 import { m } from '@/paraglide/messages.js'
 import { passkeyClient } from '@better-auth/passkey/client'

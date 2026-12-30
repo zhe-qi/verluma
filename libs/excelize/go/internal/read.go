@@ -33,13 +33,8 @@ func (s *session) copyInput(file *os.File) error {
 	}
 }
 
-// API 对所有 ZIP 项、CRC、关系和实际坐标做全量预检。这里在 OpenFile
-// 之前另核算本进程的落盘空间，避免共享字符串索引额外使用一份临时文件。
+// 按 Excelize 实际使用的归档视图预留临时空间。共享字符串还要写一份索引。
 func (s *session) reserveInput(file *os.File) ([]string, error) {
-	var signature [4]byte
-	if _, err := file.ReadAt(signature[:], 0); err != nil || string(signature[:]) != "PK\x03\x04" {
-		return nil, invalidFile
-	}
 	archive, err := zip.NewReader(file, s.bytes)
 	if err != nil {
 		return nil, err
@@ -91,6 +86,9 @@ func (s *session) read() (result error) {
 	}()
 	defer closeResource(input, &result)
 	if err := s.copyInput(input); err != nil {
+		return err
+	}
+	if err := s.preflight(input); err != nil {
 		return err
 	}
 	spilled, err := s.reserveInput(input)

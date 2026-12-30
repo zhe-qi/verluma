@@ -1,3 +1,4 @@
+import { beginRouteProgress, endRouteProgress } from '@/app/routing/route-progress'
 import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -11,7 +12,6 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { TableCell, TableRow } from '@/components/ui/table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
-import { beginRouteProgress, endRouteProgress } from '@/lib/route-progress'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'

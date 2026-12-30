@@ -1,10 +1,10 @@
 import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { type AiPageCapability } from '#shared/ai-capabilities'
-import { isScopeSubsumedBy, redactAiFields } from '#shared/ai-snapshot-projection'
+import { type AiPageCapability } from '#shared/ai/capabilities'
+import { isScopeSubsumedBy, redactAiFields } from '#shared/ai/snapshot-projection'
+import { type DataScopePlan } from '#shared/data-scope/plan'
 import { createRowMapper } from '#shared/row-types'
-import { type DataScopePlan } from '#shared/scope-plan'
 import {
   AiExecutionSnapshotSchema,
   AiScopeSnapshotSchema,
@@ -32,7 +32,7 @@ export {
   isScopeSubsumedBy,
   redactAiFields,
   redactAiFieldsWithStats,
-} from '#shared/ai-snapshot-projection'
+} from '#shared/ai/snapshot-projection'
 
 export const toConversation = createRowMapper(AiConversationSchema, [
   'createdAt',

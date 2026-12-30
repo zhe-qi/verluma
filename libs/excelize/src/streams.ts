@@ -18,7 +18,7 @@ import {
 
 export type WriteSheet = {
   name: string
-  columns: readonly { header: string; width: number }[]
+  columns: readonly { header: string; width?: number }[]
   rows: AsyncIterable<readonly string[]> | Iterable<readonly string[]>
 }
 
@@ -166,19 +166,24 @@ function validate(value: string, sheetIndex: number, row: number, column: number
   }
 }
 
-function encodeSheet(sheet: WriteSheet, sheetIndex: number, limits: ExcelizeLimits) {
+function encodeSheet(
+  sheet: WriteSheet,
+  sheetIndex: number,
+  limits: ExcelizeLimits,
+  sampleRows: number,
+) {
   const { name, columns } = sheet
   within(columns.length > 0 && columns.length <= limits.maxColumns, { sheetIndex, row: 1 })
-  let length = Buffer.byteLength(JSON.stringify({ name, columns: [] })) + 1
+  let length = Buffer.byteLength(JSON.stringify({ name, columns: [], sampleRows })) + 1
   const encoded = columns.map(({ header, width }, i) => {
     validate(header, sheetIndex, 1, i + 1)
-    check(Number.isFinite(width) && width > 0 && width <= 255)
+    check(width === undefined || (Number.isFinite(width) && width > 0 && width <= 255))
     const column = { header, width }
     length += Buffer.byteLength(JSON.stringify(column)) + (i === 0 ? 0 : 1)
     within(length <= limits.maxFrameBytes, { sheetIndex, row: 1, column: i + 1 })
     return column
   })
-  return Buffer.from(JSON.stringify({ name, columns: encoded }))
+  return Buffer.from(JSON.stringify({ name, columns: encoded, sampleRows }))
 }
 
 function encodeRows(
@@ -262,59 +267,76 @@ export async function writeSheets(
     names.add(name.toLowerCase())
     within(columns.length <= limits.maxCells - cells, { sheetIndex: index, row: 1 })
     cells += columns.length
+    // 只有数组可重放。样本按原有帧预算单独发送，Go 只保留列宽，不缓存整批样本。
+    const sample =
+      Array.isArray(sheet.rows) && columns.some((c) => c.width === undefined)
+        ? sheet.rows.slice(0, 100)
+        : []
     // oxlint-disable-next-line no-await-in-loop -- 每张表独立开启流式写入器
-    await session.acknowledge(tag.sheet, encodeSheet(sheet, index, limits))
+    await session.acknowledge(tag.sheet, encodeSheet(sheet, index, limits, sample.length))
     const target = batchTarget(batch)
     const headerBytes = 16 + Buffer.byteLength(name)
-    let line = 1
-    let buffered = 0
-    let pending: (readonly string[])[] = []
-    const flush = async () => {
-      const body = encodeRows(
-        { index, name },
-        ++sequence,
-        line - pending.length + 1,
-        pending,
-        headerBytes + buffered,
-      )
-      const started = performance.now()
-      await session.acknowledge(tag.rows, body)
-      target.observe(started, buffered, pending.length)
-      pending = []
-      buffered = 0
-    }
-    // oxlint-disable-next-line no-await-in-loop -- 逐表消费，禁止并发拉取后续工作表
-    for await (const fields of guarded(sheet.rows, session.signal)) {
-      const row = line + 1
-      const position = { sheetIndex: index, row }
-      within(row <= limits.maxRows && fields.length <= limits.maxCells - cells, position)
-      if (fields.length !== columns.length) {
-        throw new ExcelizeError('FILE_INVALID', position)
+    const sendRows = async (
+      kind: typeof tag.sample | typeof tag.rows,
+      source: WriteSheet['rows'],
+    ) => {
+      let used = cells
+      let line = 1
+      let buffered = 0
+      let pending: (readonly string[])[] = []
+      const flush = async () => {
+        const body = encodeRows(
+          { index, name },
+          ++sequence,
+          line - pending.length + 1,
+          pending,
+          headerBytes + buffered,
+        )
+        const started = performance.now()
+        await session.acknowledge(kind, body)
+        target.observe(started, buffered, pending.length)
+        pending = []
+        buffered = 0
       }
-      cells += fields.length
-      let size = 8 + 4 * fields.length
-      for (const [j, value] of fields.entries()) {
-        validate(value, index, row, j + 1)
-        size += Buffer.byteLength(value)
-        within(headerBytes + size + 1 <= limits.maxFrameBytes, { ...position, column: j + 1 })
+      for await (const fields of guarded(source, session.signal)) {
+        const row = line + 1
+        const position = { sheetIndex: index, row }
+        within(row <= limits.maxRows && fields.length <= limits.maxCells - used, position)
+        if (fields.length !== columns.length) {
+          throw new ExcelizeError('FILE_INVALID', position)
+        }
+        used += fields.length
+        let size = 8 + 4 * fields.length
+        for (const [j, value] of fields.entries()) {
+          validate(value, index, row, j + 1)
+          size += Buffer.byteLength(value)
+          within(headerBytes + size + 1 <= limits.maxFrameBytes, { ...position, column: j + 1 })
+        }
+        if (
+          pending.length &&
+          (buffered + size > target.bytes ||
+            headerBytes + buffered + size + 1 > limits.maxFrameBytes)
+        ) {
+          await flush()
+        }
+        line = row
+        pending.push([...fields])
+        buffered += size
+        if (pending.length >= target.rows || buffered >= target.bytes) {
+          await flush()
+        }
       }
-      if (
-        pending.length &&
-        (buffered + size > target.bytes || headerBytes + buffered + size + 1 > limits.maxFrameBytes)
-      ) {
+      if (pending.length) {
         await flush()
       }
-      line = row
-      pending.push([...fields])
-      buffered += size
-      if (pending.length >= target.rows || buffered >= target.bytes) {
-        await flush()
-      }
+      return used
     }
-    if (pending.length) {
-      // oxlint-disable-next-line no-await-in-loop -- 表结束前发送最后一批
-      await flush()
+    if (sample.length) {
+      // oxlint-disable-next-line no-await-in-loop -- 样本确认完毕才允许发送正式数据
+      await sendRows(tag.sample, sample)
     }
+    // oxlint-disable-next-line no-await-in-loop -- 仅对正式数据累计工作簿用量
+    cells = await sendRows(tag.rows, sheet.rows)
     // oxlint-disable-next-line no-await-in-loop -- 等待表刷新成功后再开下一张表
     await session.acknowledge(tag.sheetEnd)
   }

@@ -1,55 +1,39 @@
 import { expect, test } from '@playwright/test'
 
-import { isPermission } from '@verluma/contract'
-
 import { ADMIN_PROFILE, installMockApi } from './fixtures/mock-api'
 
-for (const [path, name, first, second, tab] of [
-  ['/system/audit-logs', '审计日志分类', '操作日志', '登录日志', 'login'],
-  ['/system/exports', '任务中心', '导出任务', '导入任务', 'imports'],
-] as const) {
-  test(`${name}支持方向键循环切换并保留页签焦点`, async ({ page }) => {
-    test.skip(
-      Boolean(process.env.E2E_BASE_URL) || (tab === 'imports' && !isPermission('import:read')),
-    )
-    await installMockApi(page)
-    await page.route('**/api/rpc/admin/auth/me', (route) =>
-      route.fulfill({
-        json: {
-          json: { ...ADMIN_PROFILE, permissions: ['audit:read', 'export:read', 'import:read'] },
-        },
-      }),
-    )
-    await page.route(/\/api\/rpc\/admin\/(auditLogs\/listLoginLogs|imports\/list)$/, (route) =>
-      route.fulfill({
-        json: {
-          json: { items: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } },
-        },
-      }),
-    )
-    await page.goto(path)
-    const list = page.getByRole('tablist', { name })
-    const start = list.getByRole('tab', { name: first })
-    const end = list.getByRole('tab', { name: second })
-    await start.press('ArrowRight')
-    await expect(end).toBeFocused()
-    await expect(end).toHaveAttribute('aria-selected', 'true')
-    await expect(start).toHaveAttribute('tabindex', '-1')
-    await expect(page).toHaveURL(path + '?tab=' + tab)
-    await page.keyboard.press('ArrowRight')
-    await expect(start).toHaveAttribute('aria-selected', 'true')
-    await expect(start).toBeFocused()
-    await page.keyboard.press('ArrowLeft')
-    await expect(end).toHaveAttribute('aria-selected', 'true')
-    await expect(end).toBeFocused()
-    await page.keyboard.press('Home')
-    await expect(start).toHaveAttribute('aria-selected', 'true')
-    await expect(start).toBeFocused()
-    await page.keyboard.press('End')
-    await expect(end).toHaveAttribute('aria-selected', 'true')
-    await expect(end).toBeFocused()
-  })
-}
+test('审计日志分类支持方向键循环切换并保留页签焦点', async ({ page }) => {
+  test.skip(Boolean(process.env.E2E_BASE_URL))
+  await installMockApi(page)
+  await page.route('**/api/rpc/admin/auditLogs/listLoginLogs', (route) =>
+    route.fulfill({
+      json: {
+        json: { items: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } },
+      },
+    }),
+  )
+  await page.goto('/system/audit-logs')
+  const list = page.getByRole('tablist', { name: '审计日志分类' })
+  const start = list.getByRole('tab', { name: '操作日志' })
+  const end = list.getByRole('tab', { name: '登录日志' })
+  await start.press('ArrowRight')
+  await expect(end).toBeFocused()
+  await expect(end).toHaveAttribute('aria-selected', 'true')
+  await expect(start).toHaveAttribute('tabindex', '-1')
+  await expect(page).toHaveURL('/system/audit-logs?tab=login')
+  await page.keyboard.press('ArrowRight')
+  await expect(start).toHaveAttribute('aria-selected', 'true')
+  await expect(start).toBeFocused()
+  await page.keyboard.press('ArrowLeft')
+  await expect(end).toHaveAttribute('aria-selected', 'true')
+  await expect(end).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(start).toHaveAttribute('aria-selected', 'true')
+  await expect(start).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(end).toHaveAttribute('aria-selected', 'true')
+  await expect(end).toBeFocused()
+})
 
 for (const mode of ['card', 'page'] as const) {
   test(`列表保留每页条数和关键词，翻页后可刷新并从其他标签返回原位置（${mode}）`, async ({

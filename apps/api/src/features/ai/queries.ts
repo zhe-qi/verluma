@@ -4,21 +4,21 @@ import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
-import { type AiEnv, AiEnvService } from '#infra/ai-env'
-import { AiService } from '#infra/ai.layer'
+import { AiService } from '#infra/ai/ai.layer'
+import { type AiEnv, AiEnvService } from '#infra/ai/env'
 import { AuthzService } from '#infra/authz.layer'
-import { AiCapabilityRegistry, type AiCapabilityRegistryShape } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry, type AiCapabilityRegistryShape } from '#shared/ai/capabilities'
 import {
   type AiCreateFieldProjection,
   projectAiCreateCard,
   Unmasked,
-} from '#shared/ai-field-projection'
-import { AI_SKILL_READ_TOOL } from '#shared/ai-skills'
-import { publicProposal } from '#shared/ai-write-proposal'
-import { toAuthzPrincipalSlice } from '#shared/data-scope'
+} from '#shared/ai/field-projection'
+import { AI_SKILL_READ_TOOL } from '#shared/ai/skills'
+import { publicProposal } from '#shared/ai/write-proposal'
+import { toAuthzPrincipalSlice } from '#shared/data-scope/access'
+import { createRowAccessCheck, resolveDataScope, canAccessRow } from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
-import { createRowAccessCheck, resolveDataScope, canAccessRow } from '#shared/scope-plan'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   AI_PAGE_READ_TOOL,

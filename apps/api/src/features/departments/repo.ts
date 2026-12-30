@@ -4,8 +4,8 @@ import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { outcome } from '#shared/outcome'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import { keywordFilter, requireReturningRow } from '#shared/sql-filters'
 import {
   DEPARTMENT_PATCH_FIELDS,

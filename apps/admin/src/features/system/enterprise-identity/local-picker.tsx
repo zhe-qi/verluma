@@ -1,6 +1,6 @@
+import { useDepartmentOptions } from '@/app/modules/departments.gen'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { useDepartmentOptions } from '@/config/departments.gen'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { orpc } from '@/lib/orpc'
 import { displayDepartmentName, displayRoleName } from '@/lib/preset-labels'

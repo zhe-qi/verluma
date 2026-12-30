@@ -8,11 +8,11 @@ import {
   AiCapabilityRegistry,
   authorizeAiPageRead,
   type AiPageCapability,
-} from '#shared/ai-capabilities'
-import { authorizeAction } from '#shared/data-scope'
+} from '#shared/ai/capabilities'
+import { authorizeAction } from '#shared/data-scope/access'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { appError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import { tupleKey } from '#shared/tuple-key'
 import {
   AI_NAVIGATION_TIMEOUT_MS,

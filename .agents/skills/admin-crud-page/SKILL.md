@@ -13,8 +13,8 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 ## 工作流
 
 1. 先完成契约，在非生产 API 的 `/doc` 选择「管理端（admin）」核对接口。业务查询与变更使用 [oRPC 客户端](../../../apps/admin/src/lib/orpc.ts)。
-2. 新增独立页面时，参考[用户管理路由](../../../apps/admin/src/routes/_authenticated/system/users.tsx)接入文件路由与 `requireRoutePermission`。按需在 [`route-prefetch.ts`](../../../apps/admin/src/lib/route-prefetch.ts)预取首屏，复用页面实际使用的查询参数和缓存键。
-   - 参照[样板路由加载器](../../../apps/admin/src/features/_example/route-loaders.ts)导出 routeLoaders，由 [`route-chunks.ts`](../../../apps/admin/src/lib/route-chunks.ts)自动聚合，供标签页和入口预加载使用。需要侧栏入口时同步 [`sidebar-data.ts`](../../../apps/admin/src/components/layout/data/sidebar-data.ts)的标题与权限，并核对面包屑和标签页标题。
+2. 新增独立页面时，参考[用户管理路由](../../../apps/admin/src/routes/_authenticated/system/users.tsx)接入文件路由与 `requireRoutePermission`。按需在 [`route-prefetch.ts`](../../../apps/admin/src/app/routing/route-prefetch.ts)预取首屏，复用页面实际使用的查询参数和缓存键。
+   - 参照[样板路由加载器](../../../apps/admin/src/features/_example/route-loaders.ts)导出 routeLoaders，由 [`route-chunks.ts`](../../../apps/admin/src/app/routing/route-chunks.ts)自动聚合，供标签页和入口预加载使用。需要侧栏入口时同步 [`sidebar-data.ts`](../../../apps/admin/src/components/layout/data/sidebar-data.ts)的标题与权限，并核对面包屑和标签页标题。
    - 列表路由加载时自动使用[`RouteFallback`](../../../apps/admin/src/components/shells/route-fallback.tsx)通用占位。工具栏、表头、权限操作和分页只在真实页面定义。
 3. 列表页
    - 复用 `ListPageShell` 和 `getListQueryState`，使用契约的分页参数。偏移分页用 `toPaginationState(...)` 映射服务端元数据，游标分页按契约传递游标。
@@ -37,7 +37,7 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
 以用户列表为例，页面与预取都把解析后的筛选条件交给 `usersPageInput`。部门模块被裁掉时，生成的入口仍会提供安装状态。
 
 ```ts admin
-import { installed as departmentsInstalled } from '@/config/departments.gen'
+import { installed as departmentsInstalled } from '@/app/modules/departments.gen'
 import { readListSearch, usersPageInput } from '@/lib/list-search'
 import { orpc } from '@/lib/orpc'
 

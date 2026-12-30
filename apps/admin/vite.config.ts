@@ -6,11 +6,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { callbackify } from 'node:util'
 
-import babel from '@rolldown/plugin-babel'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
-import react, { reactCompilerPreset } from '@vitejs/plugin-react'
-import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from 'vite-plus'
+import react from '@vitejs/plugin-react'
+import { defineConfig, loadEnv, type ProxyOptions } from 'vite-plus'
 
 import { resolveDevApi } from '../../scripts/dev/api-endpoint.ts'
 import { adminParaglidePlugin } from './project.inlang/paraglide.config.ts'
@@ -85,12 +84,6 @@ export default defineConfig(({ command, mode }) => {
   // 生产构建按消息拆分以便摇树优化，使用独立目录避免覆盖开发和类型检查的产物。
   const productionMessages =
     command === 'build' ? path.resolve(__dirname, '.paraglide-build') : undefined
-  const compilerPreset = reactCompilerPreset()
-  // 生成的消息模块没有 React 组件，无需通过 Babel 和 React Compiler。
-  compilerPreset.rolldown.filter = {
-    ...compilerPreset.rolldown.filter,
-    id: { exclude: /[/\\](?:paraglide|\.paraglide-build)[/\\]/ },
-  }
 
   return {
     plugins: [
@@ -99,17 +92,25 @@ export default defineConfig(({ command, mode }) => {
         target: 'react',
         autoCodeSplitting: true,
       }),
-      react(),
-      // Vite+ 与 Babel 插件发布各自的 Rolldown 声明，接口一致但 tsc 比较递归类型时超出深度。
-      babel({ presets: [compilerPreset] }) as Promise<Plugin>,
+      react({
+        compiler: true,
+        // 保留默认依赖排除规则，跳过开发和生产环境生成的消息模块。
+        exclude: [/\/node_modules\//, /[/\\](?:paraglide|\.paraglide-build)[/\\]/],
+      }),
       tailwindcss(),
     ],
     resolve: {
       alias: {
         ...(command === 'serve' &&
           process.env.VERLUMA_DEV_LITE === '1' && {
-            '@/config/exports.gen': path.resolve(__dirname, 'src/config/exports.absent.ts'),
-            '@/config/printing.gen': path.resolve(__dirname, 'src/config/printing.absent.ts'),
+            '@/app/modules/exports.gen': path.resolve(
+              __dirname,
+              'src/app/modules/exports.absent.ts',
+            ),
+            '@/app/modules/printing.gen': path.resolve(
+              __dirname,
+              'src/app/modules/printing.absent.ts',
+            ),
           }),
         ...(productionMessages && { '@/paraglide': productionMessages }),
         '@': path.resolve(__dirname, './src'),
@@ -118,7 +119,7 @@ export default defineConfig(({ command, mode }) => {
     // 助手及常用重型依赖按需加载或预优化，避免首次打开路由时开发服务器重载页面。
     optimizeDeps: {
       include: [
-        ...(existsSync(path.join(__dirname, 'src/config/ai.installed.ts'))
+        ...(existsSync(path.join(__dirname, 'src/app/modules/ai.installed.ts'))
           ? ['@ai-sdk/react', 'ai', 'streamdown']
           : []),
         'recharts',

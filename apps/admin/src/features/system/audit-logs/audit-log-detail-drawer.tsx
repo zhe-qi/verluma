@@ -1,3 +1,4 @@
+import { AiAuditSource } from '@/app/modules/ai.gen'
 import { Can } from '@/components/can'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import {
@@ -9,7 +10,6 @@ import {
   CodeBlockLine,
   CodeBlockTitle,
 } from '@/components/ui/code-block'
-import { AiAuditSource } from '@/config/ai.gen'
 import type { DetailNavigation } from '@/hooks/use-linked-detail-drawer'
 import { getRequestErrorStatus } from '@/lib/error-handler'
 import { formatDateTime } from '@/lib/format-date'

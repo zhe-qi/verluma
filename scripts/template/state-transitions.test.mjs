@@ -19,10 +19,10 @@ import {
   NoticeStatusSchema,
   ResourceUploadStatusSchema,
 } from '../../libs/contract/src/enums.ts'
-import { readTransitions, transitionMarkdown } from '../dev/state-transitions.ts'
+import { readTransitions, transitionMarkdown } from '../context/state-transitions.ts'
 
 const root = resolve(import.meta.dirname, '../..')
-const cli = join(root, 'scripts/dev/context.ts')
+const cli = join(root, 'scripts/context/context.ts')
 const render = (cwd, ...args) =>
   execFileSync(process.execPath, [cli, '--transitions', ...args], {
     cwd,

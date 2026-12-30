@@ -1,3 +1,5 @@
+import { ProposalHint } from '@/app/modules/ai.gen'
+import { downloadExport, exportListKeys } from '@/app/modules/exports.gen'
 import { Can } from '@/components/can'
 import { Button } from '@/components/ui/button'
 import {
@@ -8,8 +10,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { ProposalHint } from '@/config/ai.gen'
-import { downloadExport, exportListKeys } from '@/config/exports.gen'
 import { invalidateDictItems } from '@/lib/dict-query'
 import { formatDateTime } from '@/lib/format-date'
 import { invalidateNoticeQueries } from '@/lib/notice-query'

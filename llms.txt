@@ -24,7 +24,7 @@ TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Ce
 - `apps/api/src/features/<domain>/module.ts` defines dependencies and contributions. `libs/registry-plugin` generates `apps/api/src/composition/modules.gen.ts`, routes, tasks, database schema exports and admin integration points. Check drift with `pnpm gen:check`.
 - `apps/api` uses Fastify, Better Auth and Hatchet. Keep pure logic in `logic.ts`, orchestration in `service.ts`, database access in `repo.ts` and entry adapters in `router.ts` or `tasks.ts`.
 - `libs/db` uses Drizzle's migrator with a single-connection advisory lock. `libs/db-comments` synchronizes PostgreSQL comments. See [security and migrations](./docs/security.md) for role separation, row visibility and transaction boundaries.
-- `apps/admin` uses TanStack Router, Query, Form and Table with Base UI. Match routes, permissions, prefetch and fallbacks to the installed modules in `apps/admin/src/config/*.gen.ts`.
+- `apps/admin` uses TanStack Router, Query, Form and Table with Base UI. Match routes, permissions, prefetch and fallbacks to the installed modules in `apps/admin/src/app/modules/*.gen.ts`.
 - `libs/runtime` provides startup, health checks, wide events and shutdown. Trace requests with `pnpm logs --trace <traceId> --verbose`. See the [domain glossary](./docs/glossary.md).
 
 <!-- module:approvals -->

@@ -1,11 +1,11 @@
 import { Clock, Effect, Layer, Option } from 'effect'
 
 import { enterpriseEventPlugin } from '#http/plugins/enterprise-events.plugin'
-import { loadEnterpriseConfig, type EnterpriseJob as Job } from '#infra/enterprise-config'
-import { openCredentials, type CredentialKeyring } from '#infra/enterprise-credentials'
-import { consumeDingTalkEvents } from '#infra/enterprise-dingtalk-stream'
-import { consumeFeishuEvents } from '#infra/enterprise-feishu-stream'
-import { makeEnterpriseLogin } from '#infra/enterprise-login'
+import { loadEnterpriseConfig, type EnterpriseJob as Job } from '#infra/enterprise-identity/config'
+import { openCredentials, type CredentialKeyring } from '#infra/enterprise-identity/credentials'
+import { consumeDingTalkEvents } from '#infra/enterprise-identity/dingtalk-stream'
+import { consumeFeishuEvents } from '#infra/enterprise-identity/feishu-stream'
+import { makeEnterpriseLogin } from '#infra/enterprise-identity/login'
 import { EnvService, type AppEnv } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { appError } from '#shared/errors'
@@ -184,7 +184,7 @@ export const moduleManifest = {
     'apps/admin/src/routes/_authenticated/system/enterprise-identity.tsx',
     'apps/api/src/features/enterprise-identity/**',
     'apps/api/src/http/plugins/enterprise-events.plugin*.ts',
-    'apps/api/src/infra/enterprise-*.ts',
+    'apps/api/src/infra/enterprise-identity/**',
     'apps/api/src/testing/enterprise-directory-fixture.ts',
     'libs/db/src/schema/enterprise-identity*.ts',
   ],

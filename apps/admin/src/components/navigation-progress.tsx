@@ -3,7 +3,7 @@ import {
   endRouteProgress,
   getRouteProgressPending,
   subscribeRouteProgress,
-} from '@/lib/route-progress'
+} from '@/app/routing/route-progress'
 import { useRouterState } from '@tanstack/react-router'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 

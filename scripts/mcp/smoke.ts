@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempDisposable, readFile, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readFile, unlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -23,8 +23,12 @@ const main = Effect.gen(function* () {
     tryAsync(() => mkdtempDisposable(join(tmpdir(), 'verluma-mcp-'))),
     (directory) => tryAsync(() => directory.remove()).pipe(Effect.orDie),
   )
+  yield* tryAsync(() => mkdir(join(fixture.path, 'app')))
   const files = {
     'tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true, jsx: 'preserve' } }),
+    'app/tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true } }),
+    'app/child.ts':
+      "import { originalValue } from '../value'\nexport const child: number = originalValue\n",
     'value.ts': 'export const originalValue = 1\n',
     'view.tsx':
       'declare function Badge(props: { count: number }): null\nexport const view = <Badge count={1} />\n',
@@ -94,8 +98,12 @@ const main = Effect.gen(function* () {
     assert.match(await diagnostics('view.tsx'), /no diagnostics/)
     await diagnostics('value.ts')
     await compareConsumer()
+    // 子项目有独立的语言服务，修改根项目依赖后直接检查子项目。
+    const child = () => diagnostics('app/child.ts')
+    assert.match(await child(), /no diagnostics/)
     // 只改依赖，消费方 mtime 不变。保持同一连接，覆盖同步后和汇总时的诊断刷新。
     await writeFile(join(fixture.path, 'value.ts'), "export const originalValue = 'changed'\n")
+    assert.match(await child(), /child\.ts:2:.*2322/)
     await diagnostics('value.ts')
     await compareConsumer(2322)
     assert.match(
@@ -110,8 +118,9 @@ const main = Effect.gen(function* () {
     await unlink(join(fixture.path, 'value.ts'))
     assert.match(await diagnostics(), /consumer\.ts:1:.*2307/)
     await compareConsumer(2307)
+    assert.match(await child(), /child\.ts:1:.*2307/)
     await writeFile(join(fixture.path, 'value.ts'), files['value.ts'])
-    await diagnostics('value.ts')
+    assert.match(await child(), /no diagnostics/)
     await compareConsumer()
     const preview = await call('rename', {
       file: 'value.ts',

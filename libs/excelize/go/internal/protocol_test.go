@@ -13,7 +13,7 @@ import (
 
 func config(op string) request {
 	var r request
-	r.Version, r.Op = 1, op
+	r.Version, r.Op = 2, op
 	r.Limits = limits{
 		Input: 4 << 20, Output: 4 << 20, Unzip: 32 << 20, Temp: 40 << 20, Rows: 100,
 		Columns: 16, Cells: 1000, Frame: 256 << 10, Sheets: 4,
@@ -71,7 +71,7 @@ func execute(t *testing.T, op string, data []byte, expected string) response {
 	t.Helper()
 	dir := t.TempDir()
 	var out bytes.Buffer
-	passed := Run([]string{op, "1"}, iotest.OneByteReader(bytes.NewReader(data)), &out, dir)
+	passed := Run([]string{op, "2"}, iotest.OneByteReader(bytes.NewReader(data)), &out, dir)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("临时文件没有清理 %v %v", entries, err)
 	}
@@ -121,7 +121,7 @@ func execute(t *testing.T, op string, data []byte, expected string) response {
 func TestRejectMalformedRequests(t *testing.T) {
 	r := config("write")
 	wrong := r
-	wrong.Version++
+	wrong.Version = 1
 	missing := r
 	missing.Limits.Unzip = 0
 	valid := record(0, "数据", 1, 2, "甲")
@@ -149,11 +149,11 @@ func TestRejectMalformedRequests(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) { execute(t, "write", data, protocolError.Code) })
 	}
-	input := join(before, valid, packet(sheetEnd, nil), packet(end, nil), packet(end, nil))
-	if Run([]string{"write", "1"}, bytes.NewReader(input), io.Discard, t.TempDir()) {
+	input := join(before, valid, packet(sheetEnd, nil), packet(end, nil))
+	if Run([]string{"write", "2"}, bytes.NewReader(join(input, packet(end, nil))), io.Discard, t.TempDir()) {
 		t.Fatal("终帧后仍有数据必须以非零状态退出")
 	}
-	if Run([]string{"write", "2"}, bytes.NewReader(input), io.Discard, t.TempDir()) {
+	if Run([]string{"write", "1"}, bytes.NewReader(input), io.Discard, t.TempDir()) {
 		t.Fatal("命令版本不符")
 	}
 }
@@ -172,7 +172,7 @@ func TestInputLimitsAndIO(t *testing.T) {
 	run(r, exceeded.Code)
 	r = config("read")
 	var out bytes.Buffer
-	if Run([]string{"read", "1"}, bytes.NewReader(start(r)), &out, t.TempDir()+"/missing") ||
+	if Run([]string{"read", "2"}, bytes.NewReader(start(r)), &out, t.TempDir()+"/missing") ||
 		!strings.Contains(out.String(), ioError.Code) {
 		t.Fatal("无法创建临时文件应返回 IO_ERROR")
 	}

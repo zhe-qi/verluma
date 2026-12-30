@@ -28,7 +28,7 @@ const name = '模板'
 const header = '编号'
 const result = await writeRows({
   ...options,
-  sheets: [{ name, columns: [{ header, width: 12 }], rows: [] }],
+  sheets: [{ name, columns: [{ header }], rows: [] }],
   output: {
     async write(bytes) {
       pieces.push(bytes)
@@ -50,3 +50,11 @@ for await (const batch of readRows(source(), options)) {
   batches++
 }
 assert.equal(batches, 1)
+
+// 部署检查也要确认两个输入入口在打开工作簿前返回预检原因。
+async function* broken() {
+  yield Buffer.of(80, 75, 3, 4)
+}
+const invalid = { code: 'FILE_INVALID', reason: 'ZIP_INVALID' }
+await assert.rejects(inspectWorkbook(broken(), options), invalid)
+await assert.rejects(readRows(broken(), options).next(), invalid)

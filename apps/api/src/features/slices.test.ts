@@ -15,8 +15,8 @@ import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { buildRandomObjectKey, StorageService } from '#infra/storage.layer'
 import { transferPolicy } from '#infra/transfer-policy'
-import { createAppRouters } from '#router'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
+import { createHttpTestRouters } from '#testing/http-routers'
 import { hasDepartmentScope } from '#testing/module-availability'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
@@ -162,7 +162,7 @@ describe('管理台跨模块接口集成', () => {
       wideEventSink,
       auth,
       effectRuntime: runtime,
-      routers: createAppRouters(),
+      routers: createHttpTestRouters(),
     })
 
     const rpcCall = async <T = unknown>(

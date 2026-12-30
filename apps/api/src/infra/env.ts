@@ -7,6 +7,8 @@ import { z } from 'zod'
 import { CodeKeySchema } from '@verluma/contract'
 import { loadPasswordBlocklist } from '@verluma/db/password-policy'
 
+import { webhookVerificationError } from './webhook-adapters.ts'
+
 const BooleanStringSchema = z.enum(['true', 'false']).transform((value) => value === 'true')
 const ConcreteUrlSchema = z.url().pipe(
   z.string().refine((value) => !/[*?]/.test(value) && !/[*?]/.test(new URL(value).hostname), {
@@ -135,9 +137,11 @@ const EnvObjectSchema = z.object({
   AUTH_SESSION_IDLE_SECONDS: z.coerce.number().int().min(120).max(3600).default(900),
   AUTH_SESSION_MAX_SECONDS: z.coerce.number().int().min(300).max(86400).default(28800),
 
-  // 通用 Webhook HMAC 示例（渠道无关；密钥留空则不注册任何回调渠道，严禁与 BETTER_AUTH_SECRET 复用）
-  WEBHOOK_PROVIDER_NAME: z.string().trim().min(1).default('generic'),
-  WEBHOOK_HMAC_SECRET: z.string().default(''),
+  // 每个端点只信任一种 Standard Webhooks 签名算法。
+  WEBHOOK_PROVIDER_NAME: z.string().trim().min(1).max(64).default('standard'),
+  WEBHOOK_VERIFICATION_KEY: z.string().default(''),
+  WEBHOOK_PREVIOUS_VERIFICATION_KEY: z.string().optional(),
+  WEBHOOK_ENDPOINT_ID: z.string().optional(),
 
   // S3 兼容对象存储
   S3_ENDPOINT: z.url(),
@@ -227,11 +231,7 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
     })
   }
   if (isProduction(env)) {
-    for (const key of [
-      'BETTER_AUTH_SECRET',
-      'WEBHOOK_HMAC_SECRET',
-      'LOG_DRAIN_HTTP_TOKEN',
-    ] as const) {
+    for (const key of ['BETTER_AUTH_SECRET', 'LOG_DRAIN_HTTP_TOKEN'] as const) {
       if (env[key].trimStart().startsWith('dev-only-')) {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })
       }
@@ -280,17 +280,17 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       message: 'LOG_DRAIN_HTTP_TOKEN 配置后不得为全空白字符',
     })
   }
-  if (
-    env.WEBHOOK_HMAC_SECRET.length > 0 &&
-    (env.WEBHOOK_HMAC_SECRET.length < 32 ||
-      env.WEBHOOK_HMAC_SECRET.trim().length === 0 ||
-      env.WEBHOOK_HMAC_SECRET === env.BETTER_AUTH_SECRET)
-  ) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['WEBHOOK_HMAC_SECRET'],
-      message: 'WEBHOOK_HMAC_SECRET 配置后长度不得少于 32 位，禁止全空白或复用 BETTER_AUTH_SECRET',
-    })
+  const key = env.WEBHOOK_VERIFICATION_KEY
+  const previous = env.WEBHOOK_PREVIOUS_VERIFICATION_KEY || undefined
+  const endpointId = env.WEBHOOK_ENDPOINT_ID || undefined
+  if (key || previous || endpointId) {
+    const issue =
+      key === env.BETTER_AUTH_SECRET || previous === env.BETTER_AUTH_SECRET
+        ? 'Webhook 验签密钥不得复用 BETTER_AUTH_SECRET'
+        : webhookVerificationError(key, previous, endpointId)
+    if (issue) {
+      ctx.addIssue({ code: 'custom', path: ['WEBHOOK_VERIFICATION_KEY'], message: issue })
+    }
   }
 })
 

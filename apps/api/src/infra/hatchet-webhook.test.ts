@@ -4,15 +4,17 @@ import { NonRetryableError, RetryAfterError } from '@hatchet-dev/typescript-sdk/
 import { eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import Fastify from 'fastify'
+import { vi, afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 
 import { createHttpApp } from '#http/app'
+import { webhookPlugin } from '#http/plugins/webhook.plugin'
 import { createAppRouters } from '#router'
 import { appError } from '#shared/errors'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { authLayerStub, createHatchetStub } from '#testing/stubs/index'
-import { outboxEvents, webhookEvents } from '@verluma/db/schema'
+import { outboxEvents, webhookEventDedups, webhookEvents } from '@verluma/db/schema'
 import { HealthRegistry, WideEventSink, type WideEventPayload } from '@verluma/runtime'
 
 import { AuthService } from './auth.layer.ts'
@@ -29,10 +31,19 @@ import {
   WEBHOOK_PROCESS_TASK_DESC,
   WEBHOOK_RECONCILE_TASK,
   WebhookService,
-  createHmacWebhookAdapter,
+  createStandardWebhookAdapter,
   createWebhookHatchetTasks,
   type StoredWebhookEvent,
 } from './webhook.layer.ts'
+
+function signedHeaders(key: Buffer, id: string, timestamp: number, body: string | Buffer) {
+  return {
+    'webhook-id': id,
+    'webhook-timestamp': String(timestamp),
+    'webhook-signature':
+      'v1,' + createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64'),
+  }
+}
 
 describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭环', () => {
   let harness: PgliteTestHarness
@@ -221,9 +232,148 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     }
   })
 
+  it('慢队列确认前 HTTP 已应答，事务中已包含持久化投递意图', async () => {
+    const engine = await Effect.runPromise(
+      HatchetService.pipe(Effect.provide(createHatchetStub().layer)),
+    )
+    const ack = Promise.withResolvers<void>()
+    let confirmed = 0
+    const slowEngine = Layer.succeed(
+      HatchetService,
+      HatchetService.of({
+        ...engine,
+        runNoWait: () =>
+          Effect.gen(function* () {
+            yield* Effect.promise(() => ack.promise)
+            confirmed++
+            return { runId: 'slow' }
+          }),
+      }),
+    )
+    const key = Buffer.alloc(32, 2)
+    const layer = WebhookService.layer({
+      adapters: [
+        createStandardWebhookAdapter({
+          provider: 'slow',
+          verificationKey: 'whsec_' + key.toString('base64'),
+        }),
+      ],
+      onProcess: () => Effect.void,
+    }).pipe(Layer.provide([harness.dbLayer, slowEngine]))
+    const runtime = ManagedRuntime.make(layer)
+    const service = await runtime.runPromise(WebhookService)
+    const app = Fastify()
+    await app.register(webhookPlugin, {
+      onWebhook: (params) => runtime.runPromise(service.handleIncoming(params)),
+    })
+    try {
+      await app.ready()
+      const payload = '{"id":"slow"}'
+      const response = await app.inject({
+        method: 'POST',
+        url: '/webhooks/slow',
+        payload,
+        headers: signedHeaders(
+          key,
+          'slow',
+          Math.floor((await runtime.runPromise(Clock.currentTimeMillis)) / 1000),
+          payload,
+        ),
+      })
+      expect(response.statusCode).toBe(204)
+      expect(confirmed).toBe(0)
+      expect(
+        (await harness.pg.query('SELECT * FROM outbox_events WHERE delivered_at IS NULL')).rows,
+      ).toHaveLength(1)
+      ack.resolve()
+      await vi.waitFor(async () => {
+        expect(confirmed).toBe(1)
+        expect(
+          (await harness.pg.query('SELECT * FROM outbox_events WHERE delivered_at IS NOT NULL'))
+            .rows,
+        ).toHaveLength(1)
+      })
+    } finally {
+      ack.resolve()
+      await app.close()
+      await runtime.dispose()
+    }
+  })
+
+  it('标准协议拒绝错误签名和无效报文时三张表均为空，成功按签名头 ID 去重', async () => {
+    const key = Buffer.alloc(32, 7)
+    const provider = 'standard'
+    const stub = createHatchetStub()
+    const layer = WebhookService.layer({
+      adapters: [
+        createStandardWebhookAdapter({
+          provider,
+          verificationKey: 'whsec_' + key.toString('base64'),
+        }),
+      ],
+      onProcess: () => Effect.void,
+    }).pipe(Layer.provide([harness.dbLayer, stub.layer]))
+    const runtime = ManagedRuntime.make(layer)
+    const service = await runtime.runPromise(WebhookService)
+    const app = Fastify()
+    await app.register(webhookPlugin, {
+      onWebhook: (params) => runtime.runPromise(service.handleIncoming(params)),
+    })
+    const db = drizzle({ client: harness.pg })
+    const timestamp = Math.floor((await runtime.runPromise(Clock.currentTimeMillis)) / 1000)
+    const send = (id: string, payload: string | Buffer, signed = payload) =>
+      app.inject({
+        method: 'POST',
+        url: '/webhooks/standard',
+        payload,
+        headers: {
+          'content-type': 'application/json',
+          ...signedHeaders(key, id, timestamp, signed),
+        },
+      })
+    try {
+      const invalidIds = ['', 'id.with.dot', 'id,other', 'x'.repeat(257)]
+      const rejected = await Promise.all(invalidIds.map((id) => send(id, '{}')))
+      expect(rejected.map((r) => r.statusCode)).toEqual(invalidIds.map(() => 401))
+      expect((await send('ok', '{ }', '{}')).statusCode).toBe(401)
+      const invalidBodies = [
+        '[]',
+        'null',
+        '0',
+        '"text"',
+        '{',
+        Buffer.from([123, 34, 255, 34, 58, 49, 125]),
+        JSON.stringify({ merchant_account: 'x'.repeat(129) }),
+        JSON.stringify({ merchant_account: null }),
+        JSON.stringify({ merchant_account: 42 }),
+        JSON.stringify({ merchant_account: ' ' }),
+      ]
+      const malformed = await Promise.all(invalidBodies.map((body) => send('ok', body)))
+      expect(malformed.map((r) => r.statusCode)).toEqual(invalidBodies.map(() => 400))
+      expect(await db.select().from(webhookEventDedups)).toHaveLength(0)
+      expect(await db.select().from(webhookEvents)).toHaveLength(0)
+      expect(await db.select().from(outboxEvents)).toHaveLength(0)
+      expect(stub.controller.enqueued).toHaveLength(0)
+      const id = 'e'.repeat(256)
+      const merchantAccount = 'm'.repeat(128)
+      const valid = (bodyId: string) =>
+        send(id, JSON.stringify({ id: bodyId, merchant_account: merchantAccount }))
+      expect((await valid('一')).statusCode).toBe(204)
+      expect((await valid('二')).statusCode).toBe(204)
+      expect(await db.select().from(webhookEvents)).toMatchObject([
+        { eventId: id, merchantAccount, payload: { id: '一' } },
+      ])
+      expect(await db.select().from(webhookEventDedups)).toHaveLength(1)
+      expect(await db.select().from(outboxEvents)).toHaveLength(1)
+    } finally {
+      await app.close()
+      await runtime.dispose()
+    }
+  })
+
   it('Webhook Raw Body 验签防刷表、渠道合规应答、去重与 reconcile(SKIP LOCKED)兜底', async () => {
-    const primarySecret = 'primary-provider-signing-secret'
-    const secondarySecret = 'secondary-provider-signing-secret'
+    const primaryKey = Buffer.alloc(32, 3)
+    const secondaryKey = Buffer.alloc(32, 4)
     const processedEvents: StoredWebhookEvent[] = []
     const emittedEvents: WideEventPayload[] = []
 
@@ -237,17 +387,14 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     const stubHatchet = createHatchetStub()
     const webhookLayer = WebhookService.layer({
       adapters: [
-        createHmacWebhookAdapter({
+        createStandardWebhookAdapter({
           provider: 'provider-a',
-          signingSecret: primarySecret,
-          signatureHeader: 'x-provider-a-signature',
-          timestampHeader: 'x-provider-a-timestamp',
+          verificationKey: 'whsec_' + primaryKey.toString('base64'),
           acceptedReply: { status: 204, body: '' },
         }),
-        createHmacWebhookAdapter({
+        createStandardWebhookAdapter({
           provider: 'provider-b',
-          signingSecret: secondarySecret,
-          signatureHeader: 'x-provider-b-signature',
+          verificationKey: 'whsec_' + secondaryKey.toString('base64'),
           acceptedReply: { status: 200, contentType: 'text/plain', body: 'success' },
         }),
       ],
@@ -301,7 +448,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
 
             // 1. provider-a（带时间戳头）：错误签名必须直接 401 且 0 行入库（防刷表）
             const nowMs = yield* Clock.currentTimeMillis
-            const providerATimestamp = String(Math.floor(nowMs / 1_000))
+            const timestamp = Math.floor(nowMs / 1_000)
             const providerAPayload = JSON.stringify({
               id: 'evt-a-001',
               event_type: 'example.created',
@@ -313,8 +460,8 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
                 url: '/webhooks/provider-a',
                 headers: {
                   'content-type': 'application/json',
-                  'x-provider-a-timestamp': providerATimestamp,
-                  'x-provider-a-signature': 'forged-signature',
+                  ...signedHeaders(primaryKey, 'evt-a-001', timestamp, providerAPayload),
+                  'webhook-signature': 'v1,forged-signature',
                 },
                 payload: providerAPayload,
               }),
@@ -326,24 +473,28 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             expect(countAfterForged).toHaveLength(0)
 
             // 2. provider-a：正确签名返回 204 空体，幂等落库并即时派发 Hatchet；重复投递仍 204 且不重复入队
-            const providerASig = createHmac('sha256', primarySecret)
-              .update(`${providerATimestamp}\n${providerAPayload}`, 'utf8')
-              .digest('hex')
+            const providerAHeaders = signedHeaders(
+              primaryKey,
+              'evt-a-001',
+              timestamp,
+              providerAPayload,
+            )
             const okProviderARes = yield* Effect.promise(() =>
               app.inject({
                 method: 'POST',
                 url: '/webhooks/provider-a',
                 headers: {
                   'content-type': 'application/json',
-                  'x-provider-a-timestamp': providerATimestamp,
-                  'x-provider-a-signature': providerASig,
+                  ...providerAHeaders,
                 },
                 payload: providerAPayload,
               }),
             )
             expect(okProviderARes.statusCode).toBe(204)
             expect(okProviderARes.body).toBe('')
-            expect(stubHatchet.controller.enqueued).toHaveLength(1)
+            yield* Effect.promise(() =>
+              vi.waitFor(() => expect(stubHatchet.controller.enqueued).toHaveLength(1)),
+            )
             expect(stubHatchet.controller.enqueued[0]?.taskName).toBe(WEBHOOK_PROCESS_TASK)
 
             const dupProviderARes = yield* Effect.promise(() =>
@@ -352,8 +503,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
                 url: '/webhooks/provider-a',
                 headers: {
                   'content-type': 'application/json',
-                  'x-provider-a-timestamp': providerATimestamp,
-                  'x-provider-a-signature': providerASig,
+                  ...providerAHeaders,
                 },
                 payload: providerAPayload,
               }),
@@ -364,10 +514,10 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             // 执行 Hatchet 任务消费 provider-a 事件，二次重放必须 skipped 且业务处理器只触发 1 次
             const providerAJob = stubHatchet.controller.enqueued[0]!
             const firstRun = yield* Effect.promise(() =>
-              stubHatchet.controller.executeRegisteredTask(providerAJob.taskName, {
-                webhookEventId: providerAJob.input.webhookEventId,
-                provider: 'provider-a',
-              }),
+              stubHatchet.controller.executeRegisteredTask(
+                providerAJob.taskName,
+                providerAJob.input,
+              ),
             )
             expect(firstRun).toEqual({ outcome: 'processed' })
             expect(processedEvents).toHaveLength(1)
@@ -387,16 +537,13 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             expect(secondRun).toEqual({ outcome: 'skipped' })
             expect(processedEvents).toHaveLength(1)
 
-            // 3. provider-b（纯报文验签）：模拟即时 runNoWait 故障，仍合规返回 200 text/plain success，随后由持久化意图补投
+            // 3. provider-b：模拟即时 runNoWait 故障，仍合规返回 200 text/plain success，随后由持久化意图补投
             stubHatchet.controller.failNextEnqueue('模拟 Hatchet 短暂不可用')
             const providerBPayload = JSON.stringify({
               event_id: 'evt-b-001',
               merchant_account: 'account-20002',
               status: 'succeeded',
             })
-            const providerBSig = createHmac('sha256', secondarySecret)
-              .update(providerBPayload, 'utf8')
-              .digest('hex')
 
             const okProviderBRes = yield* Effect.promise(() =>
               app.inject({
@@ -404,7 +551,7 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
                 url: '/webhooks/provider-b',
                 headers: {
                   'content-type': 'application/json',
-                  'x-provider-b-signature': providerBSig,
+                  ...signedHeaders(secondaryKey, 'evt-b-001', timestamp, providerBPayload),
                 },
                 payload: providerBPayload,
               }),
@@ -418,11 +565,17 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
             // 即使业务巡检认为事件已滞留，它也不能绕过 outbox 的失败退避。
             const reconcileRes = yield* webhookSvc.reconcileStaleEvents({ staleAfterMs: 0 })
             expect(reconcileRes.requeued).toBe(0)
-            const [pending] = yield* Effect.promise(() =>
-              pgliteDb.select().from(outboxEvents).where(isNull(outboxEvents.deliveredAt)),
+            const pending = yield* Effect.promise(() =>
+              vi.waitFor(async () => {
+                const [row] = await pgliteDb
+                  .select()
+                  .from(outboxEvents)
+                  .where(isNull(outboxEvents.deliveredAt))
+                expect(row?.lastError).toContain('Hatchet 投递失败')
+                return row
+              }),
             )
             expect(pending).toMatchObject({ attempts: 1, taskName: WEBHOOK_PROCESS_TASK })
-            expect(pending!.lastError).toContain('Hatchet 投递失败')
             const makeDue = () =>
               Effect.promise(() =>
                 pgliteDb
@@ -484,14 +637,13 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
   })
 
   it('已注册渠道缺少业务处理器时拒绝虚假成功：返回 503 且绝不落库或入队', async () => {
-    const signingSecret = 'provider-without-handler-secret'
+    const key = Buffer.alloc(32, 5)
     const stubHatchet = createHatchetStub()
     const webhookLayer = WebhookService.layer({
       adapters: [
-        createHmacWebhookAdapter({
+        createStandardWebhookAdapter({
           provider: 'provider-without-handler',
-          signingSecret,
-          signatureHeader: 'x-provider-without-handler-signature',
+          verificationKey: 'whsec_' + key.toString('base64'),
         }),
       ],
     }).pipe(Layer.provide(Layer.mergeAll(harness.dbLayer, stubHatchet.layer)))
@@ -501,14 +653,18 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     const pgliteDb = drizzle({ client: harness.pg })
     try {
       const payload = JSON.stringify({ id: 'evt-no-handler-001' })
-      const signature = createHmac('sha256', signingSecret).update(payload, 'utf8').digest('hex')
       const reply = await runtime.runPromise(
         Effect.gen(function* () {
           const webhook = yield* WebhookService
           return yield* webhook.handleIncoming({
             provider: 'provider-without-handler',
             rawBody: Buffer.from(payload, 'utf8'),
-            headers: { 'x-provider-without-handler-signature': signature },
+            headers: signedHeaders(
+              key,
+              'evt-no-handler-001',
+              Math.floor((yield* Clock.currentTimeMillis) / 1000),
+              payload,
+            ),
             traceId: 'trace-no-handler',
           })
         }),

@@ -20,12 +20,12 @@ import { match } from 'ts-pattern'
 
 import { DbService, pgUniqueConstraint } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { setUserDepartment, loadRoleDepartmentIds } from '#shared/data-scope/strategy'
 import { appError, type TaggedAppErrorShape } from '#shared/errors'
 import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
-import { setUserDepartment, loadRoleDepartmentIds } from '#shared/scope-strategy'
 import { requireReturningRow, resolveWindowPage, windowTotalCountSql } from '#shared/sql-filters'
 import {
   type ImportStage,

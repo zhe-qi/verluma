@@ -4,8 +4,8 @@ import { z } from 'zod'
 
 import { workbench, saveWorkbench } from '#features/dashboard/service'
 import { legacyWriteBlocked } from '#http/ai-tools'
-import { type AiEnv } from '#infra/ai-env'
-import { AiService } from '#infra/ai.layer'
+import { AiService } from '#infra/ai/ai.layer'
+import { type AiEnv } from '#infra/ai/env'
 import { CurrentAuditLogCollector } from '#infra/audit.layer'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -14,19 +14,19 @@ import {
   authorizeAiPageRead,
   AI_READ_TOOL_VERSION,
   AI_TARGET_CHANGED_MESSAGE,
-} from '#shared/ai-capabilities'
+} from '#shared/ai/capabilities'
 import {
   type AiCreateFieldProjection,
   projectAiCreateCard,
   Unmasked,
-} from '#shared/ai-field-projection'
-import { redactSnapshotValues } from '#shared/ai-snapshot-projection'
-import { publicProposal } from '#shared/ai-write-proposal'
+} from '#shared/ai/field-projection'
+import { redactSnapshotValues } from '#shared/ai/snapshot-projection'
+import { publicProposal } from '#shared/ai/write-proposal'
 import { currentInstant } from '#shared/current-instant'
-import { authorizeAction } from '#shared/data-scope'
+import { authorizeAction } from '#shared/data-scope/access'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { appError, type AppError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import {
   type RenameAiConversationInput,
   AiExecutionSnapshotSchema,

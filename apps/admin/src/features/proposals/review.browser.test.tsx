@@ -1,6 +1,6 @@
 import '@/styles/index.css'
 
-import { exportListKeys } from '@/config/exports.gen'
+import { exportListKeys } from '@/app/modules/exports.gen'
 import { dictQueryOptions } from '@/lib/dict-query'
 import { orpc } from '@/lib/orpc'
 import { useAuthStore } from '@/stores/auth-store'

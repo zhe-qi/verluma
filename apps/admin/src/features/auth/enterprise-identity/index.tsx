@@ -1,5 +1,5 @@
+import { installed } from '@/app/modules/departments.gen'
 import { Button } from '@/components/ui/button'
-import { installed } from '@/config/departments.gen'
 import { API_BASE_URL } from '@/lib/api-base'
 import { authClient } from '@/lib/auth-client'
 import { m } from '@/paraglide/messages.js'

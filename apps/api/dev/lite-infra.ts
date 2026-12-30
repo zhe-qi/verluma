@@ -100,7 +100,7 @@ async function hasSeededUsers(pg: PGlite): Promise<boolean> {
 }
 
 async function loadOptionalAiQuotaContext(): Promise<Context.Context<never> | undefined> {
-  const quotaPath = resolveWorkspacePath('apps/api/src/infra/ai-quota.ts')
+  const quotaPath = resolveWorkspacePath('apps/api/src/infra/ai/quota.ts')
   try {
     await access(quotaPath)
   } catch {

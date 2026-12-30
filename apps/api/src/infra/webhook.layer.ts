@@ -16,8 +16,13 @@ import { webhookEventDedups, webhookEvents, type WebhookEventStatus } from '@ver
 import { CurrentWideEvent } from '@verluma/runtime'
 
 import { DbService } from './db.layer.ts'
-import { HatchetService, defineEffectTask, defineTaskDescriptor } from './hatchet.layer.ts'
-import { recordWorkflowIntents } from './outbox.ts'
+import {
+  HatchetService,
+  defineEffectTask,
+  defineTaskDescriptor,
+  isRetryableTaskFailure,
+} from './hatchet.layer.ts'
+import { makeOutboxWakeup, recordWorkflowIntents } from './outbox.ts'
 import {
   type WebhookHttpReply,
   type WebhookInbound,
@@ -25,8 +30,8 @@ import {
 } from './webhook-adapters.ts'
 
 export {
-  createHmacWebhookAdapter,
-  type HmacWebhookAdapterOptions,
+  createStandardWebhookAdapter,
+  type StandardWebhookAdapterOptions,
   type VerifiedWebhookEvent,
   type WebhookHttpReply,
   type WebhookInbound,
@@ -57,10 +62,10 @@ export const WEBHOOK_RECONCILE_TASK = 'webhook.reconcile'
 export const WEBHOOK_PROCESS_TASK_DESC = defineTaskDescriptor(
   WEBHOOK_PROCESS_TASK,
   z.object({
-    webhookEventId: z.string().min(1),
-    outboxEventId: z.uuid().optional(),
-    provider: z.string().min(1),
-    maxAttempts: z.int().min(1).max(20).optional(),
+    webhookEventId: z.uuid(),
+    outboxEventId: z.uuid(),
+    provider: z.string().min(1).max(64),
+    maxAttempts: z.int().min(1).max(20),
     replay: z.object({ reservedAt: z.iso.datetime(), attempts: z.int().nonnegative() }).optional(),
   }),
 )
@@ -84,13 +89,13 @@ export type WebhookEventProcessor = (
   event: StoredWebhookEvent,
 ) => Effect.Effect<void, AppError | Error>
 
-function sanitizeWebhookErrorMessage(cause: Cause.Cause<unknown>): string {
-  const error = Cause.squash(cause)
+function sanitizeWebhookErrorMessage(error: unknown): string {
   return isAppErrorLike(error) ? `[${error.code}] 业务处理失败` : WEBHOOK_PROCESSING_ERROR
 }
 
+// 首次收单直接领取，失败后只看结构化分类和次数上限。错误摘要仅用于展示。
 const canAutoRetrySql = (maxAttempts: number) =>
-  sql`attempts < ${maxAttempts} AND last_error IS DISTINCT FROM ${WEBHOOK_PROCESSING_TIMEOUT_ERROR}`
+  sql`attempts < ${maxAttempts} AND (status = 'received' OR (status = 'failed' AND failure_retryable))`
 
 /** 每批仅删除超过去重窗口且不再参与自动补投的终态事件。 */
 export const cleanupExpiredWebhookEvents = Effect.fnUntraced(function* (
@@ -184,6 +189,9 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
   }) {
     const adapterMap = new Map<string, WebhookProviderAdapter>()
     for (const adapter of options?.adapters ?? []) {
+      if (adapterMap.has(adapter.provider)) {
+        throw new Error('Webhook 渠道标识重复，请按协议分别配置')
+      }
       adapterMap.set(adapter.provider, adapter)
     }
     const processor: WebhookEventProcessor =
@@ -195,6 +203,10 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
       Effect.gen(function* () {
         const db = yield* DbService
         const hatchet = yield* HatchetService
+        const wakeup =
+          adapterMap.size && options?.onProcess && hatchet.outboxDeliveryEnabled
+            ? yield* makeOutboxWakeup(db, hatchet, WEBHOOK_PROCESS_TASK_DESC)
+            : undefined
 
         const handleIncoming: WebhookServiceShape['handleIncoming'] = (params) =>
           Effect.gen(function* () {
@@ -278,10 +290,15 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                       {
                         subjectId: created.id,
                         dedupeKey: created.id,
-                        input: { webhookEventId: created.id, provider: params.provider },
+                        input: {
+                          webhookEventId: created.id,
+                          provider: params.provider,
+                          maxAttempts: DEFAULT_MAX_ATTEMPTS,
+                        },
                       },
                     ],
                     params.traceId,
+                    wakeup,
                   )
                 }
               }),
@@ -314,14 +331,14 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                     SET status = ${WEBHOOK_EVENT_STATUS.processing}::webhook_event_status,
                         attempts = attempts + 1,
                         processing_started_at = ${claimedAtIso}::timestamptz,
-                        last_error = NULL
+                        last_error = NULL,
+                        failure_retryable = FALSE
                     WHERE id = ${webhookEventId}::uuid
                       AND status IN (${REPLAY_SOURCE_SQL})
                       AND (
-                        (${canAutoRetrySql(maxAttempts)})
-                        OR ${
+                        ${
                           replay === undefined
-                            ? sql`FALSE`
+                            ? canAutoRetrySql(maxAttempts)
                             : sql`(
                           attempts = ${replay.attempts}
                           AND processing_started_at = ${replay.reservedAt}::timestamptz
@@ -380,6 +397,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                 return { outcome: 'processed' as const }
               }
 
+              const failure = Cause.squash(processExit.cause)
               const failedUpdateExit = yield* db
                 .use((d) =>
                   d
@@ -387,7 +405,10 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                     .set({
                       status: WEBHOOK_EVENT_STATUS.failed,
                       processingStartedAt: null,
-                      lastError: sanitizeWebhookErrorMessage(processExit.cause),
+                      lastError: sanitizeWebhookErrorMessage(failure),
+                      failureRetryable:
+                        Cause.hasInterruptsOnly(processExit.cause) ||
+                        isRetryableTaskFailure(failure),
                     })
                     .where(casFence)
                     .returning({ id: webhookEvents.id }),
@@ -444,7 +465,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                     OR ${
                       request.processingCutoffIso !== undefined
                         ? sql`(
-                      status = 'processing' AND COALESCE(processing_started_at, received_at) <= ${request.processingCutoffIso}::timestamptz
+                      status = 'processing' AND processing_started_at <= ${request.processingCutoffIso}::timestamptz
                     )`
                         : sql`FALSE`
                     }
@@ -460,6 +481,10 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                     processing_started_at = CASE
                       WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN NULL
                       ELSE ${request.nowIso}::timestamptz
+                    END,
+                    failure_retryable = CASE
+                      WHEN picked.status = 'processing' THEN picked.attempts < ${request.maxAttempts}
+                      ELSE w.failure_retryable
                     END,
                     last_error = CASE
                       WHEN picked.status = 'processing' AND picked.attempts >= ${request.maxAttempts} THEN ${WEBHOOK_PROCESSING_TIMEOUT_ERROR}
@@ -514,6 +539,7 @@ export class WebhookService extends Context.Service<WebhookService, WebhookServi
                   input: {
                     webhookEventId: reserved.id,
                     provider: reserved.provider,
+                    maxAttempts: DEFAULT_MAX_ATTEMPTS,
                     replay: { reservedAt: nowIso, attempts: reserved.attempts },
                   },
                 },

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
-import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
 
 import { describeAiTools } from '../../http/ai-tools.ts'
 import { USER_SELECTION_TOOL } from './logic.ts'

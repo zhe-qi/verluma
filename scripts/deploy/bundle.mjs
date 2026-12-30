@@ -110,6 +110,8 @@ const images = {
   versitygw: 'VGW_IMAGE',
 }
 
+export { images as imageVariables }
+
 function inspect(image) {
   const [{ Id: id, Architecture: architecture, Os: os }] = JSON.parse(
     docker(['image', 'inspect', image]),

@@ -21,11 +21,11 @@ import { match } from 'ts-pattern'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import { appError } from '#shared/errors'
 import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
 import {
   keywordFilter,
   requireReturningRow,

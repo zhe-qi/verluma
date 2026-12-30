@@ -12,15 +12,15 @@ import { EnvService } from '#infra/env'
 import { writeSpreadsheet, readSpreadsheet, type SpreadsheetBatch } from '#infra/spreadsheet'
 import { type TransferPolicy } from '#infra/transfer-policy'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
-import { toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope'
-import { appError, type AppError } from '#shared/errors'
-import { reauthorizeActor } from '#shared/principal-loader'
+import { toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope/access'
 import {
   createRowAccessCheck,
   evaluateGrantAuthority,
   prepareGrantActor,
   requiresDepartment,
-} from '#shared/scope-plan'
+} from '#shared/data-scope/plan'
+import { appError, type AppError } from '#shared/errors'
+import { reauthorizeActor } from '#shared/principal-loader'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import { USER_IMPORT_FIELDS, USER_IMPORT_HEADERS, type UserImportIssue } from '@verluma/contract'
 import { listedPassword } from '@verluma/db/password-policy'

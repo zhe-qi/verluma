@@ -10,6 +10,7 @@
         { "type": "contract", "pattern": "libs/contract/**" },
         { "type": "runtime", "pattern": "libs/runtime/**" },
         { "type": "excelize", "pattern": "libs/excelize/**" },
+        { "type": "typst", "pattern": "libs/typst/**" },
         { "type": "csv", "pattern": "libs/csv/**" },
         { "type": "authz", "pattern": "libs/authz/**" },
         { "type": "db", "pattern": "libs/db/**" },
@@ -22,6 +23,7 @@
         { "from": "contract", "allow": ["contract"] },
         { "from": "runtime", "allow": ["runtime"] },
         { "from": "excelize", "allow": ["excelize"] },
+        { "from": "typst", "allow": ["typst"] },
         { "from": "csv", "allow": ["csv"] },
         { "from": "authz", "allow": ["authz", "contract"] },
         { "from": "db", "allow": ["db", "contract", "db-comments"] },
@@ -37,6 +39,7 @@
             "db",
             "registry-plugin",
             "excelize",
+            "typst",
             "csv"
           ]
         },

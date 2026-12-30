@@ -6,8 +6,8 @@ import {
   createAiCapabilityRegistry,
   type AiCapabilityContribution,
   type AiJson,
-} from '#shared/ai-capabilities'
-import type { CrudAiSpec } from '#shared/ai-crud'
+} from '#shared/ai/capabilities'
+import type { CrudAiSpec } from '#shared/ai/crud'
 import { getAccessMeta, getOpenAPIMeta } from '@verluma/contract'
 
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())

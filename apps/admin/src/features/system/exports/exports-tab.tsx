@@ -1,3 +1,5 @@
+import { submitBusinessApproval } from '@/app/modules/approvals.gen'
+import { downloadExport } from '@/app/modules/exports.gen'
 import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
@@ -20,8 +22,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { submitBusinessApproval } from '@/config/approvals.gen'
-import { downloadExport } from '@/config/exports.gen'
 import { useListTable } from '@/hooks/use-list-table'
 import { useListPagination } from '@/hooks/use-pagination'
 import { applyServerError } from '@/lib/error-handler'

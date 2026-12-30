@@ -18,9 +18,9 @@ import type {
   ApprovalBusinessRegistration,
   ApprovalOrganizationRegistration,
 } from '#shared/approval-bindings'
+import type { DataScopePlan } from '#shared/data-scope/plan'
 import type { AppError } from '#shared/errors'
 import type { CurrentActor } from '#shared/request-context'
-import type { DataScopePlan } from '#shared/scope-plan'
 import type { SseHubLayerOptions } from '#shared/sse-hub'
 import {
   ResourcePurposeSchema,

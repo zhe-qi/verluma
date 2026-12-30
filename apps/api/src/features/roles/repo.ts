@@ -3,8 +3,7 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { outcome } from '#shared/outcome'
-import { toScopeSql, type DataScopePlan } from '#shared/scope-sql'
+import { toScopeSql, type DataScopePlan } from '#shared/data-scope/sql'
 import {
   loadRoleDepartmentIds,
   setRoleDepartments,
@@ -12,7 +11,8 @@ import {
   userDepartmentIds,
   usersInDepartments,
   userDepartment,
-} from '#shared/scope-strategy'
+} from '#shared/data-scope/strategy'
+import { outcome } from '#shared/outcome'
 import {
   keywordFilter,
   requireReturningRow,
@@ -32,7 +32,7 @@ import {
 } from '@verluma/contract'
 import { roles, userRoles, users } from '@verluma/db/schema'
 
-export { lockReferencedDepartments } from '#shared/scope-strategy'
+export { lockReferencedDepartments } from '#shared/data-scope/strategy'
 
 const ROLE_SORT_COLUMNS = {
   code: roles.code,

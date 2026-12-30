@@ -33,17 +33,16 @@ catalog:
   '@ast-grep/cli': 0.51.4
   '@types/node': 26.6.12
   oxlint-plugin-boundaries: 0.2.0
-  knip: 6.58.0
+  knip: 6.59.0
   knitwork: 1.3.0
   vite-plus: 1.12.0
   vitest: 5.1.2
   '@vitest/browser-playwright': 5.1.2
   '@vitest/ui': 5.1.2
   fast-check: 5.0.1
-  '@stryker-mutator/core': 10.2.0
-  '@stryker-mutator/vitest-runner': 10.2.0
+  '@stryker-mutator/core': 10.3.0
+  '@stryker-mutator/vitest-runner': 10.3.0
   type-fest: 6.0.3
-  empathic: 2.1.0
 
   # Contract & validation
   zod: 4.6.7
@@ -63,16 +62,16 @@ catalog:
   '@modelcontextprotocol/ext-apps': 2.2.0
 
   # AI 流式生成
-  ai: 7.1.20
+  ai: 7.1.23
   '@ai-sdk/openai-compatible': 3.0.112
   # 阶段 3 新增管理端消息组件时启用。
-  '@ai-sdk/react': 4.0.216
+  '@ai-sdk/react': 4.0.219
   streamdown: 2.8.4
 
   # Effect v4 runtime & testing
-  effect: 4.2.2
-  '@effect/vitest': 4.2.2
-  '@effect/sql-pg': 4.2.2
+  effect: 4.2.3
+  '@effect/vitest': 4.2.3
+  '@effect/sql-pg': 4.2.3
 
   # Database & migrations
   drizzle-orm: 1.0.0-rc.6
@@ -99,11 +98,11 @@ catalog:
   '@better-auth/passkey': 1.7.32
   '@better-auth/utils': 0.5.3
   '@simplewebauthn/server': 14.2.1
-  '@aws-sdk/client-s3': 3.1197.0
-  '@aws-sdk/s3-request-presigner': 3.1197.0
+  '@aws-sdk/client-s3': 3.1199.0
+  '@aws-sdk/s3-request-presigner': 3.1199.0
 
   # Async jobs & workflows
-  '@hatchet-dev/typescript-sdk': 1.53.1
+  '@hatchet-dev/typescript-sdk': 1.53.2
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   '@json-render/core': 0.24.0
@@ -123,12 +122,12 @@ catalog:
   tailwindcss: ^4.3.5
   tw-animate-css: ^1.5.0
   '@tanstack/react-hotkeys': ^1.1.0
-  '@tanstack/react-query': ^5.108.10
+  '@tanstack/react-query': ^5.109.0
   '@tanstack/react-router': ^1.172.1
   '@tanstack/react-router-devtools': ^1.167.7
   '@tanstack/router-plugin': ^1.170.3
   '@tanstack/react-table': ^9.3.8
-  '@tanstack/react-virtual': ^3.15.4
+  '@tanstack/react-virtual': ^3.15.5
   '@tanstack/react-form': ^1.33.6
   '@tiptap/core': 3.35.3
   '@tiptap/markdown': 3.35.3
@@ -153,14 +152,12 @@ catalog:
   '@playwright/test': 1.66.1
   playwright: 1.66.1
 
-  # React Compiler（构建期 Babel 预设，非运行时依赖；React 19 用内置 react/compiler-runtime）
-  '@babel/core': 8.1.9
-  '@rolldown/plugin-babel': 0.3.2
-  babel-plugin-react-compiler: 1.0.0
+  # React Compiler 使用 Oxc 原生实现，React 19 内置 react/compiler-runtime。
+  oxc-transform-react: 0.164.0
 
   # Cap.js 人机校验（后端服务端 + 前端 widget）
   '@cap.js/server': 4.0.5
-  '@cap.js/widget': 0.1.69
+  '@cap.js/widget': 0.1.71
 
   # TypeScript 7 原生语言服务 MCP（由 scripts/mcp/ts-lsp-mcp.mjs 封装跨平台启动）
   '@0xdeafcafe/tslsp-mcp': 0.1.0
@@ -172,7 +169,7 @@ catalog:
   '@fastify/sse': 0.7.0
 
   # 可观测性（OpenTelemetry SDK 3.x 线 + Effect v4 适配）
-  '@effect/opentelemetry': 4.2.2
+  '@effect/opentelemetry': 4.2.3
   '@opentelemetry/api': 1.10.0
   # SDK 3.x 已将 sdk-trace-base/node/web 合并进 sdk-trace
   '@opentelemetry/sdk-trace': 3.2.0
@@ -188,6 +185,5 @@ catalog:
   # 表格 ZIP 测试样本
   fflate: 0.8.4
   saxes: 6.0.0
-  string-width: 9.0.0
   pino: 10.4.0
   watermark-js-plus: 1.6.9

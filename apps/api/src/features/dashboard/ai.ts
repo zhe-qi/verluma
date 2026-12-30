@@ -4,8 +4,8 @@ import {
   defineReadTool,
   type AiCapabilityContribution,
   type AiJson,
-} from '#shared/ai-capability-types'
-import { redactAiFieldsWithStats } from '#shared/ai-snapshot-projection'
+} from '#shared/ai/capability-types'
+import { redactAiFieldsWithStats } from '#shared/ai/snapshot-projection'
 import { DashboardOverviewInputSchema, PermissionSchema, isPermission } from '@verluma/contract'
 
 import {

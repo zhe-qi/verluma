@@ -4,7 +4,7 @@ import { Effect, Exit } from 'effect'
 import { z } from 'zod'
 
 import { DbService } from '#infra/db.layer'
-import type { CredentialKeyring } from '#infra/enterprise-credentials'
+import type { CredentialKeyring } from '#infra/enterprise-identity/credentials'
 import { claimWorkflowIntents, finishWorkflowIntent } from '#infra/outbox.repo'
 import { CurrentTenant, tenantScopedKey } from '#shared/tenant'
 import { EnterpriseApplicationSchema } from '@verluma/contract'

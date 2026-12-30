@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import type { AiContextGroup } from '#features/ai/logic'
-import type { AiPageCapability } from '#shared/ai-capabilities'
+import type { AiPageCapability } from '#shared/ai/capabilities'
 import {
   AiNavigationSchema,
   AiRouteContextSchema,

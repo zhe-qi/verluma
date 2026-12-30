@@ -14,10 +14,10 @@ import { roles, userRoles, users } from '@verluma/db/schema'
 
 import { scopeStrategy } from '../composition/scope-strategy.gen.ts'
 import { activeRoleGrantSql } from './active-role-grant.ts'
-import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope.ts'
+import { toAuthzPrincipalSlice, type AuthenticatedUser } from './data-scope/access.ts'
+import { isDataScopeReachable } from './data-scope/plan.ts'
+import { userDepartment, userDepartmentId, userDepartmentIds } from './data-scope/strategy.ts'
 import { appError, type AppError } from './errors.ts'
-import { isDataScopeReachable } from './scope-plan.ts'
-import { userDepartment, userDepartmentId, userDepartmentIds } from './scope-strategy.ts'
 import { hasMandatoryEnrollment, requiresTwoFactor } from './two-factor-policy.ts'
 
 interface PrincipalRoleRow {

@@ -8,17 +8,17 @@ import {
   assertDataScopeAccess,
   toAuthzPrincipalSlice,
   type AuthenticatedUser,
-} from '#shared/data-scope'
-import { appError, type AppError } from '#shared/errors'
-import { ModuleRegistry } from '#shared/module-manifest'
-import { reauthorizeLockedActor } from '#shared/principal-loader'
-import { CurrentActor } from '#shared/request-context'
+} from '#shared/data-scope/access'
 import {
   canAccessRow,
   createRowAccessCheck,
   resolveActionAuthority,
   resolveDataScope,
-} from '#shared/scope-plan'
+} from '#shared/data-scope/plan'
+import { appError, type AppError } from '#shared/errors'
+import { ModuleRegistry } from '#shared/module-manifest'
+import { reauthorizeLockedActor } from '#shared/principal-loader'
+import { CurrentActor } from '#shared/request-context'
 import { GLOBAL_RESOURCE } from '@verluma/authz'
 import {
   type CreateDepartmentInput,

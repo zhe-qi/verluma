@@ -126,12 +126,12 @@ Vitest 在收集用例前核对 PostgreSQL 和 Redis 的主机、端口及库名
 
 在可销毁的隔离环境运行下列命令。状态、对象和部署脚本会建立临时 Docker 项目，真实业务验收会执行迁移、创建用户、签发会话和写入文件。请预留磁盘和 inode，切勿指向开发库或线上端点。
 
-- 双后端行为测试需要 `VERLUMA_TEST_POSTGRES_URL`、`VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AI_TEST_REDIS_URL`。按上文迁移后，执行 `pnpm test apps/api/src/infra/state.integration.test.ts apps/api/src/infra/captcha.layer.test.ts apps/api/src/infra/ai-quota.test.ts`。两个实例分别建连接，检查一次核销、限流、广播和租约。
+- 双后端行为测试需要 `VERLUMA_TEST_POSTGRES_URL`、`VERLUMA_TEST_REDIS_URL` 和 `VERLUMA_AI_TEST_REDIS_URL`。按上文迁移后，执行 `pnpm test apps/api/src/infra/state.integration.test.ts apps/api/src/infra/captcha.layer.test.ts apps/api/src/infra/ai/quota.test.ts`。两个实例分别建连接，检查一次核销、限流、广播和租约。
 - 会话始终使用 PostgreSQL 主库。保留上述通用测试变量，另将 `VERLUMA_AUTH_TEST_POSTGRES_URL` 指向单独迁移的认证测试库，`VERLUMA_AUTH_TEST_REDIS_URL` 指向独立的 Valkey 逻辑库。执行 `pnpm test apps/api/src/infra/session-store.test.ts apps/api/src/infra/auth-rate-limit.test.ts apps/api/src/http/plugins/auth.plugin.test.ts`，验证会话撤销、设备绑定、TOTP 轮换、跨实例限流，以及两种共享状态下登录和续期与撤销的竞争。
 - [会话和 SSE 压测](../apps/api/src/http/plugins/session-load.test.ts)仅手动执行。在 `127.0.0.1` 准备启用 `pg_stat_statements`、已迁移且未运行种子的独立空库 `vl_session_bench`，用 `VERLUMA_TEST_POSTGRES_URL` 指定该库。执行 `VERLUMA_SESSION_BENCH=postgres pnpm test apps/api/src/http/plugins/session-load.test.ts`。改测 `redis` 时还需用 `VERLUMA_AUTH_TEST_REDIS_URL` 指定本机独立的非零空逻辑库。用例创建 400 个合成账号，验证 500 和 2,000 条本地长连接的首轮复核。目标不满足条件时跳过，须核对实际执行结果。
 - 执行 `pnpm state:check --seconds 60 --concurrency 16 --users 200` 注入数据库停机并核对恢复。用 `pnpm state:transfer:check` 验证冻结后的双向切换。运维工具的授权边界见[部署手册](../scripts/deploy/README.md)。
 - [对象存储验证](../scripts/deploy/storage/README.md)涵盖断线、进程中止、低容量、版本、备份恢复、摘要和引用迁移。执行 `pnpm storage:check --full --migration --browser` 和 `pnpm storage:check --disk-only`。
-- 按[开发引擎说明](../scripts/deploy/workflow/README.md)预取对应平台的 Embedded 资源。生产组合需先按部署手册构建镜像，传入 `--api-image`、`--admin-image`，或使用验收默认的 `:ci` 标签。完整模块项目运行下列四组命令。先加 `--plan` 可只校验配置。
+- 按[开发引擎说明](../scripts/deploy/workflow/README.md)预取对应平台的 Embedded 资源。生产组合需先按部署手册构建镜像，传入 `--api-image`、`--admin-image`，或使用验收默认的 `:ci` 标签。所有模块组合都能运行下列命令。先加 `--plan` 可只校验配置，`pnpm deployment:check --plan` 列出浏览器验收项。
 
 ```bash
 node scripts/deploy/verify.mjs --state redis --storage external --browser --offline
@@ -140,7 +140,11 @@ node scripts/deploy/verify.mjs --state postgres --storage external --split --bro
 node scripts/deploy/verify.mjs --state postgres --storage versitygw --browser --offline --recovery
 ```
 
-长稳试验请先在目标 Linux 确认空间预算，另开独立测试窗口。在上面任一条命令前添加 `VERLUMA_DEPLOYMENT_SOAK_MINUTES=1440` 或 `4320`，会在同一隔离部署中每分钟最多运行一轮浏览器业务，逐轮记录整条链路的 P50/P95/P99 和最大耗时，出现首个错误即失败退出。每轮使用两个浏览器上下文，会创建测试账号、附件、审批与任务。将状态测试的 `--seconds` 设为 86400 或 259200，存储测试可用 `--hours 24` 或 `--hours 72`，按需要配合 `--prefill 1000000`。单项并发和回环网络的结果无法代替整机业务混合负载。还需在实际网络按业务比例播放登录、审批、文件与定时任务，观察时延分位数、错误率、资源余量、积压、恢复耗时、越权和重复结算。单独记录预期故障和人工复核。
+`--browser` 会在临时站点强制超级管理员开启两步验证。核心检查首次登录改密、TOTP 绑定和再次登录、跨会话吊销、SSE 连接、私有文件上传下载和退出。安装运维、部门、审批或导入导出时追加对应检查。未启用部门时导入的部门编码留空，审批导出需同时安装审批和导入导出。缺少已选验收文件或依赖会使验收失败。
+
+联网切换版本时，按[部署手册](../scripts/deploy/README.md#验证)把上一版镜像传给 `--api-image`、`--admin-image`，本版镜像传给 `--upgrade-api-image`、`--upgrade-admin-image`。用 `--recovery` 和 `--recovery --faults` 分别验证成功升级和故障恢复。框架核对运行镜像、原管理员和对象数据，业务方另验自己的变更及兼容窗口。
+
+长稳试验请先在目标 Linux 确认空间预算，另开独立测试窗口。在上面任一条命令前添加 `VERLUMA_DEPLOYMENT_SOAK_MINUTES=1440` 或 `4320`，会在同一隔离部署中每分钟最多运行一轮浏览器业务，逐轮记录整条链路的 P50/P95/P99 和最大耗时，出现首个错误即失败退出。每轮使用两个浏览器上下文，复用首轮完成改密和绑定的账号，并按安装模块创建附件、测试账号、审批与任务。将状态测试的 `--seconds` 设为 86400 或 259200，存储测试可用 `--hours 24` 或 `--hours 72`，按需要配合 `--prefill 1000000`。单项并发和回环网络的结果无法代替整机业务混合负载。还需在实际网络按业务比例播放登录、审批、文件与定时任务，观察时延分位数、错误率、资源余量、积压、恢复耗时、越权和重复结算。单独记录预期故障和人工复核。
 
 ## Browser Mode 视觉回归
 
@@ -186,7 +190,7 @@ pnpm mutation:all
 
 `pnpm mutation` 默认只处理相对 HEAD 改过的目标文件。`--since` 指定比较基线，`--files` 限定文件，`mutation:all` 运行全部目标。打开 `reports/mutation.html`，优先检查标为 **Survived** 的变更。若变更确实不影响行为，在对应测试或 `logic.ts` 说明原因，保留全局规则。机器报告与增量记录分别是 `reports/mutation.json` 和 `reports/stryker-incremental.json`。
 
-维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/scope-plan.ts` 和 `libs/contract/src/core/**/*.ts`。Stryker 10.2 已支持 TypeScript 7，默认读取根目录的 `tsconfig.json`。
+维护范围时同时更新 `stryker.config.mjs` 和 `scripts/codegen/mutation.ts` 的 `MUTABLE_PATTERNS`。当前包括 `apps/api/src/features/**/logic.ts`、`apps/api/src/shared/data-scope/plan.ts` 和 `libs/contract/src/core/**/*.ts`。Stryker 10.2 已支持 TypeScript 7，默认读取根目录的 `tsconfig.json`。
 
 ## 可选的本地初始化对照
 

@@ -17,7 +17,6 @@ export const moduleManifest = {
     'libs/csv/**',
     'apps/api/src/infra/csv*.ts',
     'apps/api/src/infra/spreadsheet*.ts',
-    'apps/api/src/infra/xlsx-preflight*.ts',
     'apps/api/src/infra/transfer-policy*.ts',
     'libs/contract/src/domains/exports/**',
     'libs/db/src/schema/exports*.ts',

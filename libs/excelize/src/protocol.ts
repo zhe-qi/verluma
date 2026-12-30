@@ -30,18 +30,43 @@ export type ErrorCode =
   | 'QUEUE_FULL'
   | 'QUEUE_TIMEOUT'
 
+const reasons = {
+  ZIP_INVALID: 'FILE_INVALID',
+  ZIP_OVERLAP: 'FILE_INVALID',
+  ZIP_OR_XML: 'FILE_INVALID',
+  XML_INVALID: 'FILE_INVALID',
+  WORKSHEET_TARGET: 'FILE_INVALID',
+  ROW_MISMATCH: 'FILE_INVALID',
+  COLUMN_ORDER: 'FILE_INVALID',
+  ZIP_ENTRIES: 'LIMIT_EXCEEDED',
+  PART_SIZE: 'LIMIT_EXCEEDED',
+  UNZIP_SIZE: 'LIMIT_EXCEEDED',
+  SHEETS: 'LIMIT_EXCEEDED',
+  WORKBOOK_CELLS: 'LIMIT_EXCEEDED',
+  COLUMNS: 'LIMIT_EXCEEDED',
+  ROWS: 'LIMIT_EXCEEDED',
+  CELLS: 'LIMIT_EXCEEDED',
+} as const
+
+type Reason = keyof typeof reasons
+function isReason(value: unknown): value is Reason {
+  return typeof value === 'string' && Object.hasOwn(reasons, value)
+}
+
 type Location = { sheetIndex?: number; row?: number; column?: number }
 
 export class ExcelizeError extends Error {
   readonly code: ErrorCode
+  readonly reason?: Reason
   readonly sheetIndex?: number
   readonly row?: number
   readonly column?: number
 
-  constructor(code: ErrorCode, location: Location = {}) {
+  constructor(code: ErrorCode, location: Location = {}, reason?: Reason) {
     super(code)
     this.name = 'ExcelizeError'
     this.code = code
+    this.reason = reason
     this.sheetIndex = location.sheetIndex
     this.row = location.row
     this.column = location.column
@@ -62,6 +87,7 @@ export type RowBatch = {
   rows: readonly { line: number; fields: readonly string[] }[]
 }
 
+export const protocolVersion = 2
 export const tag = {
   hello: 1,
   ready: 2,
@@ -74,6 +100,7 @@ export const tag = {
   sheetEnd: 9,
   done: 10,
   error: 11,
+  sample: 12,
 } as const
 
 export type Frame = { type: number; body: Buffer }
@@ -196,7 +223,7 @@ export function handshake(
     bytes: batch.bytes,
     adaptive: op === 'read' && batch.adaptive ? true : undefined,
   }
-  const ready = { version: 1, op, limits }
+  const ready = { version: protocolVersion, op, limits }
   const body = Buffer.from(JSON.stringify({ ...ready, batch: wireBatch, sheets, values }))
   check(body.length < 65536)
   return {
@@ -228,7 +255,10 @@ export function control(body: Buffer): Record<string, unknown> {
 }
 
 function remoteError(body: Buffer): ExcelizeError {
-  const { code, sheetIndex, row, column } = control(body)
+  const { code, reason, sheetIndex, row, column } = control(body)
+  check(reason === undefined || (isReason(reason) && code === reasons[reason]))
+  check(reason !== 'ROWS' || row !== undefined)
+  check(reason !== 'COLUMNS' || column !== undefined)
   check(
     code === 'LIMIT_EXCEEDED' ||
       code === 'FILE_INVALID' ||
@@ -242,11 +272,15 @@ function remoteError(body: Buffer): ExcelizeError {
     check(typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max)
     return n
   }
-  return new ExcelizeError(code, {
-    sheetIndex: position(sheetIndex, 0, 0xffffffff),
-    row: position(row, 1, 0xffffffff),
-    column: position(column, 1, 0xffffffff),
-  })
+  return new ExcelizeError(
+    code,
+    {
+      sheetIndex: position(sheetIndex, 0, 0xffffffff),
+      row: position(row, 1, 0xffffffff),
+      column: position(column, 1, 0xffffffff),
+    },
+    reason,
+  )
 }
 
 // 长度和类型验证通过后才分配载荷。保留头部状态以支持任意管道分块。

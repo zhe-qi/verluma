@@ -17,7 +17,7 @@ import {
 import type { DirectoryReader } from '#features/enterprise-identity/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { sealCredentials } from '#infra/enterprise-credentials'
+import { sealCredentials } from '#infra/enterprise-identity/credentials'
 import { EnvService, parseEnv } from '#infra/env'
 import { createOutboxDispatchTask } from '#infra/outbox'
 import { SessionStoreService } from '#infra/session-store'

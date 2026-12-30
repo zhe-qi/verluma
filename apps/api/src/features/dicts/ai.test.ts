@@ -1,7 +1,7 @@
 import { assert, it } from '@effect/vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
-import { createAiCapabilityRegistry } from '#shared/ai-capabilities'
+import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
 
 it('仅向有读取权限的主体提供精确查询，参数与外发字段均为白名单', () => {
   const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())

@@ -168,16 +168,36 @@ describe('infra/env（启动环境变量校验）', () => {
     }
   })
 
-  it('Webhook 密钥配置后不能全空白或与认证密钥相同', async () => {
+  it('Webhook 默认关闭，启动时校验密钥格式、端点 ID 和轮换算法', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
-    for (const secret of [' '.repeat(32), base.BETTER_AUTH_SECRET]) {
-      expect(() => parseEnv({ ...base, WEBHOOK_HMAC_SECRET: secret })).toThrow(
-        /WEBHOOK_HMAC_SECRET/,
-      )
+    const secret = 'whsec_' + Buffer.alloc(32, 17).toString('base64')
+    const publicKey = 'whpk_uWKK13PfwqyOgrqT0OrWKcS2uVD7e89+oUKnkoPjx7w='
+    expect(parseEnv(base)).toMatchObject({
+      WEBHOOK_PROVIDER_NAME: 'standard',
+      WEBHOOK_VERIFICATION_KEY: '',
+    })
+    for (const invalid of [
+      { WEBHOOK_VERIFICATION_KEY: ' '.repeat(32) },
+      { WEBHOOK_VERIFICATION_KEY: secret, BETTER_AUTH_SECRET: secret },
+      { WEBHOOK_PREVIOUS_VERIFICATION_KEY: secret },
+      { WEBHOOK_VERIFICATION_KEY: publicKey },
+      { WEBHOOK_VERIFICATION_KEY: secret, WEBHOOK_ENDPOINT_ID: 'ep_1' },
+      {
+        WEBHOOK_VERIFICATION_KEY: publicKey,
+        WEBHOOK_ENDPOINT_ID: 'ep_1',
+        WEBHOOK_PREVIOUS_VERIFICATION_KEY: secret,
+      },
+      { WEBHOOK_VERIFICATION_KEY: secret, WEBHOOK_PREVIOUS_VERIFICATION_KEY: secret },
+    ]) {
+      expect(() => parseEnv({ ...base, ...invalid })).toThrow(/WEBHOOK_VERIFICATION_KEY/)
     }
-    expect(parseEnv({ ...base, WEBHOOK_HMAC_SECRET: '' }).WEBHOOK_HMAC_SECRET).toBe('')
-    const secret = 'distinct-webhook-secret-'.repeat(2)
-    expect(parseEnv({ ...base, WEBHOOK_HMAC_SECRET: secret }).WEBHOOK_HMAC_SECRET).toBe(secret)
+    expect(parseEnv({ ...base, WEBHOOK_VERIFICATION_KEY: secret }).WEBHOOK_VERIFICATION_KEY).toBe(
+      secret,
+    )
+    expect(
+      parseEnv({ ...base, WEBHOOK_VERIFICATION_KEY: publicKey, WEBHOOK_ENDPOINT_ID: 'ep_1' })
+        .WEBHOOK_ENDPOINT_ID,
+    ).toBe('ep_1')
   })
 
   it('生产环境拒绝人机验证和 Hatchet 的 Stub 配置', async () => {
@@ -194,8 +214,11 @@ describe('infra/env（启动环境变量校验）', () => {
     expect(() => parseEnv(configured)).toThrow(/BETTER_AUTH_SECRET/)
     const secrets = { ...configured, BETTER_AUTH_SECRET: 'test-auth-'.repeat(5) }
     expect(() =>
-      parseEnv({ ...secrets, WEBHOOK_HMAC_SECRET: 'dev-only-webhook-hmac-secret-32-chars-min' }),
-    ).toThrow(/WEBHOOK_HMAC_SECRET/)
+      parseEnv({
+        ...secrets,
+        WEBHOOK_VERIFICATION_KEY: 'dev-only-webhook-hmac-secret-32-chars-min',
+      }),
+    ).toThrow(/WEBHOOK_VERIFICATION_KEY/)
     expect(parseEnv(secrets).NODE_ENV).toBe('production')
   })
 

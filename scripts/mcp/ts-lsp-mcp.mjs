@@ -29,33 +29,54 @@ const binPath = join(
 const pulls = new AsyncLocalStorage()
 
 class TypeScriptClient extends LspClient {
+  deleted = new Set()
+
+  // 不同 tsconfig 各有一个常驻进程，消费方看不到依赖所在进程的文档通知。
+  notifyDependents(uri, type) {
+    for (const client of clients.values()) {
+      if (client !== this) {
+        client.notify('workspace/didChangeWatchedFiles', { changes: [{ uri, type }] })
+      }
+    }
+  }
+
   // 上游单文件和批量同步都固定发送 typescript，首个打开的 TSX 会被当成普通 TS 解析。
   notify(method, params) {
-    if (method === 'textDocument/didOpen' && params.textDocument.uri.endsWith('.tsx')) {
-      params.textDocument.languageId = 'typescriptreact'
+    if (method === 'textDocument/didOpen') {
+      const { uri, version } = params.textDocument
+      if (uri.endsWith('.tsx')) {
+        params.textDocument.languageId = 'typescriptreact'
+      }
+      if (this.deleted.delete(uri)) {
+        this.notifyDependents(uri, 1)
+      } else if (version > 1) {
+        this.notifyDependents(uri, 2)
+      }
     }
     return super.notify(method, params)
   }
 
-  async refreshOpenFiles(all) {
+  async refreshOpenFiles() {
     // 先同步所有已打开的依赖，再请求消费方诊断。仅看消费方 mtime 会漏掉依赖变化。
     await Promise.all(
-      [...this.opened.keys()].map(async (uri) => {
+      // 已删除的依赖可能在两次请求之间重建，此时消费方仍缓存着模块缺失。
+      [...this.opened.keys(), ...this.deleted].map(async (uri) => {
         try {
           await super.syncOpen(fileURLToPath(uri))
         } catch (error) {
           if (error.code !== 'ENOENT') {
             throw error
           }
-          this.opened.delete(uri)
+          if (!this.opened.delete(uri)) {
+            return
+          }
+          this.deleted.add(uri)
+          this.notifyDependents(uri, 3)
           this.notify('textDocument/didClose', { textDocument: { uri } })
           this.notify('workspace/didChangeWatchedFiles', { changes: [{ uri, type: 3 }] })
         }
       }),
     )
-    if (all) {
-      await Promise.all([...this.opened.keys()].map((uri) => this.pull(uri)))
-    }
   }
 
   async pull(uri) {
@@ -100,10 +121,12 @@ async function forRoot(root) {
   await client.ready()
   const pending = pulls.getStore()
   if (pending) {
-    if (!pending.roots.has(root)) {
-      pending.roots.set(root, client.refreshOpenFiles(pending.all))
+    // 同一批请求共用一次文件同步；只对本次指定的文件或汇总范围拉取诊断。
+    pending.sync ??= Promise.all([...clients.values()].map((entry) => entry.refreshOpenFiles()))
+    await pending.sync
+    if (pending.all) {
+      await Promise.all([...client.opened.keys()].map((uri) => client.pull(uri)))
     }
-    await pending.roots.get(root)
   } else {
     await client.ensureProjectSeeded()
   }
@@ -133,7 +156,7 @@ registerTools(
       }
       return server.registerTool(name, config, async (input, extra) => {
         const all = !input.file && !input.files?.length
-        const request = { all, roots: new Map(), results: new Map() }
+        const request = { all, results: new Map() }
         const result = await pulls.run(request, () => handler(input, extra))
         if (all && !result.isError && !request.results.size) {
           return {

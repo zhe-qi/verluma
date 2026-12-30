@@ -1,6 +1,6 @@
+import { installed as departmentsInstalled } from '@/app/modules/departments.gen'
+import { enterpriseIdentityNavItems } from '@/app/modules/enterprise-identity.gen'
 import { filterNavItems } from '@/components/layout/navigation'
-import { installed as departmentsInstalled } from '@/config/departments.gen'
-import { enterpriseIdentityNavItems } from '@/config/enterprise-identity.gen'
 import { useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
 import { isRedirect } from '@tanstack/react-router'
 import { expect, it, onTestFinished } from 'vitest'

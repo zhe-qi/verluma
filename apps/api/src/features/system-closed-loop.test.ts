@@ -14,6 +14,7 @@ import { SessionStoreService } from '#infra/session-store'
 import { readSpreadsheet, writeSpreadsheet } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
 import { transferPolicy } from '#infra/transfer-policy'
+import { resolveDataScope } from '#shared/data-scope/plan'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {
@@ -21,7 +22,6 @@ import {
   CurrentRequestContext,
   type AuthenticatedUser,
 } from '#shared/request-context'
-import { resolveDataScope } from '#shared/scope-plan'
 import { SseHubService } from '#shared/sse-hub'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {

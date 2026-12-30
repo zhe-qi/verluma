@@ -1,3 +1,4 @@
+import { useOpsStats } from '@/app/modules/ops.gen'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -10,7 +11,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useOpsStats } from '@/config/ops.gen'
 import { orpc } from '@/lib/orpc'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'

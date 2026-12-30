@@ -1,8 +1,8 @@
 import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
+import { type DataScopePlan } from '#shared/data-scope/plan'
 import { createRowMapper } from '#shared/row-types'
-import { type DataScopePlan } from '#shared/scope-plan'
 import {
   ExportJobSchema,
   CreateUsersExportInputSchema,

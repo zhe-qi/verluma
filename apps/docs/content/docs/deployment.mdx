@@ -63,7 +63,7 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
 | `CAPTCHA_PROVIDER`                              | 生产仅接受 `cap`，开发和测试可使用 `stub` |
 | `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
-| `WEBHOOK_HMAC_SECRET`                           | 选配。配置后至少 32 位，禁止复用 `BETTER_AUTH_SECRET`，且 API 和 Worker 均须装配业务处理器 |
+| `WEBHOOK_VERIFICATION_KEY` / `WEBHOOK_ENDPOINT_ID` | 选配。Standard Webhooks v2a 使用公钥和固定端点 ID，v1 使用端点专用对称密钥。详见[密钥轮换](/docs/webhooks#轮换密钥) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接收地址与 `service.name`，默认 `verluma-api`                     |
 | `LOG_DRAIN_MODE` / `LOG_ARCHIVE_ENABLED`        | 日志外发与冷归档开关，默认全关闭                                            |
 
@@ -77,7 +77,7 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 - **外部助手**。安装 `external` 后默认关闭。启用步骤见下方。生产的 `APP_PUBLIC_URL` 与 `BETTER_AUTH_URL` 须同源，管理台和 API 均使用 HTTPS。
 - **受控操作**。`AGENT_WRITES=enabled` 切换可用提案类型。管理台的 `VITE_AGENT_WRITES=true` 只控制入口是否常驻，需在前端构建时注入。现有管理台 Dockerfile 只声明了 `VITE_API_BASE_URL` 构建参数。
 - **审批**需要真实 Worker 等待审批人投票，再按结果执行业务操作。首次部署或从旧示例开关升级后，在「审批管理 → 流程定义」核对每种业务的启用状态。发布草稿后还要点「启用流程」。
-- **Webhook**。没有业务处理器时留空 `WEBHOOK_HMAC_SECRET`。启用前按[接入指南](/docs/webhooks)完成 API 和 Worker 装配，并将 `/webhooks/*` 转发到 API。
+- **Webhook**。没有业务处理器时留空 `WEBHOOK_VERIFICATION_KEY`。启用前按[接入指南](/docs/webhooks)完成 API 和 Worker 装配，并将 `/webhooks/*` 转发到 API。
 
 #### 预登记外部助手
 

@@ -29,6 +29,7 @@ import {
 } from './delivery.ts'
 import {
   excludedModules,
+  fixtureModules,
   guardExemptTables,
   renderInitialGuards,
   selectedModules,
@@ -54,6 +55,7 @@ function sourceFiles() {
       file === 'apps/api/src/features/printing/examples/README.md' ||
       file === 'apps/admin/e2e/printing.spec.ts' ||
       isTransferSource(file) ||
+      (file.startsWith('apps/api/dev/deployment-check/') && fixtureModules(file).length > 0) ||
       /^apps\/api\/dev\/(?:(?:state|state-transfer|deployment|storage)-check|state-transfer)\.mjs$/.test(
         file,
       ) ||
@@ -86,7 +88,7 @@ function sourceFiles() {
       file === 'scripts/ai/ai-eval-probe.mjs' ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
-      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:dev|verify|upgrade|experiments|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
+      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:agent|context|dev|verify|upgrade|experiments|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
         file,
       ),
   )

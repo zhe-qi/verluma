@@ -2,15 +2,23 @@
 
 仅供 API 表格适配层使用。先安装 Go 1.27.5，运行 `pnpm --filter @verluma/excelize build`，再运行 `pnpm test libs/excelize/src`。生产设置绝对路径 `EXCELIZE_BIN_PATH`。开发和测试可使用工作区内的本机构建。每次调用启动一个受限进程，进程不接收业务路径、数据库或对象存储配置。
 
-## 标准流协议 v1
+## 标准流协议 v2
 
-参数依次为操作（`inspect`、`read`、`write`）和 `1`。帧头为小端 u32（计入类型，不计入这四字节）、u8 类型，随后为载荷。控制帧为 UTF-8 JSON，空帧仅含类型。标准错误不转发。握手、错误帧上限 64 KiB，其他帧上限由握手指定，最多 64 MiB。
+参数依次为操作（`inspect`、`read`、`write`）和 `2`。API、Worker 和可执行文件须配套升级。双方检查参数与握手版本，拒绝不执行预检的 v1 程序。帧头为小端 u32（计入类型，不计入这四字节）、u8 类型，随后为载荷。控制帧为 UTF-8 JSON，空帧仅含类型。标准错误不转发。握手、错误帧上限 64 KiB，其他帧上限由握手指定，最多 64 MiB。
 
 1. Node 发送 1 HELLO，字段为 version、op、limits、batch，读取时另有 sheets、values。limits 仅包括 maxInputBytes、maxOutputBytes、maxUnzipBytes、maxTempBytes、maxRows、maxColumns、maxCells、maxFrameBytes 和 maxSheets。batch.rows 限制批行数，batch.bytes 统计各行的编码长度，单行可独占一批。Go 以 2 READY 回显 version、op 和 limits。
 2. 读取或检查时，Node 发送若干 3 FILE 原始文件分块，然后发送空帧 4 END。检查返回 5 INFO，字段为 sheets，各工作表有 index、name、visible 和 dimension。读取按指定顺序返回 6 ROWS，Node 每次请求下一批时发送空帧 7 ACK。
-3. 写入时，Node 发送 8 SHEET（name、columns，每列包含 header 和 width），若干 6 ROWS，空帧 9 SHEET_END。每帧等 Go 确认 7 ACK 后再继续。最后一表结束后 Node 发送 4 END，Go 返回若干 3 FILE。
+3. 写入时，Node 发送 8 SHEET（name、columns、sampleRows，每列包含 header 和可选 width），按需发送 12 SAMPLE，再发送若干 6 ROWS 和空帧 9 SHEET_END。每帧等 Go 确认 7 ACK 后再继续。最后一表结束后 Node 发送 4 END，Go 返回若干 3 FILE。
 4. 6 ROWS 依次为工作簿内工作表索引（从 0 起）、表名字节数、UTF-8 表名、全局批序号（从 1 起）、行数，每行是物理行号（从 1 起，写入时表头占首行）、列数和各格文本。每格为字节数和 UTF-8 文本。所有整数均为小端 u32。
-5. Go 发送 10 DONE（bytes 为读入或写出文件的字节数）。Node 关闭输入并检查无尾随数据、退出码为零后才可提交暂存结果。发生错误时 Go 发送 11 ERROR（稳定 code 和可选的 sheetIndex、row、column）并退出。
+5. Go 发送 10 DONE（bytes 为读入或写出文件的字节数）。Node 关闭输入并检查无尾随数据、退出码为零后才可提交暂存结果。发生错误时 Go 发送 11 ERROR（稳定 code 和可选的 reason、sheetIndex、row、column）并退出。
+
+12 SAMPLE 与 6 ROWS 共用编码、递增的批序号、字节上限与逐批 ACK。两者各自从物理行 2 开始。省略 `width` 时，Go 按表头和样本显示宽度的最大值加 2，限制在 12～48，在写表头前设置。数组取前 100 行，其他来源只用表头。样本从原数组重放一次，只保留各列最大值，不写临时文件，不重复计费。显式列宽原样保留。
+
+## 输入预检
+
+`read` 和 `inspect` 都先将输入复制到私有目录，在 `OpenFile` 前流式预检。单卷 ZIP 或 ZIP64 最多 1024 项，中央目录最多 8 MiB。检查本地头、描述符与记录区间，校验实际解压量、CRC 和压缩流结尾。XML 禁止 DTD，检查文档结构、命名空间、属性及实体。单个开始标签最多 1 MiB、属性最多 16384 个，嵌套最多 1024 层。
+
+工作表按 XML 根元素识别，同时验证关系目标和共享字符串实际索引。声明范围和实际坐标共同决定每张表的矩形，所有表连同表头累计，包括未选择和隐藏的表。API 单独计算首表的非空数据行配额。预检失败只传固定原因码和数字位置，中文提示由 API 映射。磁盘、进程和协议故障仍按内部错误处理。
 
 ## 预算与流控
 

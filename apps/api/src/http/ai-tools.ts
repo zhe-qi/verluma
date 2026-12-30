@@ -16,7 +16,7 @@ import { editLayout, listComponents, readLayout, layoutTools } from '#features/a
 import { estimateAiTokens, type AiJson } from '#features/ai/logic'
 import { requiredActions } from '#features/proposals/logic'
 import { newProposalsEnabled } from '#features/proposals/ports'
-import { type AiCapabilityRegistryShape } from '#shared/ai-capabilities'
+import { type AiCapabilityRegistryShape } from '#shared/ai/capabilities'
 import { AppError } from '#shared/errors'
 import {
   ProposedChangeSchema,
@@ -28,6 +28,7 @@ import {
   type AiActionableToolError,
   type AiToolExecutionOutput,
   type Permission,
+  type AI_TOOL_RISK_TIERS,
 } from '@verluma/contract'
 
 import { hasDepartmentScope } from '../composition/scope-mode.gen.ts'
@@ -35,7 +36,7 @@ import { pageActions } from './ai-page-action.ts'
 
 type AiToolDefinition = {
   name: string
-  riskTier: ReturnType<typeof describeAiTools>[number]['riskTier']
+  riskTier: (typeof AI_TOOL_RISK_TIERS)[number] | 'browser-read'
   description: string
   schema: Record<string, unknown>
 }
@@ -172,7 +173,7 @@ export function aiActionDisabled(name: string) {
   return Boolean(disabled?.includes('*') || disabled?.includes(name))
 }
 
-export function describeAiTools(...args: Parameters<typeof availableAiTools>) {
+export function describeAiTools(...args: Parameters<typeof availableAiTools>): AiToolDefinition[] {
   return availableAiTools(...args).filter(
     (tool) =>
       tool.riskTier === 'read' || tool.riskTier === 'browser-read' || !aiActionDisabled(tool.name),

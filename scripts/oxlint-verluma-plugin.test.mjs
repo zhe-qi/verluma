@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { glob, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
@@ -463,4 +463,17 @@ it.each([
       ['export const read = Effect.runSync(effect)'],
     ]),
   ).toEqual({ status: 0, diagnostics: [] })
+})
+
+it('所有工作区库都声明依赖边界，打印编译器仅供 API 使用', async () => {
+  const root = dirname(import.meta.dirname)
+  const {
+    settings: { boundaries },
+  } = JSON.parse(await readFile(join(root, '.oxlintrc.json'), 'utf8'))
+  const patterns = boundaries.elements.map(({ pattern }) => pattern)
+  for await (const file of glob('libs/*/package.json', { cwd: root })) {
+    expect(patterns).toContain(dirname(file).replaceAll('\\', '/') + '/**')
+  }
+  const consumers = boundaries.rules.filter(({ allow }) => allow.includes('typst'))
+  expect(consumers.map(({ from }) => from).sort()).toEqual(['api', 'typst'])
 })

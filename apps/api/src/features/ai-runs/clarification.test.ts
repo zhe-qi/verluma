@@ -9,12 +9,12 @@ import { beforeAll, describe } from 'vitest'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { saveWorkbench, selectWorkbench, workbench } from '#features/dashboard/service'
-import { parseAiEnv } from '#infra/ai-env'
-import { AiService } from '#infra/ai.layer'
+import { AiService } from '#infra/ai/ai.layer'
+import { parseAiEnv } from '#infra/ai/env'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { AiCapabilityRegistry } from '#shared/ai-capabilities'
+import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -131,7 +131,12 @@ describe('短期澄清', () => {
       Effect.gen(function* () {
         const { db, run, view, rows } = yield* fixture()
         const first = yield* run(saveClarification(view, scope))
-        const second = { ...view, messageCount: 4, pathname: '/system/params', tabId: randomUUID() }
+        const second = {
+          ...view,
+          messageCount: 4,
+          pathname: '/system/params',
+          tabId: randomUUID(),
+        }
         yield* db.use((d) =>
           d
             .update(aiConversations)

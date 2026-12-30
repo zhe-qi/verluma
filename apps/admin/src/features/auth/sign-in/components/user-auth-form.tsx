@@ -1,9 +1,9 @@
+import { EnterpriseLogin, EnterpriseRecovery } from '@/app/modules/enterprise-identity.gen'
+import { isOAuthLogin } from '@/app/modules/oauth.gen'
 import { PasswordInput } from '@/components/password-input'
 import { Button } from '@/components/ui/button'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { EnterpriseLogin, EnterpriseRecovery } from '@/config/enterprise-identity.gen'
-import { isOAuthLogin } from '@/config/oauth.gen'
 import {
   DEV_QUICK_ACCOUNTS,
   authClient,

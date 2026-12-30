@@ -139,7 +139,7 @@ icon: CloudUpload
 | 用户模板与校验 | `features/imports/service.ts` 的 `buildImportTemplate` 和同目录的 `logic.ts`。调整列时同步契约中的 `USER_IMPORT_HEADERS`、密码列位置和错误报告测试 |
 | 导出字段和顺序 | `features/exports/logic.ts` 的 `exportHeaders` 与 `repo.ts` 的查询投影。确保表头和每行的列顺序一致 |
 | 导出快照与分页 | `features/exports/queries.ts` 的 `prepareSnapshot` 冻结数据，`publishSnapshot` 按序读取并校验行数和摘要，调用 `writePagedSpreadsheet` 输出 |
-| 文件格式与资源限制 | `infra/spreadsheet.ts` 统一读写，CSV 由 `infra/csv.ts` 管理 Worker，Excel 在读取前由 `infra/xlsx-preflight.ts` 检查工作簿。预算定义在 `infra/transfer-policy.ts` |
+| 文件格式与资源限制 | `infra/spreadsheet.ts` 统一读写，CSV 由 `infra/csv.ts` 管理 Worker，Excel 由 `libs/excelize` 的 Go 子进程在打开前检查整个工作簿，写入前估算列宽。预算定义在 `infra/transfer-policy.ts` |
 
 ## Hatchet v1 异步任务
 

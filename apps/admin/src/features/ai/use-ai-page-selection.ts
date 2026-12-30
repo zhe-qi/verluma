@@ -1,5 +1,5 @@
+import { normalizeTabKey } from '@/app/routing/route-tabs'
 import type { SelectionPage } from '@/features/system/users/selection-page'
-import { normalizeTabKey } from '@/lib/route-tabs'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { useLocation } from '@tanstack/react-router'
 import { useLayoutEffect, useMemo } from 'react'

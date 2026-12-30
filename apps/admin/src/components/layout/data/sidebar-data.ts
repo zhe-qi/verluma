@@ -1,6 +1,6 @@
-import { approvalNavItems } from '@/config/approvals.gen'
-import { enterpriseIdentityNavItems } from '@/config/enterprise-identity.gen'
-import { taskCenterPermissions } from '@/config/exports.gen'
+import { approvalNavItems } from '@/app/modules/approvals.gen'
+import { enterpriseIdentityNavItems } from '@/app/modules/enterprise-identity.gen'
+import { taskCenterPermissions } from '@/app/modules/exports.gen'
 import { m } from '@/paraglide/messages.js'
 import {
   Activity,

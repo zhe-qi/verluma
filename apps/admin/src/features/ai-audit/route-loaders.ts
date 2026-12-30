@@ -1,4 +1,4 @@
-import type { OptionalRouteLoaders } from '@/lib/route-chunks'
+import type { OptionalRouteLoaders } from '@/app/routing/route-chunks'
 
 export const routeLoaders = {
   '/_authenticated/audit/ai': () =>

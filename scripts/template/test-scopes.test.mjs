@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { planTemplateMatrix } from './modules.mjs'
 import { selectScopeTests } from './test-scopes.mjs'
 
-const core = 'apps/api/src/shared/scope-sql.test.ts'
+const core = 'apps/api/src/shared/data-scope/sql.test.ts'
 const app = 'apps/api/src/http/app.test.ts'
 const ai = 'apps/api/src/features/ai/service.test.ts'
 const departments = 'apps/api/src/features/departments/service.test.ts'
@@ -56,7 +56,7 @@ it('共享查询和提案随实际消费者选测，受控导出还需覆盖导�
   ])
   expect(affected('apps/api/src/features/ai/service.ts')).toEqual([proposals, health])
   expect(affected('apps/api/src/features/external/service.ts')).toEqual([proposals, external])
-  expect(affected('apps/api/src/shared/scope-sql.ts')).toEqual([core])
+  expect(affected('apps/api/src/shared/data-scope/sql.ts')).toEqual([core])
 })
 
 it('追踪导出、数据库错误和缓存消费者均补跑跨域集成用例', () => {
@@ -86,7 +86,7 @@ it('PR 在交付归属之外按业务影响补测，并保留文档零选与未�
   expect(selected(users)).toEqual([core, app, cost, userCost, concurrency])
   expect(selected({ path: users, status: 'D' })).toEqual(selected(users))
   expect(selected('apps/api/src/features/users/service.ts')).toContain(notices)
-  expect(selected('apps/api/src/shared/scope-strategy.ts')).toEqual([core, app, ai, userCost])
+  expect(selected('apps/api/src/shared/data-scope/strategy.ts')).toEqual([core, app, ai, userCost])
   const adapters = 'apps/api/src/features/approvals/adapters.test.ts'
   expect(
     planTemplateMatrix(['apps/api/src/features/notices/service.ts']).testScopes.extra,
@@ -190,6 +190,8 @@ it('派生工程按部署变更检查预设，缺失差异时保留完整检查'
   const derived = (path) => ciChecks([{ path, status: 'M' }], undefined)
   expect(derived('scripts/deploy/verify.mjs')).toMatchObject({ full: false, deploy: true })
   expect(derived('scripts/deploy/compose/compose.yml').deploy).toBe(true)
+  expect(derived('apps/api/dev/deployment-check.mjs').deploy).toBe(true)
+  expect(derived('apps/api/dev/deployment-check/ops.mjs').deploy).toBe(true)
   expect(derived('apps/admin/messages/zh-CN.json').deploy).toBe(false)
   expect(ciChecks(undefined, undefined).deploy).toBe(true)
   expect(ciChecks(undefined, planTemplateMatrix()).deploy).toBe(true)

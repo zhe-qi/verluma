@@ -6,16 +6,16 @@ import { DbService, type DrizzleDb } from '#infra/db.layer'
 import { activeRoleGrantSql } from '#shared/active-role-grant'
 import { currentInstant } from '#shared/current-instant'
 import {
+  departmentMembers,
+  lockReferencedDepartments,
+  usersInDepartments,
+} from '#shared/data-scope/strategy'
+import {
   activeNoticeRecipientWhere,
   buildVisibleNoticeWhere,
   type NoticeVisibilityContext,
 } from '#shared/notice-visibility'
 import { outcome } from '#shared/outcome'
-import {
-  departmentMembers,
-  lockReferencedDepartments,
-  usersInDepartments,
-} from '#shared/scope-strategy'
 import {
   keywordFilter,
   requireReturningRow,

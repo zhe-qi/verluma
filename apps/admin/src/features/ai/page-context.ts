@@ -1,5 +1,5 @@
+import { resolveTabMeta } from '@/app/routing/route-tabs'
 import { canUseOptionalAction } from '@/components/can'
-import { resolveTabMeta } from '@/lib/route-tabs'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
 import { authAccessKey, useAuthStore } from '@/stores/auth-store'
 import { useTabsStore } from '@/stores/tabs-store'

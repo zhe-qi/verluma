@@ -1,6 +1,6 @@
 import '@/styles/index.css'
 
-import { installed as departmentsInstalled } from '@/config/departments.gen'
+import { installed as departmentsInstalled } from '@/app/modules/departments.gen'
 import { LayoutProvider } from '@/context/layout-provider'
 import { StepUpDialog } from '@/features/auth/step-up-dialog'
 import { clearStepUp } from '@/lib/step-up'

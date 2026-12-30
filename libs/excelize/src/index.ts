@@ -61,7 +61,7 @@ function inspect(body: Buffer, maxSheets: number) {
   }
 }
 
-/** 调用方必须先核验源快照和全部工作表的 ZIP、XML 与坐标预算。 */
+/** 调用方负责源快照校验。子进程在返回元数据或行之前预检整个工作簿。 */
 export async function inspectWorkbook(source: AsyncIterable<Uint8Array>, options: Options) {
   const { session } = await start('inspect', options)
   try {
