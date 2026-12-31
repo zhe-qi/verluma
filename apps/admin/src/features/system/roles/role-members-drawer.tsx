@@ -28,7 +28,7 @@ import { type AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight, UserMinus, UserPlus } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
 import { type Role, type RoleMember } from '@verluma/contract'
@@ -65,6 +65,20 @@ export function RoleMembersDrawer({
   )
 }
 
+// 与 RoleMemberIdsInputSchema 的单次提交上限一致，超限时保留原选择。
+function useMemberSelection() {
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  function toggle(ids: string[], checked: boolean) {
+    const next = updateSelectedIds(selectedIds, ids, checked)
+    if (next.length > 100) {
+      toast.error(m.users_batch_select_limit())
+      return
+    }
+    setSelectedIds(next)
+  }
+  return { selectedIds, toggle, clear: () => setSelectedIds([]) }
+}
+
 interface RoleMembersContentProps {
   readonly role: Role
 }
@@ -72,7 +86,7 @@ interface RoleMembersContentProps {
 function RoleMembersContent({ role }: RoleMembersContentProps) {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const { selectedIds, toggle, clear } = useMemberSelection()
   const [addOpen, setAddOpen] = useState(false)
 
   const listQuery = useQuery(
@@ -89,6 +103,13 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   const items = listQuery.data?.items ?? EMPTY_ARRAY
   const total = listQuery.data?.pagination.total ?? 0
   const totalPages = listQuery.data?.pagination.totalPages ?? 0
+  const { page, setPage } = listPagination
+  useEffect(() => {
+    if (listQuery.isSuccess && !listQuery.isFetching && page > Math.max(1, totalPages)) {
+      setPage(Math.max(1, totalPages))
+    }
+  }, [page, setPage, totalPages, listQuery.isSuccess, listQuery.isFetching])
+
   const departmentRole = requiresDepartment(role)
   const removable = items.filter((member) => member.hasManualGlobalGrant)
   const allSelected =
@@ -98,21 +119,12 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
     mutationFn: (userIds: string[]) => orpcClient.roles.removeMembers({ id: role.id, userIds }),
     onSuccess: (data) => {
       toast.success(m.roles_members_removed({ count: data.removedCount }))
-      setSelectedIds([])
+      clear()
       void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
     },
     onError: (err) => applyServerError(err),
   })
-
-  function toggleMember(userId: string, checked: boolean) {
-    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
-  }
-
-  function toggleAll(checked: boolean) {
-    const pageIds = removable.map((member) => member.id)
-    setSelectedIds((prev) => updateSelectedIds(prev, pageIds, checked))
-  }
 
   const columns: AdminColumnDef<RoleMember>[] = [
     {
@@ -125,7 +137,12 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
           indeterminate={
             !allSelected && removable.some((member) => selectedIds.includes(member.id))
           }
-          onCheckedChange={(value) => toggleAll(Boolean(value))}
+          onCheckedChange={(value) =>
+            toggle(
+              removable.map((member) => member.id),
+              Boolean(value),
+            )
+          }
         />
       ),
       meta: { className: 'w-10 text-center' },
@@ -134,7 +151,7 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
           aria-label={m.roles_select_member({ name: row.original.name })}
           disabled={!row.original.hasManualGlobalGrant}
           checked={row.original.hasManualGlobalGrant && selectedIds.includes(row.original.id)}
-          onCheckedChange={(value) => toggleMember(row.original.id, Boolean(value))}
+          onCheckedChange={(value) => toggle([row.original.id], Boolean(value))}
         />
       ),
     },
@@ -200,7 +217,11 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
   const { table, display } = useListTable('role-members', { data: items, columns })
 
   return (
-    <div className="space-y-3">
+    <div
+      className="space-y-3"
+      inert={removeMutation.isPending}
+      aria-busy={removeMutation.isPending}
+    >
       {departmentsInstalled && (
         <p className="text-muted-foreground text-sm">
           {departmentRole ? m.roles_department_grants_hint() : m.roles_global_grants_hint()}
@@ -209,7 +230,10 @@ function RoleMembersContent({ role }: RoleMembersContentProps) {
       <div data-slot="list-toolbar" className="flex flex-wrap items-center justify-between gap-2">
         <TableSearchInput
           value={keyword}
-          onChange={changeKeyword}
+          onChange={(value) => {
+            clear()
+            changeKeyword(value)
+          }}
           placeholder={m.roles_members_search()}
           className="sm:w-64"
         />
@@ -309,7 +333,7 @@ interface RoleAddMembersDialogProps {
 function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialogProps) {
   const queryClient = useQueryClient()
   const { listPagination, keyword, changeKeyword } = useKeywordPagination()
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const { selectedIds, toggle, clear } = useMemberSelection()
 
   const usersQuery = useQuery({
     ...orpc.users.list.queryOptions({
@@ -330,7 +354,8 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
     mutationFn: (userIds: string[]) => orpcClient.roles.assignMembers({ id: role.id, userIds }),
     onSuccess: (data) => {
       toast.success(m.roles_members_added({ count: data.assignedCount }))
-      setSelectedIds([])
+      clear()
+      changeKeyword('')
       onOpenChange(false)
       void queryClient.invalidateQueries({ queryKey: orpc.roles.listMembers.key() })
       void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
@@ -338,13 +363,12 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
     onError: (err) => applyServerError(err),
   })
 
-  function toggleUser(userId: string, checked: boolean) {
-    setSelectedIds((prev) => updateSelectedIds(prev, [userId], checked))
-  }
-
   function handleOpenChange(next: boolean) {
+    if (assignMutation.isPending) {
+      return
+    }
     if (!next) {
-      setSelectedIds([])
+      clear()
       changeKeyword('')
     }
     onOpenChange(next)
@@ -352,14 +376,20 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        showCloseButton={!assignMutation.isPending}
+        className="max-h-[90dvh] overflow-y-auto sm:max-w-lg"
+      >
         <DialogHeader>
           <DialogTitle>{m.roles_add_members_title({ name: displayRoleName(role) })}</DialogTitle>
         </DialogHeader>
-        <div className="space-y-3">
+        <div className="space-y-3" inert={assignMutation.isPending}>
           <TableSearchInput
             value={keyword}
-            onChange={changeKeyword}
+            onChange={(value) => {
+              clear()
+              changeKeyword(value)
+            }}
             placeholder={m.roles_add_search()}
           />
 
@@ -393,8 +423,8 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
                     <div className="flex min-w-0 items-center gap-2.5">
                       <Checkbox
                         checked={alreadyMember || selectedIds.includes(user.id)}
-                        disabled={alreadyMember}
-                        onCheckedChange={(value) => toggleUser(user.id, Boolean(value))}
+                        disabled={alreadyMember || assignMutation.isPending}
+                        onCheckedChange={(value) => toggle([user.id], Boolean(value))}
                       />
                       <div className="min-w-0">
                         <p className="truncate font-medium">{user.name}</p>
@@ -450,7 +480,12 @@ function RoleAddMembersDialog({ role, open, onOpenChange }: RoleAddMembersDialog
           ) : null}
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={assignMutation.isPending}
+            onClick={() => handleOpenChange(false)}
+          >
             {m.roles_cancel()}
           </Button>
           <Button

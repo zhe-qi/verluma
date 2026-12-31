@@ -1,5 +1,5 @@
 import { Button } from '@/components/ui/button'
-import { Item, ItemContent, ItemMedia, ItemTitle } from '@/components/ui/item'
+import { Item, ItemContent, ItemTitle } from '@/components/ui/item'
 import { formatDateTime } from '@/lib/format-date'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
@@ -27,16 +27,10 @@ import type { useAssistantRuntime } from './use-assistant-runtime'
 
 type Runtime = ReturnType<typeof useAssistantRuntime>
 
-const blue = 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
-const green = 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-const amber = 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-const purple = 'bg-violet-500/10 text-violet-600 dark:text-violet-400'
-
 const tasks = [
   {
     requires: ['users', 'roles'],
     icon: ShieldCheck,
-    color: blue,
     title: m.ai_agent_access,
     description: m.ai_agent_access_description,
     template: m.ai_agent_access_prompt,
@@ -44,21 +38,18 @@ const tasks = [
   {
     requires: ['ops'],
     icon: Activity,
-    color: green,
     title: m.ai_agent_ops,
     description: m.ai_agent_ops_description,
   },
   {
     requires: ['audit'],
     icon: ClipboardList,
-    color: amber,
     title: m.ai_agent_audit,
     description: m.ai_agent_audit_description,
   },
   {
     requires: ['notice'],
     icon: Megaphone,
-    color: purple,
     title: m.ai_agent_notice,
     description: m.ai_agent_notice_description,
     template: m.ai_agent_notice_prompt,
@@ -66,42 +57,36 @@ const tasks = [
   {
     requires: ['dashboard'],
     icon: ChartNoAxesCombined,
-    color: purple,
     title: m.ai_agent_dashboard,
     description: m.ai_agent_dashboard_description,
   },
   {
     requires: ['users'],
     icon: Users,
-    color: blue,
     title: m.ai_agent_users,
     description: m.ai_agent_users_description,
   },
   {
     requires: ['departments'],
     icon: Network,
-    color: green,
     title: m.ai_agent_departments,
     description: m.ai_agent_departments_description,
   },
   {
     requires: ['roles'],
     icon: UserRoundCheck,
-    color: amber,
     title: m.ai_agent_roles,
     description: m.ai_agent_roles_description,
   },
   {
     requires: ['dicts'],
     icon: BookOpen,
-    color: blue,
     title: m.ai_agent_dicts,
     description: m.ai_agent_dicts_description,
   },
   {
     requires: ['params'],
     icon: SlidersHorizontal,
-    color: green,
     title: m.ai_agent_params,
     description: m.ai_agent_params_description,
   },
@@ -137,7 +122,7 @@ export function AgentStarters({ runtime }: { readonly runtime?: Runtime }) {
           )}
         </div>
         <div className="grid gap-2.5 sm:grid-cols-2">
-          {visible.map(({ icon: Icon, title, description, template, color }) => (
+          {visible.map(({ icon: Icon, title, description, template }) => (
             <Item
               key={title()}
               variant="outline"
@@ -160,16 +145,20 @@ export function AgentStarters({ runtime }: { readonly runtime?: Runtime }) {
                 />
               }
             >
-              <ItemMedia className={cn('size-9 rounded-lg', color)}>
-                <Icon className="size-5" aria-hidden />
-              </ItemMedia>
               <ItemContent className="min-w-0">
-                <ItemTitle>{title()}</ItemTitle>
+                <ItemTitle>
+                  <Icon
+                    className="text-foreground/75 size-4.5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden
+                  />
+                  {title()}
+                </ItemTitle>
                 <span className="text-muted-foreground text-xs leading-5">{description()}</span>
               </ItemContent>
               <ArrowUpRight
                 aria-hidden
-                className="text-muted-foreground/60 group-hover/item:text-foreground size-4 shrink-0"
+                className="text-muted-foreground size-4 shrink-0 opacity-0 transition-opacity group-focus-visible/item:opacity-100 group-[:enabled:hover]/item:opacity-100"
               />
             </Item>
           ))}

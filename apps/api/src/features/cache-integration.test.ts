@@ -111,7 +111,6 @@ describe('业务只读 Redis 缓存与失效集成测试', () => {
         label: '初始标签',
         status: 'active',
         sortOrder: 1,
-        isDefault: true,
       })
 
       const firstRead = yield* getPublicDictByCode(createdType.code)

@@ -199,8 +199,9 @@ for (const mode of ['card', 'page'] as const) {
     const batchEnable = page.getByRole('button', { name: '批量启用' })
     await expect(first).toBeEnabled()
     await expect(batchEnable).toBeHidden()
-    await first.click()
+    await first.press('Space')
     await expect(first).toBeChecked()
+    await expect(first).toBeFocused()
     await expect(batchEnable).toBeInViewport()
     await expect(page.getByRole('checkbox', { name: '全选当前页可操作用户' })).toHaveAttribute(
       'aria-checked',

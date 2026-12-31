@@ -338,7 +338,6 @@ const runChange = Effect.fnUntraced(function* (diff: ProposalDiff) {
           dictTypeId: parent.id,
           label,
           value,
-          isDefault: false,
           status: 'active',
           sortOrder: 0,
         })

@@ -29,6 +29,7 @@ export function cardSources(card: WorkbenchCard, caps: WorkbenchCapabilities) {
 /** 按授权范围和实际周期去重。最近活动与雷达分别复用同周期的个人与审计快照。 */
 export function workbenchRequests(definition: WorkbenchProjection, caps: WorkbenchCapabilities) {
   const ranges = {
+    charts: false,
     personal: new Set<DashboardRange>(),
     audit: new Set<DashboardRange>(),
     ops: new Set<DashboardRange>(),
@@ -40,6 +41,20 @@ export function workbenchRequests(definition: WorkbenchProjection, caps: Workben
     }
     const range = card.props.range === 'shared' ? shared : card.props.range
     const sources = cardSources(card, caps)
+    // 指标卡也会绘制迷你趋势图，隐藏或无权访问的卡片不触发下载。
+    if (sources.personal || sources.audit || sources.ops) {
+      switch (card.type) {
+        case 'Metric':
+        case 'Trend':
+        case 'Distribution':
+        case 'Radar':
+          ranges.charts = true
+          break
+        case 'Modules':
+        case 'Activities':
+          break
+      }
+    }
     if (sources.personal) {
       ranges.personal.add(range)
     }

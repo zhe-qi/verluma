@@ -3,6 +3,7 @@ import {
   installed as departmentsInstalled,
 } from '@/app/modules/departments.gen'
 import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -133,6 +134,8 @@ export function NoticeFormDialog({
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [roleSearch, setRoleSearch] = useState('')
 
+  const initial = useRef('')
+  const [discard, setDiscard] = useState(false)
   const savingDraft = useRef(false)
   const form = useForm({
     onSubmit: ({ value }) => {
@@ -176,7 +179,19 @@ export function NoticeFormDialog({
     } else {
       form.reset(EMPTY_NOTICE_FORM)
     }
+    initial.current = JSON.stringify(form.state.values)
   }, [open, notice, form, prefill, handoff])
+
+  function requestClose() {
+    if (savingDraft.current) {
+      return
+    }
+    if (initial.current !== JSON.stringify(form.state.values)) {
+      setDiscard(true)
+      return
+    }
+    onOpenChange(false)
+  }
 
   const departmentQuery = useDepartmentOptions(
     debouncedDepartmentSearch || undefined,
@@ -304,8 +319,8 @@ export function NoticeFormDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!savingDraft.current) {
-          onOpenChange(next)
+        if (!next) {
+          requestClose()
         }
       }}
     >
@@ -581,7 +596,7 @@ export function NoticeFormDialog({
               type="button"
               variant="outline"
               disabled={saveMutation.isPending}
-              onClick={() => onOpenChange(false)}
+              onClick={requestClose}
             >
               {m.notices_form_cancel()}
             </Button>
@@ -590,6 +605,18 @@ export function NoticeFormDialog({
             </Button>
           </DialogFooter>
         </form>
+        <ConfirmDialog
+          open={discard}
+          onOpenChange={setDiscard}
+          title={m.form_discard_title()}
+          desc={m.form_discard_description()}
+          cancelBtnText={m.form_keep_editing()}
+          confirmText={m.form_discard_changes()}
+          handleConfirm={() => {
+            setDiscard(false)
+            onOpenChange(false)
+          }}
+        />
       </DialogContent>
     </Dialog>
   )

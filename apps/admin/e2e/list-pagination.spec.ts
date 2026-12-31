@@ -165,8 +165,10 @@ test('翻页刷新期间保留已有行，修改和清空关键词都会回到�
   await secondPage.click()
   try {
     await expect(
-      page.locator('[aria-busy="true"]').getByRole('row').filter({ hasText: 'dict_page_1' }),
+      page.locator('[aria-busy="true"] tr').filter({ hasText: 'dict_page_1' }),
     ).toBeVisible()
+    await expect(page.locator('[inert] tbody')).toBeVisible()
+    await expect(search).toBeEnabled()
   } finally {
     nextPage.resolve()
   }

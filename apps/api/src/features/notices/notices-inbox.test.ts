@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
 import { afterAll, beforeAll, vi } from 'vitest'
@@ -172,7 +172,13 @@ describe('通知公告与站内信中心集成测试（PGlite + SSE + 业务联�
           yield* db.use((d) =>
             d.insert(notices).values([
               { id, title: '草稿', content: '原文' },
-              { id: publishedId, title: '已发布', content: '原文', status: 'published' },
+              {
+                id: publishedId,
+                title: '已发布',
+                content: '原文',
+                status: 'published',
+                publishedAt: sql`now()`,
+              },
             ]),
           )
           const snapshot = db.use((d) => d.select().from(notices).orderBy(notices.id))

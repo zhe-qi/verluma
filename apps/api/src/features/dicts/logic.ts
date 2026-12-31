@@ -38,7 +38,6 @@ export const toDictItemAuditSnapshot = createRowMapper(
     description: true,
     status: true,
     sortOrder: true,
-    isDefault: true,
   }),
 )
 

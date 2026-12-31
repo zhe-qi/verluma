@@ -540,7 +540,11 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
           { userId: USER_C, roleId: disabledRole },
           { userId: USER_C, roleId: deletedRole },
         ])
-        const base = { content: '内容', status: 'published' } as const
+        const base = {
+          content: '内容',
+          status: 'published',
+          publishedAt: instantAt(NOW_MS),
+        } as const
         await db.insert(notices).values([
           {
             ...base,
@@ -557,7 +561,7 @@ describe('dashboard.service SQL 下推聚合语义等价测试（PGlite）', () 
             targetRoleIds: [ROLE_B, secondRole, disabledRole, deletedRole],
           },
           { ...base, title: '已删除公告', deletedAt: instantAt(NOW_MS) },
-          { ...base, title: '草稿', status: 'draft' },
+          { ...base, title: '草稿', status: 'draft', publishedAt: null },
         ])
         await db.insert(noticeReads).values([
           { noticeId: departmentNotice, userId: USER_A },

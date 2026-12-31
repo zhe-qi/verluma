@@ -543,8 +543,6 @@ COMMENT ON COLUMN "public"."dict_items"."extra" IS '扩展 JSON 元数据';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."dict_items"."id" IS '主键（PostgreSQL 18 原生 UUIDv7）';
 --> statement-breakpoint
-COMMENT ON COLUMN "public"."dict_items"."is_default" IS '是否为默认选中项';
---> statement-breakpoint
 COMMENT ON COLUMN "public"."dict_items"."label" IS '字典项展示文案';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."dict_items"."sort_order" IS '展示排序号（0~10000）';

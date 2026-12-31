@@ -3,6 +3,7 @@ import { globSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { eq, getTableColumns, getTableName, isTable } from 'drizzle-orm'
 import { isPgEnum } from 'drizzle-orm/pg-core'
@@ -22,7 +23,7 @@ const realMigrationsDir = resolve(import.meta.dirname, '..', 'migrations')
 
 // 文件内只运行一次初始迁移。各用例从同一份空库快照独立恢复，写入、角色和事务互不影响。
 const migratedTest = baseTest.extend('migrationSnapshot', { scope: 'file' }, async () => {
-  const pg = new PGlite({ extensions: { pg_trgm } })
+  const pg = new PGlite({ extensions: { btree_gist, pg_trgm } })
   try {
     await migrate(drizzle({ client: pg }), { migrationsFolder: realMigrationsDir })
     return await pg.dumpDataDir('none')
@@ -32,9 +33,28 @@ const migratedTest = baseTest.extend('migrationSnapshot', { scope: 'file' }, asy
 })
 
 const it = migratedTest.extend('pg', async ({ migrationSnapshot }, { onCleanup }) => {
-  const pg = await PGlite.create({ extensions: { pg_trgm }, loadDataDir: migrationSnapshot })
+  const pg = await PGlite.create({
+    extensions: { btree_gist, pg_trgm },
+    loadDataDir: migrationSnapshot,
+  })
   onCleanup(() => pg.close())
   return pg
+})
+
+it('迁移快照恢复后可启用 UUID 范围排斥约束', async ({ pg }) => {
+  await pg.exec(`
+    CREATE EXTENSION IF NOT EXISTS btree_gist;
+    CREATE TEMP TABLE adoption_probe (
+      id uuid, period tstzrange,
+      EXCLUDE USING gist (id WITH =, period WITH &&)
+    );
+    INSERT INTO adoption_probe VALUES (uuidv7(), tstzrange(now(), NULL));
+  `)
+  await expect(
+    pg.exec('INSERT INTO adoption_probe SELECT * FROM adoption_probe'),
+  ).rejects.toMatchObject({
+    code: '23P01',
+  })
 })
 
 const hasDepartments = Object.hasOwn(schema, 'departments')
@@ -343,6 +363,67 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         'user_notifications_recipient_created_idx',
         'user_notifications_recipient_unread_idx',
       ])
+    })
+
+    it('手动授权不带期限，外部授权保留来源、任职和到期时间', async ({ pg }) => {
+      await pg.exec(`
+        INSERT INTO "user" (name, username) VALUES ('测试', 'test');
+        INSERT INTO roles (name, code) VALUES ('测试', 'test');
+        INSERT INTO user_roles (user_id, role_id) SELECT u.id, r.id FROM "user" u, roles r;
+        INSERT INTO user_roles (user_id, role_id, source, source_id, department_id, expires_at)
+          SELECT u.id, r.id, 'dingtalk', 'rule', uuidv7(), now() - interval '1 day' FROM "user" u, roles r;
+      `)
+      await Promise.all(
+        [
+          "expires_at = now() WHERE source = 'manual'",
+          "source_id = 'rule' WHERE source = 'manual'",
+          "expires_at = NULL WHERE source = 'dingtalk'",
+          "department_id = NULL WHERE source = 'dingtalk'",
+          "source_id = 'manual' WHERE source = 'dingtalk'",
+          "source = '' WHERE source = 'dingtalk'",
+        ].map((patch) =>
+          expect(pg.exec(`UPDATE user_roles SET ${patch}`)).rejects.toThrow(/user_roles_source_ck/),
+        ),
+      )
+    })
+
+    it('公告状态与发布时间、撤回时间一致，定向受众互斥', async ({ pg }) => {
+      await pg.exec("INSERT INTO notices (title, content) VALUES ('标题', '正文')")
+      await Promise.all(
+        ["status = 'published'", 'published_at = now()', 'revoked_at = now()'].map((patch) =>
+          expect(pg.exec(`UPDATE notices SET ${patch}`)).rejects.toThrow(/notices_lifecycle_ck/),
+        ),
+      )
+      await Promise.all(
+        [
+          'target_role_ids = ARRAY[uuidv7()]',
+          "target_scope = 'roles'",
+          "target_scope = 'departments'",
+          "target_scope = 'roles', target_role_ids = ARRAY[uuidv7()], target_department_ids = ARRAY[uuidv7()]",
+        ].map((patch) =>
+          expect(pg.exec(`UPDATE notices SET ${patch}`)).rejects.toThrow(/notices_targets_ck/),
+        ),
+      )
+      await pg.exec(`
+        UPDATE notices SET target_scope = 'departments', target_department_ids = ARRAY[uuidv7()];
+        UPDATE notices SET status = 'published', published_at = now();
+      `)
+      await expect(pg.exec("UPDATE notices SET status = 'revoked'")).rejects.toThrow(
+        /notices_lifecycle_ck/,
+      )
+      await pg.exec("UPDATE notices SET status = 'revoked', revoked_at = now()")
+    })
+
+    it('投递意图只接受对象输入和非负领取次数', async ({ pg }) => {
+      await pg.exec(
+        "INSERT INTO outbox_events (task_name, subject_id, input) VALUES ('test', uuidv7(), '{}')",
+      )
+      await expect(pg.exec('UPDATE outbox_events SET attempts = -1')).rejects.toThrow(
+        /outbox_events_attempts_non_negative/,
+      )
+      await expect(pg.exec("UPDATE outbox_events SET input = '[]'")).rejects.toThrow(
+        /outbox_events_input_object/,
+      )
     })
 
     it('Schema 加固迁移落地 2FA 唯一性、passkey uint32 上界、DBSC 一致性与存储删除队列约束', async ({

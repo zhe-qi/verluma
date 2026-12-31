@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
@@ -10,7 +11,7 @@ import { afterEach, beforeEach } from 'vitest'
 export function useMigratedTestDb() {
   let pg: PGlite
   beforeEach(async () => {
-    pg = new PGlite({ extensions: { pg_trgm } })
+    pg = new PGlite({ extensions: { btree_gist, pg_trgm } })
     await migrate(drizzle({ client: pg }), {
       migrationsFolder: resolve(import.meta.dirname, '..', 'migrations'),
     })

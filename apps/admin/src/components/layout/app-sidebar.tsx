@@ -94,12 +94,9 @@ export function AppSidebar({
       mobileOnly={mode === 'mobile-only'}
     >
       {showHeaderAndFooter ? (
-        <>
-          <SidebarHeader className="pb-1 group-data-[variant=inset]:pt-0">
-            <AppTitle />
-          </SidebarHeader>
-          <SidebarSeparator />
-        </>
+        <SidebarHeader className="pb-1 group-data-[variant=inset]:pt-0">
+          <AppTitle />
+        </SidebarHeader>
       ) : null}
 
       <SidebarContent>

@@ -367,14 +367,11 @@ export function ActivityFeedCard({
                       title
                     )}
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <StatusBadge
-                        tone={severity === 'info' ? 'neutral' : severity}
-                        className="h-4 px-1.5 text-[0.625rem]"
-                      >
+                      <StatusBadge tone={severity === 'info' ? 'neutral' : severity}>
                         {SEVERITY_LABELS[severity]()}
                       </StatusBadge>
                       <time
-                        className="text-muted-foreground text-[0.6875rem] tabular-nums"
+                        className="text-muted-foreground text-[0.6875rem] leading-5 tabular-nums"
                         dateTime={item.createdAt}
                       >
                         {formatDateTime(item.createdAt)}

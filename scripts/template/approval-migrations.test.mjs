@@ -5,6 +5,7 @@ import { expect, it } from 'vitest'
 
 const dbPackage = createRequire(new URL('../../libs/db/package.json', import.meta.url))
 const { PGlite } = dbPackage('@electric-sql/pglite')
+const { btree_gist } = dbPackage('@electric-sql/pglite/contrib/btree_gist')
 const { pg_trgm } = dbPackage('@electric-sql/pglite/contrib/pg_trgm')
 const { readMigrationFiles } = dbPackage('drizzle-orm/migrator')
 const { drizzle } = dbPackage('drizzle-orm/pglite')
@@ -26,7 +27,7 @@ it('模板基线只在第三份迁移写入注释', () => {
 })
 
 it('初始迁移创建审批表，自定义迁移安装更新时间触发器，注释迁移写入中文说明', async () => {
-  const pg = new PGlite({ extensions: { pg_trgm } })
+  const pg = new PGlite({ extensions: { btree_gist, pg_trgm } })
   try {
     const db = drizzle({ client: pg })
     await migrate(db, { migrationsFolder })

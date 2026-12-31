@@ -90,7 +90,10 @@ it.effect(
           const other = yield* create
           const removed = yield* create
           yield* db.use((d) =>
-            d.update(notices).set({ status: 'published' }).where(eq(notices.id, other.id)),
+            d
+              .update(notices)
+              .set({ status: 'published', publishedAt: other.createdAt })
+              .where(eq(notices.id, other.id)),
           )
           yield* db.use((d) =>
             d
@@ -156,7 +159,7 @@ it.effect('预填不写公告，核验只接受本人本次新增的未发布草
         for (const patch of [
           { createdAt: saved.createdAt.subtract({ seconds: 1 }) },
           { createdAt: saved.createdAt, createdBy: randomUUID() },
-          { createdBy: actorId, status: 'published' },
+          { createdBy: actorId, status: 'published', publishedAt: saved.createdAt },
         ] as const) {
           yield* db.use((d) => d.update(notices).set(patch).where(eq(notices.id, id)))
           assert.isFalse(yield* noticeForm.verify(receipt))

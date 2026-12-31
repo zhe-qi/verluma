@@ -117,7 +117,6 @@ function PublicDict() {
               <tr>
                 <th scope="col">名称</th>
                 <th scope="col">值</th>
-                <th scope="col">默认</th>
               </tr>
             </thead>
             <tbody>
@@ -125,7 +124,6 @@ function PublicDict() {
                 <tr key={item.value}>
                   <td>{item.label}</td>
                   <td>{item.value}</td>
-                  <td>{item.isDefault ? '是' : '—'}</td>
                 </tr>
               ))}
             </tbody>

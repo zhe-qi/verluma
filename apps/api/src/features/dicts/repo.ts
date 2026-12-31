@@ -361,7 +361,6 @@ export const createDictItemRepo = Effect.fnUntraced(function* (
         description: input.description ?? null,
         status: input.status,
         sortOrder: input.sortOrder,
-        isDefault: input.isDefault,
         extra: input.extra ?? null,
         createdBy: actorId,
         updatedBy: actorId,

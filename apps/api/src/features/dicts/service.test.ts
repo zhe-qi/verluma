@@ -63,7 +63,6 @@ describe('字典可见性与子项写入回归', () => {
               label: '初始值',
               status: 'active',
               sortOrder: 0,
-              isDefault: false,
             } as const
             const item = yield* createDictItem({ ...input, value })
             assert.strictEqual(
@@ -117,7 +116,6 @@ describe('字典可见性与子项写入回归', () => {
             label: '初始值',
             status: 'active',
             sortOrder: 0,
-            isDefault: false,
             extra,
           })
           assert.deepStrictEqual(item.extra, extra)
@@ -459,7 +457,6 @@ describe('字典可见性与子项写入回归', () => {
               label: '新子项',
               status: 'active',
               sortOrder: 0,
-              isDefault: false,
             }).pipe(
               Effect.provideService(DbService, tracked),
               Effect.provideService(CurrentActor, actor),

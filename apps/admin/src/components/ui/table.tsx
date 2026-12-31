@@ -1,22 +1,33 @@
 import { cn } from '@/lib/utils'
 import * as React from 'react'
 
+const NarrowTableContext = React.createContext(false)
+
+export function useNarrowTable() {
+  return React.useContext(NarrowTableContext)
+}
+
 interface TableProps extends React.ComponentProps<'table'> {
   readonly trackScrollEnd?: boolean
 }
 
 function Table({ className, trackScrollEnd = false, ...props }: TableProps) {
   const containerRef = React.useRef<HTMLDivElement>(null)
+  const [narrow, setNarrow] = React.useState(false)
   const [canScrollEnd, setCanScrollEnd] = React.useState(false)
 
   React.useEffect(() => {
     const container = containerRef.current
     const table = container?.firstElementChild
-    if (!trackScrollEnd || !container || !table) {
+    if (!container || !table) {
       return
     }
 
     const updateScrollEnd = () => {
+      setNarrow(container.clientWidth > 0 && container.clientWidth < 480)
+      if (!trackScrollEnd) {
+        return
+      }
       const remaining =
         container.scrollWidth - container.clientWidth - Math.abs(container.scrollLeft)
       setCanScrollEnd(remaining > 1)
@@ -25,8 +36,10 @@ function Table({ className, trackScrollEnd = false, ...props }: TableProps) {
     // 表格和容器宽度可能分别随数据与视口变化，滚动位置取绝对值以兼容从右向左布局。
     const observer = new ResizeObserver(updateScrollEnd)
     observer.observe(container)
-    observer.observe(table)
-    container.addEventListener('scroll', updateScrollEnd, { passive: true })
+    if (trackScrollEnd) {
+      observer.observe(table)
+      container.addEventListener('scroll', updateScrollEnd, { passive: true })
+    }
     updateScrollEnd()
     return () => {
       observer.disconnect()
@@ -43,11 +56,13 @@ function Table({ className, trackScrollEnd = false, ...props }: TableProps) {
       data-can-scroll-end={trackScrollEnd && canScrollEnd ? '' : undefined}
       className="group/table-scroll relative w-full overflow-x-auto [overflow-y:clip]"
     >
-      <table
-        data-slot="table"
-        className={cn('w-full caption-bottom text-sm', className)}
-        {...props}
-      />
+      <NarrowTableContext value={narrow}>
+        <table
+          data-slot="table"
+          className={cn('w-full caption-bottom text-sm', className)}
+          {...props}
+        />
+      </NarrowTableContext>
     </div>
   )
 }

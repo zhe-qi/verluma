@@ -160,7 +160,7 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
   return { host, controls }
 }
 
-test('侧栏品牌默认卡片，平铺后保持高度并在重新挂载时恢复，重置回卡片', () => {
+test('侧栏品牌兼容旧卡片设置，默认双行，单行偏好可恢复和重置', () => {
   const storage = window.localStorage
   const previous = Object.entries(storage)
   onTestFinished(() => {
@@ -175,22 +175,34 @@ test('侧栏品牌默认卡片，平铺后保持高度并在重新挂载时恢�
       }
     }
   })
-  storage.removeItem('layout_brand_style')
+  storage.setItem('layout_brand_style', 'card')
   const brand = (host: HTMLElement) =>
     host.querySelector<HTMLElement>('[data-sidebar="header"] [data-sidebar="menu-item"]')!
   const first = renderShell(<div />)
   const item = brand(first.host)
   const height = item.offsetHeight
-  expect(getComputedStyle(item).boxShadow).not.toBe('none')
-  flushSync(() => first.controls.current!.setBrandStyle('flat'))
   expect(getComputedStyle(item).boxShadow).toBe('none')
+  const subtitle = item.querySelector('div > span:last-child')!
+  expect(subtitle.textContent).toBe(m.app_tagline())
+  expect(subtitle.getBoundingClientRect().height).toBeGreaterThan(0)
+  const logo = item.querySelector('svg')!
+  expect(logo.getBoundingClientRect().width).toBe(32)
+  expect(getComputedStyle(logo).fill).toBe(getComputedStyle(item).color)
+  const trigger = first.host.querySelector<HTMLButtonElement>('[data-sidebar="trigger"]')!
+  flushSync(() => trigger.click())
+  expect(logo.getBoundingClientRect().width).toBe(26)
+  expect(subtitle.getBoundingClientRect().height).toBe(0)
+  flushSync(() => trigger.click())
+  flushSync(() => first.controls.current!.setBrandStyle('single'))
+  expect(item.textContent).not.toContain(m.app_tagline())
   expect(item.offsetHeight).toBe(height)
 
   const second = renderShell(<div />)
-  expect(getComputedStyle(brand(second.host)).boxShadow).toBe('none')
+  expect(brand(second.host).textContent).not.toContain(m.app_tagline())
   flushSync(() => second.controls.current!.resetLayout())
-  expect(getComputedStyle(brand(second.host)).boxShadow).not.toBe('none')
-  expect(storage.getItem('layout_brand_style')).toBe('card')
+  expect(getComputedStyle(brand(second.host)).boxShadow).toBe('none')
+  expect(brand(second.host).textContent).toContain(m.app_tagline())
+  expect(storage.getItem('layout_brand_style')).toBe('double')
 })
 
 function StatefulProbe({ mounts }: { mounts: RefObject<number> }) {

@@ -119,7 +119,17 @@ function SidebarProvider({
 
   const onShortcut = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
-      if (!isMobile && !enableDesktopShortcut) {
+      if (
+        (!isMobile && !enableDesktopShortcut) ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.repeat ||
+        (event.target instanceof HTMLElement &&
+          (event.target.isContentEditable ||
+            event.target.closest(
+              'input, textarea, select, [role="textbox"], [role="dialog"], [role="alertdialog"]',
+            )))
+      ) {
         return
       }
       event.preventDefault()

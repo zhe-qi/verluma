@@ -2,6 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import process from 'node:process'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { generate } from 'drizzle-kit/cli'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -19,7 +20,7 @@ import { commentDescriptors } from './comments.ts'
 // 只对照已提交和待提交的迁移，避免个人库执行过 push 或 apply 后漏掉注释。
 async function pendingComments() {
   const desired = collectComments(commentDescriptors)
-  const pg = new PGlite({ extensions: { pg_trgm } })
+  const pg = new PGlite({ extensions: { btree_gist, pg_trgm } })
   try {
     await migrate(drizzle({ client: pg }), { migrationsFolder: 'migrations' })
     const actual = await introspectPgComments(pg, desired.schemas)

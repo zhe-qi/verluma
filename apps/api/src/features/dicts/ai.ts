@@ -42,7 +42,6 @@ const proposalSpec = {
     value: '值',
     sortOrder: '排序',
     status: '状态',
-    isDefault: '默认项',
     extra: '扩展属性',
   },
   displayNameFields: ['label'],

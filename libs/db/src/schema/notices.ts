@@ -1,5 +1,5 @@
 import { isNull, sql } from 'drizzle-orm'
-import { boolean, index, pgTable, primaryKey, text, uuid } from 'drizzle-orm/pg-core'
+import { boolean, check, index, pgTable, primaryKey, text, uuid } from 'drizzle-orm/pg-core'
 
 import { baseColumns, pgInstant, pgInstantNow, softDeleteColumns } from '../columns.ts'
 import { users } from './auth.ts'
@@ -30,6 +30,17 @@ export const notices = pgTable(
     publisherId: uuid('publisher_id').references(() => users.id, { onDelete: 'set null' }),
   },
   (table) => [
+    check(
+      'notices_lifecycle_ck',
+      sql`(${table.status} = 'draft' and ${table.publishedAt} is null and ${table.revokedAt} is null)
+        or (${table.status} = 'published' and ${table.publishedAt} is not null and ${table.revokedAt} is null)
+        or (${table.status} = 'revoked' and ${table.publishedAt} is not null and ${table.revokedAt} is not null)`,
+    ),
+    check(
+      'notices_targets_ck',
+      sql`(cardinality(${table.targetDepartmentIds}) > 0) = (${table.targetScope} = 'departments')
+        and (cardinality(${table.targetRoleIds}) > 0) = (${table.targetScope} = 'roles')`,
+    ),
     index('notices_status_pinned_published_idx')
       .on(table.status, table.isPinned, table.publishedAt)
       .where(isNull(table.deletedAt)),

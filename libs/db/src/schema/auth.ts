@@ -223,6 +223,13 @@ export const userRoles = pgTable(
     createdAt: pgInstantNow('created_at'),
   },
   (table) => [
+    check(
+      'user_roles_source_ck',
+      sql`(${table.source} = 'manual' and ${table.sourceId} = 'manual' and ${table.expiresAt} is null)
+        or (${table.source} <> 'manual' and btrim(${table.source}) <> ''
+          and btrim(${table.sourceId}) not in ('', 'manual')
+          and ${table.departmentId} is not null and ${table.expiresAt} is not null)`,
+    ),
     unique('user_roles_grant_uq')
       .on(table.userId, table.roleId, table.departmentId, table.source, table.sourceId)
       .nullsNotDistinct(),

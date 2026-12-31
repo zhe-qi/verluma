@@ -195,6 +195,8 @@ export function ResourcesPage() {
   return (
     <>
       <ListPageShell
+        emptyIllustration="folder"
+        emptyTitle={m.resources_empty()}
         onClearSearch={keyword ? () => changeKeyword('') : undefined}
         tableDisplay={display}
         actions={

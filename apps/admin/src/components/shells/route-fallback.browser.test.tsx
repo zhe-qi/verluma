@@ -116,6 +116,7 @@ function LastPageHarness({ total }: { total: number }) {
             isFetching: phase === '刷新',
             isPlaceholderData: phase === '占位',
             isError: phase === '失败',
+            error: phase === '失败' ? new Error('加载失败') : null,
             refetch: async () => {
               throw new Error('不应重试')
             },

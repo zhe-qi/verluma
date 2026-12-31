@@ -310,7 +310,13 @@ describe('修改已有公告草稿', () => {
       for (const status of ['published', 'revoked'] as const) {
         const f = yield* fixture()
         const proposal = yield* f.card
-        yield* f.db.use((d) => d.update(notices).set({ status }).where(eq(notices.id, f.draft.id)))
+        const now = yield* currentInstant
+        yield* f.db.use((d) =>
+          d
+            .update(notices)
+            .set({ status, publishedAt: now, revokedAt: status === 'revoked' ? now : null })
+            .where(eq(notices.id, f.draft.id)),
+        )
         assert.equal((yield* f.run(decide(proposal))).state, 'invalid')
         assert.equal((yield* f.read).status, status)
         assert.isEmpty(yield* f.audits)

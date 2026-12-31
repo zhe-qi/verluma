@@ -137,7 +137,7 @@ describe('公开字典体积护栏', () => {
 
           const dict = yield* getPublicDictByCode('PUBLIC_LIMIT_SMALL')
           assert.deepStrictEqual(dict.items, [
-            { value: 'small', label: '小项', sortOrder: 0, isDefault: false, extra },
+            { value: 'small', label: '小项', sortOrder: 0, extra },
           ])
           // 护栏按 UTF-8 字节生效，正常字典项远低于预算
           assert.isBelow(utf8Bytes(dict.items), PUBLIC_DICT_MAX_BYTES)

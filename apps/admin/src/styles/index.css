@@ -197,6 +197,16 @@
     flex-basis: 100%;
   }
 
+  .list-toolbar-filters:has(> [role='tablist']) {
+    display: contents;
+  }
+
+  .list-toolbar-filters > [role='tablist'],
+  .list-toolbar-filters:has(> [role='tablist']) + .list-toolbar-actions {
+    order: -1;
+    flex-basis: auto;
+  }
+
   .list-toolbar-filters > [data-slot='table-search'] {
     width: 100%;
   }

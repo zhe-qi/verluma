@@ -6,10 +6,12 @@ import {
   Activity,
   Blocks,
   BookOpen,
+  Bot,
   Building2,
   ClipboardCheck,
   Download,
   FileCheck,
+  FileSearch,
   FolderOpen,
   LayoutDashboard,
   LayoutGrid,
@@ -47,7 +49,7 @@ export const sidebarData: SidebarData = {
         ...optionalItem('ai:use', {
           title: m.nav_ai_agent(),
           url: '/ai-agent',
-          icon: Sparkles,
+          icon: Bot,
         }),
         {
           title: m.nav_overview(),
@@ -142,7 +144,7 @@ export const sidebarData: SidebarData = {
         ...optionalItem('ai:audit:read', {
           title: m.nav_ai_audit(),
           url: '/audit/ai',
-          icon: Sparkles,
+          icon: FileSearch,
         }),
       ],
     },

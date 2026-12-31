@@ -46,7 +46,6 @@ export const dictItems = pgTable(
     description: text('description'),
     status: recordStatusEnum('status').notNull().default('active'),
     sortOrder: integer('sort_order').notNull().default(0),
-    isDefault: boolean('is_default').notNull().default(false),
     extra: jsonb('extra').$type<Record<string, unknown> | null>(),
   },
   (table) => [

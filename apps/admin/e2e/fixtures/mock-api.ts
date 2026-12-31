@@ -215,7 +215,6 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
     description: null,
     status: 'active',
     sortOrder: 1,
-    isDefault: true,
     extra: null,
     createdAt: '2026-11-25T00:00:00Z',
     updatedAt: '2026-11-25T00:00:00Z',
@@ -241,13 +240,13 @@ export async function installMockApi(page: Page, initialRole: MockRole = 'admin'
       return
     }
     if (path.endsWith('/dicts/getByCode')) {
-      const { value, label, sortOrder, isDefault, extra } = recordStatusItem
+      const { value, label, sortOrder, extra } = recordStatusItem
       await ok({
         code: 'record_status',
         name: '通用启停状态',
         items: [
-          { value, label, sortOrder, isDefault, extra },
-          { value: 'pending', label: '等待中', sortOrder: 2, isDefault: false, extra: null },
+          { value, label, sortOrder, extra },
+          { value: 'pending', label: '等待中', sortOrder: 2, extra: null },
         ],
       })
       return

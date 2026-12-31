@@ -226,8 +226,6 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
         title: '其他部门',
         targetScope: 'departments',
         targetDepartmentIds: [id(11)],
-        // 非当前范围的残留 ID 即使命中，也不能扩大受众。
-        targetRoleIds: [id(21)],
       },
       {
         ...base,
@@ -235,7 +233,6 @@ it.effect('收件箱列表、未读数、详情和已读回执仅允许有效账
         title: '其他角色',
         targetScope: 'roles',
         targetRoleIds: [id(22)],
-        targetDepartmentIds: [id(10)],
       },
       { ...base, id: id(35), title: '草稿', status: 'draft', publishedAt: null },
       { ...base, id: id(36), title: '撤回', status: 'revoked', revokedAt: now },
@@ -339,7 +336,7 @@ it.effect('滚动收件箱按时间与主键续读，插入新消息不重复，
     } as const
     yield* db.use((d) =>
       d.insert(notices).values([
-        { ...notice, id: all, isPinned: true, publishedAt: null },
+        { ...notice, id: all, isPinned: true, publishedAt: now.add({ seconds: 1 }) },
         { ...notice, id: byDepartment, isPinned: true },
         { ...notice, id: byRole },
         { ...notice, id: id(33), targetScope: 'roles', targetRoleIds: [id(99)] },
@@ -368,9 +365,9 @@ it.effect('滚动收件箱按时间与主键续读，插入新消息不重复，
     )
     assert.isNull(last.nextCursor)
     const head = yield* scrollMyNotices({ ...noticeInput, pageSize: 1 }, null)
-    const afterNull = yield* scrollMyNotices(noticeInput, head.nextCursor)
+    const afterFirst = yield* scrollMyNotices(noticeInput, head.nextCursor)
     assert.deepEqual(
-      afterNull.items.map((row) => row.id),
+      afterFirst.items.map((row) => row.id),
       [byDepartment, byRole],
     )
     const pinned = yield* scrollMyNotices(noticeInput, null)

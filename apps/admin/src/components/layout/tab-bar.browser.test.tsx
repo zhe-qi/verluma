@@ -105,7 +105,7 @@ async function captureTab(style: 'classic' | 'fused', activeKey: string, zoom: n
     canvas.height = img.height
     const ctx = canvas.getContext('2d')!
     ctx.drawImage(img, 0, 0)
-    const selected = host.querySelector('[aria-selected=true]')!.getBoundingClientRect()
+    const selected = host.querySelector('[data-tab-key][data-active=true]')!.getBoundingClientRect()
     const x = Math.floor((selected.left + selected.right) / 2)
     // 34px 在 125% 缩放下为 42.5px，按浏览器绘制边界取最近的像素。
     const y = Math.round(bar.getBoundingClientRect().bottom)

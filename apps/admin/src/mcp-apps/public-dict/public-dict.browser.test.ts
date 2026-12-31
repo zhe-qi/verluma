@@ -50,7 +50,7 @@ test('公开字典接收宿主结果，并通过宿主执行界面发起的查�
       structuredContent: {
         code: 'record_status',
         name: '通用启停状态',
-        items: [{ label: '启用', value: 'active', isDefault: true, sortOrder: 0, extra: null }],
+        items: [{ label: '启用', value: 'active', sortOrder: 0, extra: null }],
       },
     },
   })

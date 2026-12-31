@@ -162,6 +162,7 @@ export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   return (
     <>
       <ListPageShell
+        emptyIllustration="folder"
         tableDisplay={display}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -201,7 +202,6 @@ export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
         }
         {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.imports_empty_title()}
-        emptyDescription={m.imports_empty_desc()}
         pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable table={table} />

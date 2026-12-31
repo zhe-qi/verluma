@@ -2,20 +2,20 @@ import { beginRouteProgress, endRouteProgress } from '@/app/routing/route-progre
 import { Can } from '@/components/can'
 import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ListEmptyState } from '@/components/list-empty-state'
 import { RowAction, RowActions } from '@/components/row-actions'
 import { StatusBadge } from '@/components/status-badge'
 import { TableSearchInput } from '@/components/table-search-input'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { TableCell, TableRow } from '@/components/ui/table'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, RefreshCw, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 
@@ -313,15 +313,7 @@ export function CacheSection() {
             </Button>
           </div>
         ) : !keysQuery.isLoading && items.length === 0 ? (
-          <Empty className="m-4 border border-dashed py-8">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <KeyRound />
-              </EmptyMedia>
-              <EmptyTitle>{m.ops_cache_empty_title()}</EmptyTitle>
-              <EmptyDescription>{m.ops_cache_empty_desc()}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <ListEmptyState illustration="search" title={m.ops_cache_empty_title()} />
         ) : (
           <CacheKeysTable loading={keysQuery.isLoading}>
             {items.map((item) => (

@@ -263,7 +263,6 @@ export function WebhooksPage() {
         }
         {...getListQueryState(listQuery, items.length)}
         emptyTitle={m.webhooks_empty_title()}
-        emptyDescription={m.webhooks_empty_desc()}
         pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
       >
         <DataTable table={table} getRowProps={detailDrawer.getRowProps} />

@@ -1,5 +1,5 @@
 import { preloadRouteChunk } from '@/app/routing/route-chunks'
-import { Logo } from '@/assets/logo'
+import { SidebarLogo } from '@/assets/logo'
 import {
   SidebarMenu,
   SidebarMenuButton,
@@ -8,7 +8,6 @@ import {
 } from '@/components/ui/sidebar'
 import { useLayout } from '@/context/layout-provider'
 import { useSiteName } from '@/lib/startup-config'
-import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { Link } from '@tanstack/react-router'
 
@@ -19,17 +18,12 @@ export function AppTitle() {
 
   return (
     <SidebarMenu>
-      <SidebarMenuItem
-        className={cn(
-          'rounded-xl group-data-[collapsible=icon]:rounded-lg',
-          brandStyle === 'card' &&
-            'bg-white/45 shadow-[0_1px_2px_rgb(0_0_0/0.03)] inset-ring inset-ring-sidebar-border/35 dark:bg-white/3 [[data-sidebar-theme=dark]_&]:bg-white/3',
-        )}
-      >
+      <SidebarMenuItem>
         <SidebarMenuButton
           size="lg"
           tooltip={siteName}
-          className="h-14 gap-3 rounded-[inherit]"
+          aria-label={siteName}
+          className="h-14 gap-2.5 group-data-[collapsible=icon]:justify-center hover:bg-transparent"
           render={
             <Link
               to="/"
@@ -40,10 +34,16 @@ export function AppTitle() {
             />
           }
         >
-          <Logo className="size-9 group-data-[collapsible=icon]:size-8" />
-          <div className="grid min-w-0 flex-1 text-start text-sm leading-tight">
-            <span className="truncate font-semibold">{siteName}</span>
-            <span className="text-muted-foreground truncate text-xs">{m.app_tagline()}</span>
+          <SidebarLogo />
+          <div className="grid min-w-0 gap-0.5 text-start group-data-[collapsible=icon]:hidden">
+            <span className="truncate text-[17px] leading-5 font-semibold tracking-tight">
+              {siteName}
+            </span>
+            {brandStyle === 'double' ? (
+              <span className="text-sidebar-foreground/65 truncate text-xs leading-4">
+                {m.app_tagline()}
+              </span>
+            ) : null}
           </div>
         </SidebarMenuButton>
       </SidebarMenuItem>

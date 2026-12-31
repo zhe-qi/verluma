@@ -48,17 +48,6 @@ export const USER_EXPORT_COLUMN_LABELS: Record<UserExportColumn, () => string> =
   createdAt: m.users_col_created,
 }
 
-export function UserExportButton({ onClick }: { onClick: () => void }) {
-  return (
-    <Can permission="export:create">
-      <Button variant="outline" size="lg" onClick={onClick}>
-        <Download className="size-4" />
-        {m.transfer_export_button()}
-      </Button>
-    </Can>
-  )
-}
-
 function downloadTemplate(template: { filename: string; mimeType: string; contentBase64: string }) {
   const url = URL.createObjectURL(
     new Blob(

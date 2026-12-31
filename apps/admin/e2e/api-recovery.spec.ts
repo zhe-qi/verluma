@@ -126,7 +126,7 @@ test('列表接口返回 500 时可在内容区重试', async ({ page }) => {
   await expect(page.getByRole('link', { name: '字典管理' })).toBeVisible()
 
   failing = false
-  await page.getByRole('button', { name: '重新加载' }).click()
+  await page.getByRole('button', { name: '重试', exact: true }).click()
   await expect(page.getByRole('row', { name: /sys\.site_name/ })).toBeVisible()
 })
 

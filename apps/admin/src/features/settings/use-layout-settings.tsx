@@ -245,8 +245,8 @@ export function useLayoutSettings() {
         <FrostedSegmented
           value={brandStyle}
           options={[
-            { value: 'card', label: m.settings_brand_style_card() },
-            { value: 'flat', label: m.settings_brand_style_flat() },
+            { value: 'double', label: m.settings_brand_style_double() },
+            { value: 'single', label: m.settings_brand_style_single() },
           ]}
           onChange={setBrandStyle}
           ariaLabel={m.settings_brand_style()}

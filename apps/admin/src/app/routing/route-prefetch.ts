@@ -13,7 +13,6 @@ import { WorkbenchProjectionSchema } from '@verluma/contract'
 
 /** 页面代码与当前定义并行加载，统计只预取已授权的范围和周期。 */
 export async function prefetchDashboardPage(queryClient: QueryClient) {
-  void import('@/features/dashboard/dashboard-charts').then(noop, noop)
   const user = useAuthStore.getState().auth.user
   if (!user) {
     return
@@ -27,6 +26,9 @@ export async function prefetchDashboardPage(queryClient: QueryClient) {
     return
   }
   const needs = workbenchRequests(definition.data, dashboardCapabilities(user))
+  if (needs.charts) {
+    void import('@/features/dashboard/dashboard-charts').then(noop, noop)
+  }
   await Promise.all([
     ...[...needs.personal].map((range) =>
       queryClient

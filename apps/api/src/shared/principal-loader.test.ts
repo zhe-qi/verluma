@@ -400,7 +400,7 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
     }).pipe(Effect.provide(AuthzService.layer))
   })
 
-  it.effect('外部授权不写入主体缓存，缺少有效期或过期时只保留本地授权', () =>
+  it.effect('外部授权不写入主体缓存，过期时只保留本地授权', () =>
     Effect.gen(function* () {
       const db = yield* DbService
       const redis = yield* RedisService
@@ -432,7 +432,6 @@ describe('PG 权限主体与可拓展 authorizeAction 守卫', () => {
                 { userId, roleId, departmentId },
                 { ...grant, sourceId: 'live', expiresAt: sql`now()+interval '1 hour'` },
                 { ...grant, sourceId: 'expired', expiresAt: sql`now()-interval '1 second'` },
-                { ...grant, sourceId: 'missing' },
               ]),
             )
           }),

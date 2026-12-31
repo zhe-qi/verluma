@@ -102,7 +102,7 @@ export function ForceChangePasswordDialog() {
 
   return (
     <Dialog open={open} onOpenChange={() => undefined}>
-      <DialogContent showCloseButton={false} className="sm:max-w-md">
+      <DialogContent showCloseButton={false} className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>{m.login_force_password_change()}</DialogTitle>
           <DialogDescription>{m.login_force_password_description()}</DialogDescription>

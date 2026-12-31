@@ -58,6 +58,7 @@ export function TabBar() {
   const refreshTab = useTabsStore((state) => state.refreshTab)
 
   const listRef = useRef<HTMLDivElement>(null)
+  const closingKey = useRef<string | null>(null)
   const [scrollState, setScrollState] = useState<ScrollState>(INITIAL_SCROLL_STATE)
 
   // 有滚动按钮时首项不再贴边，保留完整圆角。
@@ -94,6 +95,12 @@ export function TabBar() {
   useLayoutEffect(() => {
     syncScrollState()
     revealActiveTab(activeKey)
+    if (closingKey.current && !tabs.some((tab) => tab.key === closingKey.current)) {
+      closingKey.current = null
+      listRef.current
+        ?.querySelector<HTMLElement>('[role="tab"][aria-selected=true]')
+        ?.focus({ preventScroll: true })
+    }
   }, [activeKey, tabs, isFused, isMobile])
 
   function revealActiveTab(key: string) {
@@ -169,14 +176,19 @@ export function TabBar() {
   }
 
   function handleCloseTab(key: string) {
+    const focused = document.activeElement?.closest<HTMLElement>('[data-tab-key]')
+    function close() {
+      closingKey.current = focused?.dataset.tabKey === key ? key : null
+      return closeTab(key)
+    }
     if (activeTab?.activeOnly && key === activeKey && !activeTab.pinned) {
       const nextTab = tabs.at(activeIndex + 1) ?? tabs.at(activeIndex - 1)
       if (nextTab) {
-        void navigateBeforeClosing(nextTab.href, () => closeTab(key))
+        void navigateBeforeClosing(nextTab.href, close)
       }
       return
     }
-    const nextHref = closeTab(key)
+    const nextHref = close()
     if (nextHref) {
       void navigate({ to: nextHref })
     }
@@ -269,14 +281,12 @@ export function TabBar() {
               const isActive = tab.key === activeKey
               const actionVisibility = isActive
                 ? 'opacity-80 hover:opacity-100'
-                : 'hidden opacity-0 group-hover:opacity-80 md:block'
+                : 'hidden opacity-0 group-hover:opacity-80 focus-visible:opacity-100 md:block'
               const { icon: Icon } = resolveTabMeta(tab.key)
               return (
                 <div
                   key={tab.key}
                   data-tab-key={tab.key}
-                  role="tab"
-                  aria-selected={isActive}
                   data-active={isActive}
                   onClick={() => handleSelectTab(tab.href)}
                   onMouseDown={(event) => {
@@ -288,7 +298,7 @@ export function TabBar() {
                   className={cn(
                     'group relative flex shrink-0 cursor-pointer items-center text-[0.8125rem] transition-colors select-none',
                     isMobile
-                      ? 'text-muted-foreground gap-1.5 px-1.5 aria-selected:text-foreground aria-selected:font-semibold aria-selected:after:absolute aria-selected:after:inset-x-1 aria-selected:after:bottom-0 aria-selected:after:h-0.5 aria-selected:after:rounded-full aria-selected:after:bg-primary'
+                      ? 'text-muted-foreground gap-1.5 px-1.5 data-[active=true]:text-foreground data-[active=true]:font-semibold data-[active=true]:after:absolute data-[active=true]:after:inset-x-1 data-[active=true]:after:bottom-0 data-[active=true]:after:h-0.5 data-[active=true]:after:rounded-full data-[active=true]:after:bg-primary'
                       : isFused
                         ? cn(
                             'z-3 h-full gap-1.5 rounded-t-lg px-2',
@@ -305,22 +315,54 @@ export function TabBar() {
                           ),
                   )}
                 >
-                  {Icon && (
-                    <Icon
-                      className={cn(
-                        'size-3.5 shrink-0',
-                        isFused
-                          ? cn(
-                              'transition-[color,opacity] duration-200',
-                              isActive
-                                ? 'text-primary opacity-100'
-                                : 'opacity-65 group-hover:opacity-90',
-                            )
-                          : 'opacity-80',
-                      )}
-                    />
-                  )}
-                  <span className="max-w-36 truncate">{tab.title}</span>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    tabIndex={isActive ? 0 : -1}
+                    className="focus-visible:outline-ring inline-flex items-center gap-1.5 rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1"
+                    onKeyDown={(event) => {
+                      if (event.altKey || event.metaKey || event.ctrlKey) {
+                        return
+                      }
+                      if (event.key === 'Delete' && !tab.pinned) {
+                        event.preventDefault()
+                        handleCloseTab(tab.key)
+                        return
+                      }
+                      const next = {
+                        ArrowLeft: (index + tabs.length - 1) % tabs.length,
+                        ArrowRight: (index + 1) % tabs.length,
+                        Home: 0,
+                        End: tabs.length - 1,
+                      }[event.key]
+                      if (next === undefined) {
+                        return
+                      }
+                      event.preventDefault()
+                      listRef.current
+                        ?.querySelectorAll<HTMLElement>('[role="tab"]')
+                        [next]?.focus({ preventScroll: true })
+                      handleSelectTab(tabs[next].href)
+                    }}
+                  >
+                    {Icon && (
+                      <Icon
+                        className={cn(
+                          'size-3.5 shrink-0',
+                          isFused
+                            ? cn(
+                                'transition-[color,opacity] duration-200',
+                                isActive
+                                  ? 'text-primary opacity-100'
+                                  : 'opacity-65 group-hover:opacity-90',
+                              )
+                            : 'opacity-80',
+                        )}
+                      />
+                    )}
+                    <span className="max-w-36 truncate">{tab.title}</span>
+                  </button>
                   {tab.pinned ? (
                     tab.key === tabs[0]?.key ? (
                       <span

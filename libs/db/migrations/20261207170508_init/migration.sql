@@ -323,7 +323,11 @@ CREATE TABLE "user_roles" (
 	"user_id" uuid NOT NULL,
 	"role_id" uuid NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "user_roles_grant_uq" UNIQUE NULLS NOT DISTINCT("user_id","role_id","department_id","source","source_id")
+	CONSTRAINT "user_roles_grant_uq" UNIQUE NULLS NOT DISTINCT("user_id","role_id","department_id","source","source_id"),
+	CONSTRAINT "user_roles_source_ck" CHECK (("source" = 'manual' and "source_id" = 'manual' and "expires_at" is null)
+        or ("source" <> 'manual' and btrim("source") <> ''
+          and btrim("source_id") not in ('', 'manual')
+          and "department_id" is not null and "expires_at" is not null))
 );
 --> statement-breakpoint
 CREATE TABLE "user" (
@@ -430,7 +434,6 @@ CREATE TABLE "dict_items" (
 	"description" text,
 	"status" "record_status" DEFAULT 'active'::"record_status" NOT NULL,
 	"sort_order" integer DEFAULT 0 NOT NULL,
-	"is_default" boolean DEFAULT false NOT NULL,
 	"extra" jsonb
 );
 --> statement-breakpoint
@@ -818,7 +821,12 @@ CREATE TABLE "notices" (
 	"is_pinned" boolean DEFAULT false NOT NULL,
 	"published_at" timestamp with time zone,
 	"revoked_at" timestamp with time zone,
-	"publisher_id" uuid
+	"publisher_id" uuid,
+	CONSTRAINT "notices_lifecycle_ck" CHECK (("status" = 'draft' and "published_at" is null and "revoked_at" is null)
+        or ("status" = 'published' and "published_at" is not null and "revoked_at" is null)
+        or ("status" = 'revoked' and "published_at" is not null and "revoked_at" is not null)),
+	CONSTRAINT "notices_targets_ck" CHECK ((cardinality("target_department_ids") > 0) = ("target_scope" = 'departments')
+        and (cardinality("target_role_ids") > 0) = ("target_scope" = 'roles'))
 );
 --> statement-breakpoint
 CREATE TABLE "user_notifications" (
@@ -844,7 +852,9 @@ CREATE TABLE "outbox_events" (
 	"attempts" integer DEFAULT 0 NOT NULL,
 	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"delivered_at" timestamp with time zone,
-	"last_error" text
+	"last_error" text,
+	CONSTRAINT "outbox_events_attempts_non_negative" CHECK ("attempts" >= 0),
+	CONSTRAINT "outbox_events_input_object" CHECK (jsonb_typeof("input") = 'object')
 );
 --> statement-breakpoint
 CREATE TABLE "params" (

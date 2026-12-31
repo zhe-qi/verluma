@@ -18,7 +18,6 @@ async function openItems(
     label: value.toUpperCase(),
     status: 'active',
     sortOrder: index,
-    isDefault: false,
     description: null,
     extra: null,
     createdAt: timestamp,

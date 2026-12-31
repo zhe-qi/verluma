@@ -29,6 +29,7 @@ test('预设只加载当前授权的统计，重建后按实际数据源与周�
       const caps = { audit, ops }
       const preset = createWorkbenchPreset(caps)
       expect(workbenchRequests(preset, caps)).toEqual({
+        charts: true,
         personal: new Set(['30d']),
         audit: new Set(audit ? ['30d'] : []),
         ops: new Set(ops ? ['30d'] : []),
@@ -47,6 +48,7 @@ test('预设只加载当前授权的统计，重建后按实际数据源与周�
     full,
   )
   expect(workbenchRequests(rebuild, full)).toEqual({
+    charts: true,
     personal: new Set(['7d']),
     audit: new Set(),
     ops: new Set(),
@@ -68,6 +70,7 @@ test('预设只加载当前授权的统计，重建后按实际数据源与周�
     full,
   )
   expect(workbenchRequests(fixed, full)).toEqual({
+    charts: true,
     personal: new Set(['7d', '30d']),
     audit: new Set(['90d', '30d']),
     ops: new Set(['90d']),
@@ -75,6 +78,38 @@ test('预设只加载当前授权的统计，重建后按实际数据源与周�
   expect(workbenchRequests(fixed, personal)).toEqual(
     workbenchRequests(projectWorkbench(fixed, personal), personal),
   )
+})
+
+test('仅为可见的图表和指标卡预加载图表库', () => {
+  const definition = applyWorkbenchEdits(
+    createWorkbenchPreset(full),
+    [
+      {
+        op: 'rebuild',
+        cards: [
+          {
+            id: 'activity',
+            card: {
+              type: 'Activities',
+              props: { scope: 'personal', range: 'shared', width: 'half' },
+            },
+          },
+          {
+            id: 'modules',
+            card: { type: 'Modules', props: { scope: 'personal', range: 'shared', width: 'half' } },
+          },
+          {
+            id: 'radar',
+            card: { type: 'Radar', props: { scope: 'ops', range: 'shared', width: 'half' } },
+          },
+        ],
+      },
+    ],
+    full,
+  )
+  expect(workbenchRequests(definition, full).charts).toBe(true)
+  expect(workbenchRequests(definition, personal).charts).toBe(false)
+  expect(workbenchRequests(projectWorkbench(definition, personal), personal).charts).toBe(false)
 })
 
 test('拒绝根循环、孤立、重复或缺失引用，以及非目录字段、动态绑定与越权组合', () => {

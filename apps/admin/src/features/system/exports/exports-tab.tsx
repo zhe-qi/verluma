@@ -214,6 +214,8 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   return (
     <>
       <ListPageShell
+        emptyIllustration="folder"
+        emptyTitle={m.exports_empty_title()}
         tableDisplay={display}
         actions={
           <div className="flex items-center gap-2">

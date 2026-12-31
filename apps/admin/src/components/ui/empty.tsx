@@ -64,17 +64,4 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
-function EmptyDescription({ className, ...props }: React.ComponentProps<'p'>) {
-  return (
-    <div
-      data-slot="empty-description"
-      className={cn(
-        'text-muted-foreground text-sm/relaxed [&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
-        className,
-      )}
-      {...props}
-    />
-  )
-}
-
-export { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle }
+export { Empty, EmptyHeader, EmptyMedia, EmptyTitle }

@@ -2,6 +2,7 @@ import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import type { QueryClient } from '@tanstack/react-query'
 import { Upload } from 'lucide-react'
+import { lazy } from 'react'
 
 import type { Permission } from '@verluma/contract/permissions'
 
@@ -26,10 +27,10 @@ export function batchImportAction(onClick: () => void) {
   }
 }
 
-export {
-  UserExportButton,
-  UserTransferDialogs,
-} from '@/features/system/exports/user-transfer-dialogs'
+export { UserExportButton } from '@/features/system/exports/user-export-button'
+export const UserTransferDialogs = lazy(async () => ({
+  default: (await import('@/features/system/exports/user-transfer-dialogs')).UserTransferDialogs,
+}))
 export { subscribeJobEvents } from '@/features/system/exports/sse'
 export const exportListKeys = () => [orpc.exports.list.key()]
 

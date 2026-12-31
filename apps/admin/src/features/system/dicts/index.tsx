@@ -6,7 +6,7 @@ import { CodeValue } from '@/components/code-value'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { DataTable } from '@/components/data-table'
 import { EditorDialog } from '@/components/editor-dialog'
-import { RowAction, RowActions } from '@/components/row-actions'
+import { RowActionList } from '@/components/row-actions'
 import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import {
   getListQueryState,
@@ -22,7 +22,6 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { Separator } from '@/components/ui/separator'
 import { Textarea } from '@/components/ui/textarea'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useEditorDialog } from '@/hooks/use-editor-dialog'
@@ -270,7 +269,6 @@ export function DictsPage() {
         label: values.label,
         sortOrder: 0,
         status: 'active',
-        isDefault: false,
       })
     },
     onSuccess: (saved) => {
@@ -298,14 +296,14 @@ export function DictsPage() {
     {
       accessorKey: 'code',
       header: m.dicts_col_code(),
-      meta: { className: 'w-48' },
+      meta: { className: 'w-48 max-sm:px-2' },
       cell: ({ row }) => <CodeValue>{row.original.code}</CodeValue>,
     },
     {
       accessorKey: 'name',
       header: m.dicts_col_name(),
       cell: ({ row }) => displayDictName(row.original),
-      meta: { className: 'min-w-40' },
+      meta: { className: 'min-w-40 max-sm:px-2' },
     },
     {
       accessorKey: 'isPublic',
@@ -332,29 +330,37 @@ export function DictsPage() {
     {
       id: 'actions',
       header: m.dicts_col_actions(),
+      meta: { className: 'max-sm:px-2' },
       cell: ({ row }) => (
-        <RowActions>
-          <RowAction
-            label={m.dicts_items()}
-            icon={ListTree}
-            onClick={() => openDictItems(row.original)}
-          />
-          <Can permission="dict:write">
-            <RowAction
-              label={m.dicts_edit()}
-              icon={Pencil}
-              onClick={() => openEditDialog(row.original)}
+        <Can permission="dict:write">
+          {({ allowed }) => (
+            <RowActionList
+              actions={[
+                {
+                  label: m.dicts_items(),
+                  icon: ListTree,
+                  onClick: () => openDictItems(row.original),
+                },
+                ...(allowed
+                  ? [
+                      {
+                        label: m.dicts_edit(),
+                        icon: Pencil,
+                        onClick: () => openEditDialog(row.original),
+                      },
+                      {
+                        label: m.dicts_delete(),
+                        disabled: isPresetDict(row.original.code),
+                        icon: Trash2,
+                        tone: 'destructive' as const,
+                        onClick: () => setDeletingDict(row.original),
+                      },
+                    ]
+                  : []),
+              ]}
             />
-            <Separator orientation="vertical" className="mx-0.5 h-4" />
-            <RowAction
-              label={m.dicts_delete()}
-              disabled={isPresetDict(row.original.code)}
-              icon={Trash2}
-              tone="destructive"
-              onClick={() => setDeletingDict(row.original)}
-            />
-          </Can>
-        </RowActions>
+          )}
+        </Can>
       ),
     },
   ]

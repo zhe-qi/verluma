@@ -243,8 +243,6 @@
 
 :root[data-color-vision] [data-status-tone] {
   color: var(--foreground);
-  background: var(--card);
-  border-color: currentColor;
 }
 
 :root[data-color-vision] [data-status-tone='success'] {

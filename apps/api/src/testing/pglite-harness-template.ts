@@ -1,4 +1,5 @@
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
@@ -15,7 +16,7 @@ export const TEST_APP_ROLE = 'app_user'
 
 /** 仅包含当前工程迁移及非特权角色。播种和事务都在各自恢复的实例中执行。 */
 export async function createPgliteTemplate(): Promise<Blob> {
-  const pg = new PGlite({ extensions: { pg_trgm } })
+  const pg = new PGlite({ extensions: { btree_gist, pg_trgm } })
   try {
     await migrate(drizzle({ client: pg }), {
       migrationsFolder: resolveWorkspacePath('libs/db/migrations'),

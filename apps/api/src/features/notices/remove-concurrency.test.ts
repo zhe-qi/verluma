@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { assert, describe, it } from '@effect/vitest'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 
 import { markMyNoticeRead } from '#features/notifications/service'
@@ -28,7 +28,13 @@ describe.skipIf(!pgUrl)('PostgreSQL 公告并发写入', () => {
       const id = randomUUID()
       yield* Effect.acquireRelease(
         db.use((d) =>
-          d.insert(notices).values({ id, title: '先读后撤', content: '正文', status: 'published' }),
+          d.insert(notices).values({
+            id,
+            title: '先读后撤',
+            content: '正文',
+            status: 'published',
+            publishedAt: sql`now()`,
+          }),
         ),
         () => db.use((d) => d.delete(notices).where(eq(notices.id, id))).pipe(Effect.orDie),
       )
@@ -54,7 +60,13 @@ describe.skipIf(!pgUrl)('PostgreSQL 公告并发写入', () => {
       const id = randomUUID()
       yield* Effect.acquireRelease(
         db.use((d) =>
-          d.insert(notices).values({ id, title: '并发撤回', content: '正文', status: 'published' }),
+          d.insert(notices).values({
+            id,
+            title: '并发撤回',
+            content: '正文',
+            status: 'published',
+            publishedAt: sql`now()`,
+          }),
         ),
         () => db.use((d) => d.delete(notices).where(eq(notices.id, id))).pipe(Effect.orDie),
       )

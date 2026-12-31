@@ -1,5 +1,6 @@
 import '@/styles/index.css'
 
+import { MessageText } from '@/components/ai-elements/message'
 import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
 import { AuditExecutionCard, type VisibleAuditExecution } from '@/features/ai-audit/audit-execution'
 import { m } from '@/paraglide/messages.js'
@@ -55,6 +56,21 @@ function mount() {
   })
   return (node: ReactNode) => flushSync(() => root.render(node))
 }
+
+test('流式文本切换到 Markdown 后保留强调，链接不可点击且图片不加载', async () => {
+  const render = mount()
+  render(<MessageText markdown streaming text="开始核对" />)
+  await expect.element(page.getByText('开始核对')).toBeVisible()
+  render(<MessageText markdown streaming text="开始核对 **记录**" />)
+  await expect.element(page.getByText('记录', { exact: true })).toBeVisible()
+  render(<MessageText markdown text="**结果** [查看](https://example.com) ![示例](/image.png)" />)
+  await expect.element(page.getByText('查看', { exact: true })).toBeVisible()
+  await expect
+    .element(page.getByText('结果', { exact: true }))
+    .toHaveAttribute('data-streamdown', 'strong')
+  expect(page.getByRole('link').elements()).toHaveLength(0)
+  expect(page.getByRole('img').elements()).toHaveLength(0)
+})
 
 test.each(['实时', '历史'] as const)('%s消息将多段思考合在一个入口并保留顺序', async (mode) => {
   const render = mount()

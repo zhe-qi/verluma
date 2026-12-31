@@ -7,6 +7,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Separator } from '@/components/ui/separator'
+import { useNarrowTable } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLayout } from '@/context/layout-provider'
 import { cn } from '@/lib/utils'
@@ -43,10 +44,11 @@ interface RowActionProps {
 
 export function RowActionList({ actions }: { readonly actions: readonly RowActionProps[] }) {
   const { tableActionButtonType } = useLayout()
-  const showText = tableActionButtonType === 'text'
-  const hasOverflow = actions.length > 3
-  const inlineActions = hasOverflow ? actions.slice(0, 2) : actions
-  const overflowActions = hasOverflow ? actions.slice(2) : []
+  const narrow = useNarrowTable()
+  const showText = tableActionButtonType === 'text' && !narrow
+  const inlineCount = narrow && actions.length > 1 ? 0 : actions.length > 3 ? 2 : actions.length
+  const inlineActions = actions.slice(0, inlineCount)
+  const overflowActions = actions.slice(inlineCount)
 
   return (
     <RowActions>
@@ -58,7 +60,7 @@ export function RowActionList({ actions }: { readonly actions: readonly RowActio
           <RowAction {...action} disabled={action.disabled || Boolean(action.disabledReason)} />
         </Fragment>
       ))}
-      {hasOverflow && (
+      {overflowActions.length > 0 && (
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -113,7 +115,8 @@ export function RowAction({
   disabledReason,
 }: RowActionProps) {
   const { tableActionButtonType } = useLayout()
-  const showText = tableActionButtonType === 'text'
+  const narrow = useNarrowTable()
+  const showText = tableActionButtonType === 'text' && !narrow
   const button = (
     <Button
       variant="ghost"

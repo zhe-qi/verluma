@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm'
-import { index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
+import { check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from 'drizzle-orm/pg-core'
 
 import { pgInstant, pgInstantNow, uuidV7PrimaryKey } from '../columns.ts'
 
@@ -19,6 +19,8 @@ export const outboxEvents = pgTable(
     lastError: text('last_error'),
   },
   (t) => [
+    check('outbox_events_attempts_non_negative', sql`${t.attempts} >= 0`),
+    check('outbox_events_input_object', sql`jsonb_typeof(${t.input}) = 'object'`),
     uniqueIndex('outbox_events_pending_dedupe_uq')
       .on(t.taskName, t.dedupeKey)
       .where(sql`${t.deliveredAt} IS NULL AND ${t.dedupeKey} IS NOT NULL`),

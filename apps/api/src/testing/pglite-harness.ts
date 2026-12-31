@@ -1,6 +1,7 @@
 import { openAsBlob } from 'node:fs'
 
 import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { Effect, Exit } from 'effect'
 
@@ -55,7 +56,7 @@ export async function createPgliteTestHarness(options?: {
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
   const snapshot = await (templateSnapshotPromise ??= getPgliteTemplateSnapshot())
-  const pg = await PGlite.create({ extensions: { pg_trgm }, loadDataDir: snapshot })
+  const pg = await PGlite.create({ extensions: { btree_gist, pg_trgm }, loadDataDir: snapshot })
   const defaultLocalRole = options?.defaultLocalRole ?? TEST_APP_ROLE
   const dbLayer = DbService.layerPglite(pg, { defaultLocalRole })
 

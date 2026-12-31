@@ -217,7 +217,8 @@ export function NoticesPage() {
 
   const removeMutation = useMutation({
     mutationFn: (id: string) => orpcClient.notices.remove({ id }),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      setSelectedIds((ids) => (ids.includes(id) ? ids.filter((selected) => selected !== id) : ids))
       toast.success(m.notices_toast_deleted())
       setPendingAction(null)
       invalidateNoticeQueries(queryClient)
@@ -445,6 +446,7 @@ export function NoticesPage() {
   return (
     <>
       <ListPageShell
+        emptyIllustration="mail"
         onClearSearch={
           keyword || noticeType || status
             ? () =>
@@ -522,9 +524,17 @@ export function NoticesPage() {
         selectionActions={
           canUseAi &&
           selectedIds.length > 0 && (
-            <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
-              {m.users_clear_selection()}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-xs">
+              <span role="status">
+                {m.notices_selected_count({
+                  count: selectedIds.length,
+                  other: selectedIds.filter((id) => !pageIds.includes(id)).length,
+                })}
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => setSelectedIds([])}>
+                {m.users_clear_selection()}
+              </Button>
+            </div>
           )
         }
         pagination={toPaginationState(listQuery.data?.pagination, listPagination)}

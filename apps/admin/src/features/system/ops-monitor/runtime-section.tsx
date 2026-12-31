@@ -1,13 +1,13 @@
 import { beginRouteProgress, endRouteProgress } from '@/app/routing/route-progress'
+import { ListEmptyState } from '@/components/list-empty-state'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { CardContent, CardHeader, CardTitle } from '@/components/ui/card-sections'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, Cpu, MemoryStick, RadioTower, Server } from 'lucide-react'
+import { Cpu, MemoryStick, RadioTower, Server } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
 import { type OpsHealthProbe } from '@verluma/contract'
@@ -115,15 +115,7 @@ export function RuntimeSection() {
             ))}
           </div>
         ) : (
-          <Empty className="border border-dashed py-8">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Activity />
-              </EmptyMedia>
-              <EmptyTitle>{m.ops_probes_empty_title()}</EmptyTitle>
-              <EmptyDescription>{m.ops_probes_empty_desc()}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <ListEmptyState illustration="records" title={m.ops_probes_empty_title()} />
         )}
       </HealthProbePanel>
 

@@ -421,7 +421,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'active',
         label: '启用',
         sortOrder: 1,
-        isDefault: true,
         status: 'active',
       },
       {
@@ -429,7 +428,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'disabled',
         label: '停用',
         sortOrder: 2,
-        isDefault: false,
         status: 'active',
       },
       {
@@ -437,7 +435,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'ALL',
         label: '全部数据',
         sortOrder: 1,
-        isDefault: false,
         status: 'active',
       },
       {
@@ -445,7 +442,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'DEPT_AND_CHILDREN',
         label: '本部门及下级部门',
         sortOrder: 2,
-        isDefault: false,
         status: 'active',
       },
       {
@@ -453,7 +449,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'DEPT_ONLY',
         label: '仅本部门',
         sortOrder: 3,
-        isDefault: false,
         status: 'active',
       },
       {
@@ -461,7 +456,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'CUSTOM',
         label: '自定义部门',
         sortOrder: 4,
-        isDefault: false,
         status: 'active',
       },
       {
@@ -469,7 +463,6 @@ async function seedDicts<TRelations extends AnyRelations>(tx: SeedDb<TRelations>
         value: 'SELF_ONLY',
         label: '仅本人',
         sortOrder: 5,
-        isDefault: true,
         status: 'active',
       },
     ])

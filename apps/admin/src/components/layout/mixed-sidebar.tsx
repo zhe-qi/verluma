@@ -1,5 +1,5 @@
 import { preloadRouteChunk } from '@/app/routing/route-chunks'
-import { Logo } from '@/assets/logo'
+import { SidebarLogo } from '@/assets/logo'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Button } from '@/components/ui/button'
 import { useSidebar } from '@/components/ui/sidebar'
@@ -50,6 +50,8 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
   const { href, visibleGroups, activeGroup, activeTrail } = useNavigation()
 
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
+  const railRef = useRef<HTMLElement>(null)
   const closeTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -122,7 +124,9 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
   function scheduleCloseHover() {
     cancelCloseTimer()
     closeTimerRef.current = window.setTimeout(() => {
-      setHoveredKey(null)
+      if (!panelRef.current?.querySelector(':focus-visible')) {
+        setHoveredKey(null)
+      }
     }, 120)
   }
 
@@ -181,6 +185,7 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
       {/* 固定定位主体：窄图标列 + 可固定/悬浮子面板 */}
       <div className="fixed start-0 top-(--sidebar-top,0px) bottom-0 z-45 flex h-[calc(100svh-var(--sidebar-top,0px))]">
         <aside
+          ref={railRef}
           data-slot="mixed-sidebar-rail"
           aria-label={m.ui_sidebar_title()}
           style={{ width: RAIL_WIDTH_PX }}
@@ -200,7 +205,7 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                     />
                   }
                 >
-                  <Logo className="size-8" />
+                  <SidebarLogo />
                 </TooltipTrigger>
                 <TooltipContent side="right">{siteName}</TooltipContent>
               </Tooltip>
@@ -234,7 +239,10 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                     if (firstLeaf) {
                       preloadRouteChunk(firstLeaf.url)
                     }
-                    if (!mixedSidebarFixed || entry.children.length > 0) {
+                    if (
+                      !panelRef.current?.querySelector(':focus-visible') &&
+                      (!mixedSidebarFixed || entry.children.length > 0)
+                    ) {
                       setHoveredKey(entry.key)
                     }
                   }}
@@ -245,6 +253,24 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
                     }
                     if (entry.children.length > 0) {
                       setHoveredKey(entry.key)
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      setHoveredKey(null)
+                    }
+                    if (event.key === 'ArrowRight' && entry.children.length > 0) {
+                      event.preventDefault()
+                      cancelCloseTimer()
+                      setHoveredKey(entry.key)
+                      const rail = event.currentTarget
+                      requestAnimationFrame(() => {
+                        if (rail === document.activeElement) {
+                          panelRef.current
+                            ?.querySelector<HTMLElement>('[data-sidebar="menu-button"]')
+                            ?.focus()
+                        }
+                      })
                     }
                   }}
                   onClick={() => handleRailClick(entry)}
@@ -275,7 +301,22 @@ export function MixedSidebar({ mode, topOffset = '0px' }: MixedSidebarProps) {
 
         {showSubPanel && displayedEntry ? (
           <div
+            ref={panelRef}
             id={activePanelId}
+            onFocusCapture={cancelCloseTimer}
+            // 菜单项的提示层会截断 Escape 冒泡，先处理返回一级导航。
+            onKeyDownCapture={(event) => {
+              if (event.defaultPrevented || (event.key !== 'Escape' && event.key !== 'ArrowLeft')) {
+                return
+              }
+              event.preventDefault()
+              railRef.current
+                ?.querySelector<HTMLElement>('[data-rail-key][aria-expanded=true]')
+                ?.focus()
+              if (event.key === 'Escape' && !mixedSidebarFixed) {
+                setHoveredKey(null)
+              }
+            }}
             role="region"
             aria-label={displayedEntry.title}
             data-slot="mixed-sidebar-panel"

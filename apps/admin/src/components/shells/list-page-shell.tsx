@@ -2,6 +2,7 @@ import { AiListSearch } from '@/app/modules/ai.gen'
 import { beginRouteProgress, endRouteProgress } from '@/app/routing/route-progress'
 import { canUseOptionalAction } from '@/components/can'
 import { Main } from '@/components/layout/main'
+import { ListEmptyState, type ListIllustration } from '@/components/list-empty-state'
 import { ListTableDisplayControl } from '@/components/shells/list-table-display'
 import {
   ResponsiveListToolbar,
@@ -9,7 +10,6 @@ import {
 } from '@/components/shells/responsive-list-toolbar'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import {
   Pagination,
   PaginationContent,
@@ -26,22 +26,14 @@ import type { AiListSearchProps } from '@/config/ai-search'
 import { useLayout } from '@/context/layout-provider'
 import { useListScroll } from '@/hooks/use-list-scroll'
 import { type ListTableDisplay } from '@/hooks/use-list-table'
+import { getRequestErrorStatus, isTransientRequestError } from '@/lib/error-handler'
 import { DEFAULT_PIN_TABLE_ACTIONS, type TableDensity } from '@/lib/table-display'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { type UseQueryResult } from '@tanstack/react-query'
-import {
-  AlertCircle,
-  ChevronDownIcon,
-  Inbox,
-  ListFilter,
-  RefreshCw,
-  SearchX,
-  Sparkles,
-  X,
-} from 'lucide-react'
+import { ChevronDownIcon, ListFilter, RefreshCw, Sparkles, X } from 'lucide-react'
 import {
   createContext,
   useContext,
@@ -110,16 +102,26 @@ export function TableLoadingIndicator() {
 export function getListQueryState(
   query: Pick<
     UseQueryResult,
-    'isLoading' | 'isFetching' | 'isPlaceholderData' | 'isError' | 'refetch'
+    'isLoading' | 'isFetching' | 'isPlaceholderData' | 'isError' | 'error' | 'refetch'
   >,
   itemCount: number,
 ) {
+  // 仅保留同一查询的普通刷新失败结果。鉴权错误和未知错误仍隐藏旧数据。
+  const status = query.isError ? getRequestErrorStatus(query.error) : undefined
+  const refreshFailed =
+    query.isError &&
+    itemCount > 0 &&
+    !query.isPlaceholderData &&
+    (status === 400 || status === 429 || status === 500 || isTransientRequestError(query.error))
+  const isLoading = query.isLoading || (query.isPlaceholderData && itemCount === 0)
   return {
-    isLoading: query.isLoading,
-    isRefreshing: (query.isFetching || query.isPlaceholderData) && !query.isLoading,
-    isError: query.isError,
+    isLoading,
+    isPlaceholderData: query.isPlaceholderData,
+    isRefreshing: query.isFetching && !isLoading,
+    refreshFailed,
+    isError: query.isError && !refreshFailed,
     onRetry: () => void query.refetch(),
-    isEmpty: !query.isLoading && itemCount === 0,
+    isEmpty: !isLoading && itemCount === 0,
   }
 }
 
@@ -339,6 +341,8 @@ interface ListPageShellProps {
   readonly filterChips?: readonly ListFilterChip[]
   readonly onResetFilters?: () => void
   readonly isLoading?: boolean
+  readonly isPlaceholderData?: boolean
+  readonly refreshFailed?: boolean
   readonly isRefreshing?: boolean
   readonly isError?: boolean
   readonly errorMessage?: string
@@ -347,7 +351,7 @@ interface ListPageShellProps {
   readonly onClearSearch?: () => void
   readonly emptyAction?: ReactNode
   readonly emptyTitle?: string
-  readonly emptyDescription?: string
+  readonly emptyIllustration?: ListIllustration
   readonly selectionActions?: ReactNode
   readonly pagination?: ListPaginationState
   readonly children: ReactNode
@@ -369,15 +373,17 @@ export function ListPageShell({
   filterChips,
   onResetFilters,
   isLoading = false,
+  isPlaceholderData = false,
+  refreshFailed = false,
   isRefreshing = false,
   isError = false,
-  errorMessage = m.list_error_message(),
+  errorMessage = m.list_load_failed(),
   onRetry,
   isEmpty = false,
   onClearSearch,
   emptyAction,
   emptyTitle = m.list_empty_title(),
-  emptyDescription = m.list_empty_description(),
+  emptyIllustration,
   selectionActions,
   pagination,
   children,
@@ -479,7 +485,8 @@ export function ListPageShell({
   const hasToolbar = Boolean(
     responsiveToolbar || filters || actions || filterPanel || displayControl,
   )
-  const showSelectionActions = Boolean(selectionActions) && !isLoading && !isEmpty && !isError
+  const showSelectionActions =
+    !isPlaceholderData && Boolean(selectionActions) && !isLoading && !isEmpty && !isError
   const showLoadingFooter = Boolean(isLoading && isCardScroll && pagination)
   const showFooter = Boolean(
     pagination &&
@@ -490,7 +497,7 @@ export function ListPageShell({
     !isError,
   )
   const hasChips = Boolean(filterChips && filterChips.length > 0)
-  const hasContextFooter = hasChips || showSelectionActions
+  const hasContextFooter = hasChips || showSelectionActions || refreshFailed
   const hasStickyFooter = hasContextFooter && !isCardScroll
   const paginationBar =
     pagination && (showLoadingFooter || showFooter) ? (
@@ -601,54 +608,30 @@ export function ListPageShell({
                 'min-w-0',
                 // 卡片滚动：数据与助手各自滚动，工具栏与分页保持固定。
                 isCardScroll && 'min-h-0 flex-1 overflow-auto',
+                isCardScroll && isEmpty && !isError && 'flex flex-col',
               )}
             >
               {isError ? (
-                <div
-                  role="alert"
-                  className={cn(
-                    'flex flex-col items-center justify-center gap-4 px-6 py-16 text-center',
-                    isCardScroll && 'min-h-full',
-                  )}
+                <ListEmptyState
+                  className={cn('gap-1 py-16', isCardScroll && 'min-h-full')}
+                  illustration="interrupted"
+                  title={errorMessage}
                 >
-                  <div className="bg-background text-muted-foreground ring-muted/50 flex size-11 items-center justify-center rounded-xl border shadow-xs ring-4">
-                    <AlertCircle className="size-5" />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-foreground text-sm font-medium">{m.list_load_failed()}</p>
-                    <p className="text-muted-foreground text-xs">{errorMessage}</p>
-                  </div>
                   {onRetry && (
-                    <Button variant="outline" size="sm" onClick={onRetry}>
-                      <RefreshCw className="size-3.5" />
-                      {m.list_reload()}
-                    </Button>
-                  )}
-                </div>
-              ) : isEmpty ? (
-                <Empty className={cn('gap-5 py-16', isCardScroll && 'min-h-full')}>
-                  <EmptyHeader role="status">
-                    <EmptyMedia
-                      variant="icon"
-                      className="bg-background text-muted-foreground ring-muted/50 size-11 rounded-xl border shadow-xs ring-4 [&_svg]:size-5"
+                    <Button
+                      variant="link"
+                      className="text-muted-foreground hover:text-foreground focus-visible:text-foreground h-10 gap-1.5 border-0 px-4 text-[0.8125rem] font-normal transition-colors hover:no-underline"
+                      onClick={onRetry}
                     >
-                      {onClearSearch ? <SearchX aria-hidden /> : <Inbox aria-hidden />}
-                    </EmptyMedia>
-                    <EmptyTitle className="text-base">
-                      {onClearSearch ? m.list_no_match() : emptyTitle}
-                    </EmptyTitle>
-                    <EmptyDescription>
-                      {onClearSearch ? m.list_no_match_hint() : emptyDescription}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                  {onClearSearch ? (
-                    <Button size="sm" variant="outline" onClick={onClearSearch}>
-                      {m.list_clear_search()}
+                      <RefreshCw
+                        aria-hidden
+                        strokeWidth={1.6}
+                        className="size-3.5 motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/button:rotate-45"
+                      />
+                      {m.common_retry()}
                     </Button>
-                  ) : (
-                    emptyAction
                   )}
-                </Empty>
+                </ListEmptyState>
               ) : (
                 <ListLoadingContext
                   value={{
@@ -661,15 +644,32 @@ export function ListPageShell({
                 >
                   <div
                     aria-busy={isLoading || isRefreshing || undefined}
+                    inert={refreshFailed || (isPlaceholderData && !isLoading)}
                     className={cn(
-                      // 保留上一次数据并轻量降透明度；延迟 300ms 生效，快速请求不会产生闪烁
-                      isRefreshing &&
-                        'pointer-events-none opacity-60 transition-opacity duration-200 delay-300',
+                      isPlaceholderData &&
+                        !isLoading &&
+                        'opacity-60 transition-opacity duration-200 delay-300',
                     )}
                   >
                     {children}
                   </div>
                 </ListLoadingContext>
+              )}
+              {/* 空态独立于横向滚动区，保留原表头并在可见宽度内居中。 */}
+              {!isError && isEmpty && (
+                <ListEmptyState
+                  className="gap-4 py-16"
+                  illustration={onClearSearch ? 'search' : emptyIllustration}
+                  title={onClearSearch ? m.list_no_match() : emptyTitle}
+                >
+                  {onClearSearch ? (
+                    <Button size="sm" variant="outline" onClick={onClearSearch}>
+                      {m.list_clear_search()}
+                    </Button>
+                  ) : (
+                    emptyAction
+                  )}
+                </ListEmptyState>
               )}
             </div>
             {canShowTableAssistant && (
@@ -686,8 +686,11 @@ export function ListPageShell({
           </div>
 
           {hasContextFooter ? (
-            // 底栏按实际高度参与布局，两栏并存或换行时，末行也能滚到整个底栏上方。
-            <div className={cn('shrink-0', hasStickyFooter && 'bg-card sticky bottom-0 z-30')}>
+            // 底栏按实际高度参与布局，多栏并存或换行时，末行也能滚到整个底栏上方。
+            <div
+              data-slot="list-context-footer"
+              className={cn('shrink-0', hasStickyFooter && 'bg-card sticky bottom-0 z-30')}
+            >
               {hasChips ? (
                 <div
                   data-slot="list-filter-chips"
@@ -720,10 +723,34 @@ export function ListPageShell({
                 </div>
               ) : null}
               {showSelectionActions ? (
-                <div data-slot="list-selection-actions" className="border-border border-t">
+                <div
+                  data-slot="list-selection-actions"
+                  inert={refreshFailed}
+                  className="border-border border-t inert:opacity-60"
+                >
                   {selectionActions}
                 </div>
               ) : null}
+              {refreshFailed && (
+                <div
+                  role="alert"
+                  className="border-border text-muted-foreground flex items-center gap-2 border-t px-4 py-1.5 text-xs"
+                >
+                  <span>{m.list_refresh_failed()}</span>
+                  <Button
+                    variant="link"
+                    size="xs"
+                    className="text-foreground shrink-0 px-0"
+                    disabled={isRefreshing}
+                    onClick={onRetry}
+                  >
+                    <RefreshCw
+                      className={cn('size-3.5', isRefreshing && 'motion-safe:animate-spin')}
+                    />
+                    {m.list_reload()}
+                  </Button>
+                </div>
+              )}
               {paginationBar}
             </div>
           ) : (

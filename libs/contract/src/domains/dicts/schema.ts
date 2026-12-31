@@ -37,7 +37,6 @@ const dictItemFields = {
   description: z.string().trim().max(500).meta({ description: '字典项备注' }),
   status: RecordStatusSchema.meta({ description: '启停状态' }),
   sortOrder: z.int().min(0).max(10_000).meta({ description: '展示排序号（0~10000）' }),
-  isDefault: z.boolean().meta({ description: '是否为默认选中项' }),
   extra: z.record(z.string(), z.unknown()).meta({ description: '扩展 JSON 元数据' }),
 } as const
 
@@ -57,7 +56,6 @@ export const DictItemSchema = z.object({
   description: nullableField(dictItemFields.description),
   status: dictItemFields.status,
   sortOrder: dictItemFields.sortOrder,
-  isDefault: dictItemFields.isDefault,
   extra: nullableField(dictItemFields.extra),
 })
 export type DictItem = z.infer<typeof DictItemSchema>
@@ -66,7 +64,6 @@ export const PublicDictItemSchema = DictItemSchema.pick({
   value: true,
   label: true,
   sortOrder: true,
-  isDefault: true,
   extra: true,
 })
 export type PublicDictItem = z.infer<typeof PublicDictItemSchema>
@@ -154,7 +151,6 @@ export const CreateDictItemInputSchema = z.object({
   description: nullableField(dictItemFields.description).optional(),
   status: dictItemFields.status.default('active'),
   sortOrder: dictItemFields.sortOrder.default(0),
-  isDefault: dictItemFields.isDefault.default(false),
   extra: nullableField(dictItemFields.extra).optional(),
 })
 export type CreateDictItemInput = z.infer<typeof CreateDictItemInputSchema>
@@ -168,7 +164,6 @@ export const DICT_ITEM_PATCH_FIELDS = [
   'description',
   'status',
   'sortOrder',
-  'isDefault',
   'extra',
 ] as const
 
@@ -180,7 +175,6 @@ export const UpdateDictItemInputSchema = z
     description: nullablePatchField(dictItemFields.description),
     status: patchField(dictItemFields.status),
     sortOrder: patchField(dictItemFields.sortOrder),
-    isDefault: patchField(dictItemFields.isDefault),
     extra: nullablePatchField(dictItemFields.extra),
   })
   .refine((data) => hasProvidedField(data, DICT_ITEM_PATCH_FIELDS), {

@@ -11198,19 +11198,6 @@
     {
       "schema": "public",
       "table": "dict_items",
-      "name": "is_default",
-      "type": "boolean",
-      "typeSchema": null,
-      "notNull": true,
-      "dimensions": 0,
-      "default": "false",
-      "generated": null,
-      "identity": null,
-      "entityType": "columns"
-    },
-    {
-      "schema": "public",
-      "table": "dict_items",
       "name": "extra",
       "type": "jsonb",
       "typeSchema": null,
@@ -22888,6 +22875,13 @@
     },
     {
       "schema": "public",
+      "table": "user_roles",
+      "name": "user_roles_source_ck",
+      "value": "(\"source\" = 'manual' and \"source_id\" = 'manual' and \"expires_at\" is null)\n        or (\"source\" <> 'manual' and btrim(\"source\") <> ''\n          and btrim(\"source_id\") not in ('', 'manual')\n          and \"department_id\" is not null and \"expires_at\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
       "table": "workbench_selections",
       "name": "workbench_selections_revision",
       "value": "\"revision\" > 0",
@@ -22996,6 +22990,34 @@
       "table": "import_records",
       "name": "import_records_location",
       "value": "\"sheet\" <> '' and \"ordinal\" > 0 and \"line\" > 1",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "notices",
+      "name": "notices_lifecycle_ck",
+      "value": "(\"status\" = 'draft' and \"published_at\" is null and \"revoked_at\" is null)\n        or (\"status\" = 'published' and \"published_at\" is not null and \"revoked_at\" is null)\n        or (\"status\" = 'revoked' and \"published_at\" is not null and \"revoked_at\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "notices",
+      "name": "notices_targets_ck",
+      "value": "(cardinality(\"target_department_ids\") > 0) = (\"target_scope\" = 'departments')\n        and (cardinality(\"target_role_ids\") > 0) = (\"target_scope\" = 'roles')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_attempts_non_negative",
+      "value": "\"attempts\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "outbox_events",
+      "name": "outbox_events_input_object",
+      "value": "jsonb_typeof(\"input\") = 'object'",
       "entityType": "checks"
     },
     {

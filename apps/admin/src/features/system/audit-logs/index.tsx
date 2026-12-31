@@ -439,7 +439,6 @@ function LoginLogsTab({ tabBar }: { tabBar: ReactNode }) {
       }
       {...getListQueryState(listQuery, items.length)}
       emptyTitle={m.audit_logs_login_empty_title()}
-      emptyDescription={m.audit_logs_login_empty_description()}
       pagination={toPaginationState(listQuery.data?.pagination, listPagination)}
     >
       <DataTable table={table} />

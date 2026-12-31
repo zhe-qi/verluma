@@ -27,7 +27,7 @@ type TableActionSeparator = 'shadow' | 'border'
 
 type TabBarBackground = 'tinted' | 'divider'
 
-type BrandStyle = 'card' | 'flat'
+type BrandStyle = 'double' | 'single'
 
 export type TabBarStyle = 'fused' | 'classic'
 
@@ -70,7 +70,7 @@ const DEFAULT_TABLE_SCROLL_MODE: TableScrollMode = 'card'
 const DEFAULT_TABLE_ACTION_BUTTON_TYPE: TableActionButtonType = 'icon'
 const DEFAULT_TABLE_ACTION_SEPARATOR: TableActionSeparator = 'shadow'
 const DEFAULT_TAB_BAR_BACKGROUND: TabBarBackground = 'tinted'
-const DEFAULT_BRAND_STYLE: BrandStyle = 'card'
+const DEFAULT_BRAND_STYLE: BrandStyle = 'double'
 const DEFAULT_TAB_BAR_STYLE: TabBarStyle = 'fused'
 const DEFAULT_SETTINGS_MODAL_STYLE: SettingsModalStyle = 'shadcn'
 const DEFAULT_SIDEBAR_THEME: SurfaceTheme = 'light'
@@ -261,7 +261,7 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
 
   const [brandStyle, _setBrandStyle] = useState<BrandStyle>(() => {
     const saved = getStoredValue(LAYOUT_BRAND_STYLE_STORAGE_KEY)
-    return saved === 'card' || saved === 'flat' ? saved : DEFAULT_BRAND_STYLE
+    return saved === 'double' || saved === 'single' ? saved : DEFAULT_BRAND_STYLE
   })
 
   const [tabBarStyle, _setTabBarStyle] = useState<TabBarStyle>(() => {
