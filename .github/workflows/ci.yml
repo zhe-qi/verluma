@@ -113,7 +113,7 @@ jobs:
       - run: pnpm check:static
       - run: pnpm agent:check
         if: steps.plan.outputs.tools != 'false'
-      - run: node scripts/agent/check.ts --guides-only
+      - run: node scripts/verify/agent-check.ts --guides-only
         if: steps.plan.outputs.tools == 'false'
       - name: 核对四种生产预设与拆分角色的有效配置
         if: steps.plan.outputs.deploy != 'false'

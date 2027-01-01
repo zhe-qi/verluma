@@ -1,8 +1,39 @@
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, gte, isNull, lte } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
+import { currentInstant } from '#shared/current-instant'
 import { dictTypes, dictItems } from '@verluma/db/schema'
+
+/** 只返回本次操作者在任务期间创建且尚未再修改的记录，不把创建人等内部字段加入查询工具。 */
+export const findFreshDictCreationRepo = Effect.fnUntraced(function* (
+  code: string,
+  actorId: string,
+  startedAt: Temporal.Instant,
+  recordId?: string,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: dictTypes.id, code: dictTypes.code })
+      .from(dictTypes)
+      .where(
+        and(
+          eq(dictTypes.code, code),
+          isNull(dictTypes.deletedAt),
+          eq(dictTypes.createdBy, actorId),
+          eq(dictTypes.updatedBy, actorId),
+          gte(dictTypes.createdAt, startedAt),
+          lte(dictTypes.createdAt, now),
+          eq(dictTypes.updatedAt, dictTypes.createdAt),
+          recordId ? eq(dictTypes.id, recordId) : undefined,
+        ),
+      )
+      .for('share'),
+  )
+  return row ?? null
+})
 
 /**
  * 读取 AI 写提案的目标字典项及冻结前值。

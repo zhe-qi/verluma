@@ -55,7 +55,7 @@ export function isNavItemActive(href: string, item: NavItem, mainNav = false): b
   if (normalizedHref === itemPath || href === item.url) {
     return true
   }
-  if (!mainNav || itemPath === '/') {
+  if (!mainNav || item.exact || itemPath === '/') {
     return false
   }
   return normalizedHref.startsWith(`${itemPath}/`)
@@ -77,7 +77,7 @@ export function filterNavItems(
     if (item.localSuperAdminOnly && !isLocalSuperAdmin(user)) {
       continue
     }
-    if (!evaluateUserPermission(user, item.permission)) {
+    if (!evaluateUserPermission(user, item.permission, item.permissionMode)) {
       continue
     }
     if (isNavCollapsible(item)) {
@@ -100,12 +100,19 @@ export function filterNavGroups(
   user: AdminAuthProfile | null,
   isProd: boolean,
 ): NavGroup[] {
-  return groups
+  const visible = groups
     .map((group) => ({
       ...group,
       items: filterNavItems(group.items, user, isProd),
     }))
     .filter((group) => group.items.length > 0)
+  const index = visible.findIndex((group) => group.beforeLast)
+  // 保留工作台的首位，开发示例与运维菜单可能都不可见。
+  if (visible.length > 2 && index >= 0 && index !== visible.length - 2) {
+    const moved = visible.splice(index, 1)
+    visible.splice(-1, 0, ...moved)
+  }
+  return visible
 }
 
 function findItemTrail(items: readonly NavItem[], pathname: string): NavItem[] | null {

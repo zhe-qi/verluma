@@ -1,6 +1,8 @@
 import { getApprovalTabRoute } from '@/app/modules/approvals.gen'
+import { getContextEngineTabRoute } from '@/app/modules/context-engine.gen'
 import { getTabRouteId } from '@/app/routing/route-chunks'
 import { normalizeTabKey, resolveTabMeta } from '@/app/routing/route-tabs'
+import { evaluateUserPermission } from '@/components/can'
 import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { filterNavGroups, flattenNavLeaves, normalizeNavPath } from '@/components/layout/navigation'
 import { getHomePath } from '@/lib/home-path'
@@ -108,8 +110,16 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
     for (const { href, pinned } of cached.tabs) {
       const key = normalizeNavPath(href)
       const approvalTab = getApprovalTabRoute(key)
+      const contextTab = getContextEngineTabRoute(key)
+      if (contextTab && !evaluateUserPermission(user, contextTab.permission, 'all')) {
+        continue
+      }
       const routeId = approvalTab?.routeId ?? getTabRouteId(key)
-      if (!routeId || !allowedKeys.has(approvalTab?.parentPath ?? key) || tabs.has(key)) {
+      if (
+        !routeId ||
+        !allowedKeys.has(approvalTab?.parentPath ?? contextTab?.parentPath ?? key) ||
+        tabs.has(key)
+      ) {
         continue
       }
       tabs.set(key, {
@@ -120,7 +130,7 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
         pinned,
         refreshVersion: 0,
         pendingActivation: true,
-        activeOnly: Boolean(approvalTab),
+        activeOnly: Boolean(approvalTab || contextTab),
       })
     }
 

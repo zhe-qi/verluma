@@ -4,6 +4,7 @@ import { Layer } from 'effect'
 
 import { moduleManifest as aiModule } from '#features/ai/module'
 import { moduleManifest as approvalsModule } from '#features/approvals/module'
+import { moduleManifest as contextEngineModule } from '#features/context-engine/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as enterpriseIdentityModule } from '#features/enterprise-identity/module'
@@ -30,6 +31,7 @@ const installedModuleIds = [
   'approvals',
   'audit-logs',
   'auth',
+  'context-engine',
   'dashboard',
   'departments',
   'dict-health',
@@ -55,6 +57,7 @@ const installedModuleIds = [
 const activeModules = [
   aiModule,
   approvalsModule,
+  contextEngineModule,
   departmentsModule,
   dictsModule,
   enterpriseIdentityModule,
@@ -77,6 +80,7 @@ export function buildModuleLayers(env: AppEnv) {
     Layer.empty,
     ...moduleLayers(aiModule, env),
     ...moduleLayers(approvalsModule, env),
+    ...moduleLayers(contextEngineModule, env),
     ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(enterpriseIdentityModule, env),
@@ -98,6 +102,7 @@ export function createModuleTasks() {
   return [
     ...moduleTasks(aiModule),
     ...moduleTasks(approvalsModule),
+    ...moduleTasks(contextEngineModule),
     ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
     ...moduleTasks(enterpriseIdentityModule),

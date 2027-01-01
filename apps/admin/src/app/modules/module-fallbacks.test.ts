@@ -6,6 +6,7 @@ import { adminContract } from '@verluma/contract'
 
 import * as ai from './ai.absent'
 import * as approvals from './approvals.absent'
+import * as contextEngine from './context-engine.absent'
 import * as departments from './departments.absent'
 import * as enterpriseIdentity from './enterprise-identity.absent'
 import * as exportsModule from './exports.absent'
@@ -62,6 +63,17 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
   ops.clearOpsDashboardQueries(client)
   expect(client.getQueryData(['dashboard', 'workbench'])).toEqual({ revision: 2 })
   expect(ai.AiAuditSource({ auditLogId: 'audit' })).toBeNull()
+  expect(contextEngine.contextEngineNavGroups()).toEqual([])
+  expect(contextEngine.getContextEngineTabRoute('/context-engine/compare')).toBeUndefined()
+  expect(contextEngine.contextEnginePermissionMessages).toEqual({})
+  expect(contextEngine.documentReadPermissions).toEqual([])
+  expect(contextEngine.documentLocators({ sources: [{ ref: 'old' }] })).toBeNull()
+  expect(contextEngine.DocumentAnswer({ result: { sources: [] } })).toBeNull()
+  // module:ai
+  const onRead = vi.fn<() => void>()
+  expect(contextEngine.StepEvidence({ refId: 'old', readLabel: '查看', onRead })).toBeNull()
+  expect(onRead).not.toHaveBeenCalled()
+  // endmodule
   expect(departments.installed).toBe(false)
   expect(departments.useDepartmentOptions('研发', true).isFetching).toBe(false)
   expect(enterpriseIdentity.enterpriseIdentityNavItems()).toEqual([])
@@ -124,6 +136,11 @@ it('只为已安装的管理台页面注册可预加载的标签路由', () => {
   for (const [id, path] of [
     ['approvals', '/approval-flow'],
     ['approvals', '/approvals'],
+    ['contextEngine', '/context-engine'],
+    ...['search', 'assessment', 'compare', 'evaluation'].map((page) => [
+      'contextEngine',
+      '/context-engine/' + page,
+    ]),
     ['departments', '/system/departments'],
     ['enterpriseIdentity', '/system/enterprise-identity'],
     ['ai', '/ai-agent'],
@@ -133,7 +150,9 @@ it('只为已安装的管理台页面注册可预加载的标签路由', () => {
     ['exports', '/system/exports'],
   ]) {
     expect(getTabRouteId(path)).toBe(
-      Object.hasOwn(adminContract, id) ? '/_authenticated' + path : undefined,
+      Object.hasOwn(adminContract, id)
+        ? '/_authenticated' + path.replace('engine/', 'engine_/')
+        : undefined,
     )
   }
 })

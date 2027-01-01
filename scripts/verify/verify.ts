@@ -143,7 +143,7 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     template &&
     (paths.some((path) => /(?:\/|\.)module\.ts$/.test(path) && !manifest.test(path)) ||
       has(
-        /^(?:scripts\/(?:template\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/app\/modules\/)/,
+        /^(?:scripts\/(?:(?:template|tests)\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/app\/modules\/)/,
       ))
   const code = changes
     .filter((c) => /\.[cm]?[jt]sx?$/.test(c.path) && c.status !== 'D')
@@ -155,16 +155,16 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     notes.push('文档站独立安装，本次未验证其类型和构建')
   }
   const docs = has(/\.mdx?$|^llms\.txt$|component-manifest\.json$/)
-  if (has(/^scripts\/(?:agent|context|mcp|codegen|dev|verify|upgrade|experiments)\//)) {
+  if (has(/^scripts\/(?:context|mcp|codegen|dev|verify|upgrade)\//)) {
     steps.push(['agent:check'])
   } else {
     if (
       has(/^apps\/api\/src\/features\/.+\/(?:router|(?:ai\.)?service|queries|notifications)\.ts$/)
     ) {
-      steps.push(['exec', 'node', 'scripts/agent/check.ts', '--operations-only'])
+      steps.push(['exec', 'node', 'scripts/verify/agent-check.ts', '--operations-only'])
     }
     if (docs) {
-      steps.push(['exec', 'node', 'scripts/agent/check.ts', '--guides-only'])
+      steps.push(['exec', 'node', 'scripts/verify/agent-check.ts', '--guides-only'])
     }
   }
   if (paths.every(isDocumentation)) {
@@ -235,7 +235,11 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
       browser.add(file)
     } else if (file.endsWith('.spec.ts')) {
       e2e.add(file)
-    } else if (/\.test\.[cm]?[jt]sx?$/.test(file) && !file.startsWith('scripts/template/')) {
+    } else if (
+      /\.test\.[cm]?[jt]sx?$/.test(file) &&
+      !file.startsWith('scripts/tests/') &&
+      !file.startsWith('scripts/template/')
+    ) {
       units.add(file)
     }
   }
@@ -431,51 +435,45 @@ export function plan(changes: Change[], index: DomainIndex, { local = true, quic
     const tests: string[] = []
     if (
       has(
-        /^scripts\/(?:context\/context|agent\/(?:check|eval|evidence)|dev\/(?:test-env|toolchain)|verify\/(?:verify(?:-report)?|compare-tests|test-impact))\.ts$/,
+        /^scripts\/(?:context\/context|verify\/agent-check|dev\/(?:test-env|toolchain)|verify\/(?:verify(?:-report)?|compare-tests|test-impact))\.ts$/,
       )
     ) {
-      tests.push('scripts/template/agent-workflow.test.mjs')
+      tests.push('scripts/tests/agent-workflow.test.mjs')
     }
-    if (has(/^scripts\/agent\/check\.ts$/)) {
-      tests.push('scripts/template/agent-check.test.mjs')
-    }
-    if (has(/^scripts\/agent\/(?:(?:eval|evidence|exams)\.ts|exam-[\w-]+\.mjs)$/)) {
-      tests.push('scripts/template/agent-exams.test.mjs')
+    if (has(/^scripts\/verify\/agent-check\.ts$/)) {
+      tests.push('scripts/tests/agent-check.test.mjs')
     }
     if (
       has(
         /^scripts\/(?:context\/(?:context|operation-context|application-manifest|state-transitions)\.ts|mcp\/ts-lsp-mcp\.mjs)$/,
       )
     ) {
-      tests.push('scripts/template/operation-context.test.mjs')
+      tests.push('scripts/tests/operation-context.test.mjs')
     }
     if (
       has(
         /^(?:scripts\/context\/(?:context|state-transitions)\.ts|libs\/contract\/src\/enums\.ts|apps\/api\/src\/features\/(?:notices|resources|exports|imports)\/(?:logic|repo)\.ts)$/,
       )
     ) {
-      tests.push('scripts/template/state-transitions.test.mjs')
+      tests.push('scripts/tests/state-transitions.test.mjs')
     }
     if (has(/^scripts\/verify\/(?:compare-tests|test-impact|verify)\.ts$/)) {
-      tests.push('scripts/template/direct-tests.test.mjs')
+      tests.push('scripts/tests/direct-tests.test.mjs')
     }
     if (has(/^scripts\/verify\/(?:debt|verify)\.ts$/)) {
-      tests.push('scripts/template/debt.test.mjs')
+      tests.push('scripts/tests/debt.test.mjs')
     }
     if (has(/^scripts\/upgrade\/(?:upgrade(?:-catalog|-patch)?|verluma)\.ts$/)) {
-      tests.push('scripts/template/upgrade.test.mjs')
+      tests.push('scripts/tests/upgrade.test.mjs')
     }
     if (has(/^scripts\/(?:codegen\/rename|upgrade\/verluma)\.ts$/)) {
-      tests.push('scripts/template/verluma.test.mjs')
+      tests.push('scripts/tests/verluma.test.mjs')
     }
     if (has(/^scripts\/verify\/(?:(?:test-impact|verify)\.ts|ci\.mjs)$/)) {
-      tests.push('scripts/template/test-scopes.test.mjs')
+      tests.push('scripts/tests/test-scopes.test.mjs')
     }
-    if (has(/^scripts\/dev\/effect-diagnostics[^/]*\.ts$/)) {
-      tests.push('scripts/template/effect-diagnostics.test.mjs')
-    }
-    if (has(/^scripts\/(?:doctor\.ts|splinter\.sql)$/)) {
-      tests.push('scripts/template/splinter.test.mjs')
+    if (has(/^scripts\/dev\/(?:doctor\.ts|splinter\.sql)$/)) {
+      tests.push('scripts/tests/splinter.test.mjs')
     }
     if (tests.length) {
       steps.push(['template:check', ...tests])
@@ -686,7 +684,7 @@ const cli = {
                 checkJs: false,
                 typeRoots: [resolve('node_modules/@types')],
               },
-              include: [resolve('scripts/**/*.ts'), resolve('apps/api/dev/experiments/**/*.ts')],
+              include: [resolve('scripts/**/*.ts')],
               exclude: [resolve('scripts/template/verify-database.ts')],
             }),
           )

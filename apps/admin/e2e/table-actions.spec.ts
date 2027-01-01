@@ -1209,7 +1209,13 @@ test('多部门用户只提交兼职差量，按选定部门管理手动授权�
   await mockPermissions(page, ['user:read', 'user:write', 'role:read', 'department:read'])
   const department = { id: crypto.randomUUID(), code: 'PRODUCT', name: '产品部' }
   const other = { id: crypto.randomUUID(), code: 'DESIGN', name: '设计部' }
-  const departments = [ADMIN_PROFILE.department, department, other]
+  const departments = [
+    ADMIN_PROFILE.department,
+    department,
+    other,
+    { id: crypto.randomUUID(), code: 'DEV', name: '研发部' },
+    { id: crypto.randomUUID(), code: 'QA', name: '测试部' },
+  ]
   const role = {
     id: crypto.randomUUID(),
     code: 'product_reader',
@@ -1271,9 +1277,24 @@ test('多部门用户只提交兼职差量，按选定部门管理手动授权�
   await page.keyboard.press('Escape')
   await row.getByRole('button', { name: '编辑', exact: true }).click()
   const edit = page.getByRole('dialog', { name: '编辑用户' })
-  await edit.getByRole('button', { name: '解除在产品部的任职' }).click()
-  await edit.getByRole('combobox', { name: '兼职部门' }).click()
+  const secondary = edit.getByRole('combobox', { name: '兼职部门' })
+  const chips = edit.getByRole('toolbar', { name: '兼职部门' })
+  const removeProduct = chips.getByRole('button', { name: '解除在产品部的任职' })
+  await expect(removeProduct).toBeVisible()
+  await expect(chips.getByRole('combobox')).toBeVisible()
+  await secondary.click()
+  await expect(page.getByRole('option', { name: /总公司/ })).toHaveCount(0)
   await page.getByRole('option', { name: /设计部/ }).click()
+  await page.getByRole('option', { name: /研发部/ }).click()
+  await page.getByRole('option', { name: /测试部/ }).click()
+  await expect(page.getByRole('listbox')).toBeVisible()
+  await page.getByRole('button', { name: /查看全部已选项/, includeHidden: true }).click()
+  await expect(page.locator('[role="listbox"]')).toHaveCount(0)
+  await page.getByRole('button', { name: '解除在测试部的任职' }).click()
+  await chips.getByRole('button', { name: '解除在研发部的任职' }).click()
+  await expect(chips.getByRole('button', { name: '解除在设计部的任职' })).toBeVisible()
+  await removeProduct.click()
+  await expect(removeProduct).toHaveCount(0)
   await edit.getByRole('button', { name: '保存', exact: true }).click()
   await expect(edit).toBeHidden()
   await row.getByRole('button', { name: '更多操作' }).click()

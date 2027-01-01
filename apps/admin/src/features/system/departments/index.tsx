@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { MultiCombobox } from '@/components/ui/multi-combobox'
 import { Separator } from '@/components/ui/separator'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useEditorDialog } from '@/hooks/use-editor-dialog'
@@ -39,7 +40,7 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 import { type ExpandedState } from '@tanstack/react-table'
-import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, GitBranchPlus, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -676,22 +677,23 @@ export function DepartmentsPage() {
           form={form}
           name="leaderUserIds"
           render={({ field }) => (
-            <FormItem>
+            <FormItem className="min-w-0">
               <FormLabel>{m.departments_col_leader()}</FormLabel>
               <FormControl>
-                <Combobox
-                  value=""
+                <MultiCombobox
+                  label={m.departments_col_leader()}
+                  value={field.state.value.map((id: string) => ({
+                    value: id,
+                    label: leaderLabels[id] ?? id,
+                  }))}
+                  options={userOptions}
                   onValueChange={(next) => {
-                    const option = userOptions.find(({ value }) => value === next)
-                    if (!option || field.state.value.includes(next)) {
-                      return
-                    }
-                    setLeaderLabels((current) => ({ ...current, [next]: option.label }))
-                    field.handleChange([...field.state.value, next])
-                    setUserSearch('')
+                    setLeaderLabels(
+                      Object.fromEntries(next.map(({ value, label }) => [value, label])),
+                    )
+                    field.handleChange(next.map(({ value }) => value))
                   }}
-                  options={userOptions.filter(({ value }) => !field.state.value.includes(value))}
-                  searchable
+                  removeLabel={(item) => m.departments_leader_remove({ name: item.label })}
                   onSearchChange={setUserSearch}
                   loading={usersQuery.isFetching}
                   placeholder={
@@ -699,35 +701,8 @@ export function DepartmentsPage() {
                   }
                   emptyMessage={m.departments_no_matching_user()}
                   disabled={!canReadUsers}
-                  className="w-full"
                 />
               </FormControl>
-              {field.state.value.length > 0 && (
-                <ul className="flex max-h-32 flex-wrap gap-1.5 overflow-auto">
-                  {field.state.value.map((id: string) => (
-                    <li
-                      key={id}
-                      className="bg-muted flex max-w-full items-center gap-1 rounded-md py-0.5 ps-2 pe-1 text-xs"
-                    >
-                      <span className="truncate">{leaderLabels[id] ?? id}</span>
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        disabled={!canReadUsers}
-                        aria-label={m.departments_leader_remove({ name: leaderLabels[id] ?? id })}
-                        onClick={() =>
-                          field.handleChange(
-                            field.state.value.filter((value: string) => value !== id),
-                          )
-                        }
-                      >
-                        <X />
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
               <FormMessage />
             </FormItem>
           )}

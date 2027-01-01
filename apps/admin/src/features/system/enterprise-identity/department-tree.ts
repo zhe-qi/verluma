@@ -7,6 +7,8 @@ export interface DepartmentRow {
   item: Department
   depth: number
   group: boolean
+  position: number
+  siblings: number
   searchId: string
   searchName: string
   end: number
@@ -31,9 +33,12 @@ export function indexDepartments(
   // 先序排列使每个子树占用连续区间。回到同层时记录上一个子树的结束位置。
   const rows: DepartmentRow[] = []
   const ancestors: DepartmentRow[] = []
-  const stack = (children.get(null) ?? []).reverse().map((item) => ({ item, depth: 0 }))
+  const roots = children.get(null) ?? []
+  const stack = roots
+    .map((item, index) => ({ item, depth: 0, position: index + 1, siblings: roots.length }))
+    .reverse()
   while (stack.length) {
-    const { item, depth } = stack.pop()!
+    const { item, depth, position, siblings } = stack.pop()!
     while (ancestors.length > depth) {
       ancestors.pop()!.end = rows.length
     }
@@ -42,6 +47,8 @@ export function indexDepartments(
       item,
       group: Boolean(branch),
       depth,
+      position,
+      siblings,
       searchId: item.externalId.toLowerCase(),
       searchName: item.name?.toLowerCase() ?? '',
       end: rows.length + 1,
@@ -50,7 +57,7 @@ export function indexDepartments(
     if (branch) {
       ancestors.push(row)
       for (let i = branch.length - 1; i >= 0; i--) {
-        stack.push({ item: branch[i]!, depth: depth + 1 })
+        stack.push({ item: branch[i]!, depth: depth + 1, position: i + 1, siblings: branch.length })
       }
     }
   }

@@ -20,7 +20,6 @@ import { toast } from 'sonner'
 import type { EnterpriseStatus } from '@verluma/contract'
 
 import { MappingEditor } from './mapping-editor'
-import { RecoveryReview } from './recovery-review'
 import { RunStatus } from './sync-report'
 
 type Application = EnterpriseStatus['applications'][number]
@@ -85,16 +84,40 @@ function EnterpriseWorkspace() {
       switchTo(target)
     }
   }
-  return (
-    <DashboardShell>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1 basis-72">
-          <h1 className="text-lg font-semibold">{m.enterprise_identity_title()}</h1>
-          <p className="text-muted-foreground mt-1 text-sm leading-relaxed">
-            {m.enterprise_identity_description()}
-          </p>
+  const addConnection =
+    data?.configured && available.length > 0 ? (
+      <Card className="flex-row flex-wrap items-end gap-3 px-4">
+        <h2 className="basis-full font-semibold">{m.enterprise_identity_new_connection()}</h2>
+        <div className="grid min-w-0 flex-1 basis-60 gap-2">
+          <Label htmlFor="enterprise-app">{m.enterprise_identity_application()}</Label>
+          <Combobox
+            id="enterprise-app"
+            className="w-full min-w-0"
+            disabled={busy}
+            placeholder={m.enterprise_identity_select_app()}
+            value={application ? appKey : ''}
+            onValueChange={selectApp}
+            options={available.map((app) => ({ value: applicationKey(app), label: label(app) }))}
+          />
         </div>
         <Button
+          disabled={!application || busy}
+          onClick={() => application && requestSwitch(application)}
+        >
+          <Link2 />
+          {m.enterprise_identity_connect()}
+        </Button>
+      </Card>
+    ) : null
+  return (
+    <DashboardShell>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1">
+        <h1 className="text-lg font-semibold">{m.enterprise_identity_title()}</h1>
+        <p className="text-muted-foreground col-span-full row-start-2 text-sm leading-relaxed">
+          {m.enterprise_identity_description()}
+        </p>
+        <Button
+          className="col-start-2 row-start-1"
           variant="outline"
           disabled={busy || status.isFetching}
           onClick={() => void status.refetch()}
@@ -115,32 +138,10 @@ function EnterpriseWorkspace() {
       {data?.configured && !available.length && !connectors.length && (
         <Card className="px-4">{m.enterprise_identity_no_apps()}</Card>
       )}
-      {data?.configured && available.length > 0 && (
-        <Card className="flex-row flex-wrap items-end gap-3 px-4">
-          <div className="grid min-w-0 flex-1 basis-60 gap-2">
-            <Label htmlFor="enterprise-app">{m.enterprise_identity_application()}</Label>
-            <Combobox
-              id="enterprise-app"
-              className="w-full min-w-0"
-              disabled={busy}
-              placeholder={m.enterprise_identity_select_app()}
-              value={application ? appKey : ''}
-              onValueChange={selectApp}
-              options={available.map((app) => ({ value: applicationKey(app), label: label(app) }))}
-            />
-          </div>
-          <Button
-            disabled={!application || busy}
-            onClick={() => application && requestSwitch(application)}
-          >
-            <Link2 />
-            {m.enterprise_identity_connect()}
-          </Button>
-        </Card>
-      )}
+      {!selected && addConnection}
       {connectors.length > 0 && (
-        <Card className="grid min-w-0 items-end gap-4 px-4 @2xl/content:grid-cols-[minmax(0,1fr)_auto_auto]">
-          <div className="grid min-w-0 gap-2">
+        <Card className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-6 gap-y-3 px-4 @2xl/content:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <div className="col-span-full grid min-w-0 gap-1.5 @2xl/content:col-span-1">
             <Label htmlFor="enterprise-connector">{m.enterprise_identity_connector()}</Label>
             <Combobox
               id="enterprise-connector"
@@ -163,7 +164,7 @@ function EnterpriseWorkspace() {
                 <span className="text-muted-foreground text-xs">
                   {m.enterprise_identity_last_success()}
                 </span>
-                <span className="tabular-nums">
+                <span className="text-sm tabular-nums">
                   {selected.lastSuccessAt
                     ? formatDateTime(selected.lastSuccessAt)
                     : m.enterprise_identity_no_success()}
@@ -177,16 +178,11 @@ function EnterpriseWorkspace() {
         </Card>
       )}
       {data?.configured && selected && (
-        <RecoveryReview
-          key={`recovery-${selected.id}`}
-          connectorId={selected.id}
-          disabled={busy || status.isError}
-        />
-      )}
-      {data?.configured && selected && (
         <MappingEditor
           key={selected.id}
           connector={selected}
+          addConnection={addConnection}
+          dirty={dirty}
           onDirtyChange={(changed) => {
             // 首个连接器可能随状态刷新而换位，编辑时固定当前 ID。
             selectConnector(selected.id)

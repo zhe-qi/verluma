@@ -9,9 +9,11 @@ import {
   type AiChatTurn,
 } from '#features/ai/service'
 import { disabledUserIdsForSelection } from '#features/users/ai.service'
+import { AiService } from '#infra/ai/ai.layer'
 import { AiEnvService } from '#infra/ai/env'
 import { DbService } from '#infra/db.layer'
 import { resolveSemanticDepartmentForAi } from '#shared/ai/department'
+import { matchesDepartmentSelection } from '#shared/ai/task-target'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
@@ -26,7 +28,13 @@ import {
   USER_SELECTION_TOOL,
   type SelectionState,
 } from './logic.ts'
-import { advanceRunRepo, insertRunRepo, lockRunRepo } from './repo.ts'
+import { preferenceSession } from './queries.ts'
+import {
+  advanceRunRepo,
+  insertRunRepo,
+  lockClarificationConversationRepo,
+  lockRunRepo,
+} from './repo.ts'
 
 const changed = () =>
   appError(
@@ -55,7 +63,7 @@ export const startUserSelection = Effect.fn('ai.startUserSelection')(
     if (
       !task ||
       !goal ||
-      !task.intent.includes(goal.departmentName) ||
+      !matchesDepartmentSelection(task.intent, goal.departmentName) ||
       !turn.definitions.some(({ name }) => name === USER_SELECTION_TOOL)
     ) {
       return yield* changed()
@@ -82,6 +90,8 @@ export const startUserSelection = Effect.fn('ai.startUserSelection')(
     }
     const state: SelectionState = {
       authorityHash: authorityDigest(actor),
+      session: yield* preferenceSession,
+      messageCount: turn.conversation.messageCount,
       activeLimitMs: env.AI_STREAM_TIMEOUT_MS,
       type: 'disabledUsers',
       departmentId,
@@ -119,23 +129,38 @@ export const startUserSelection = Effect.fn('ai.startUserSelection')(
   (program) => withCurrentAiAuthority(program),
 )
 
-export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(
-  function* (input: z.infer<typeof VerifyUserSelectionInputSchema>) {
-    const actor = yield* selectionActor
-    const db = yield* DbService
-    // 选中的是账号集合，跨页调整顺序不应使同一回执的重试变成冲突。
-    const sortedIds = input.ids.toSorted()
-    const hash = digestAiModelProjection({ ...input, ids: sortedIds })
-    return yield* db.withTransaction(
+export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(function* (
+  input: z.infer<typeof VerifyUserSelectionInputSchema>,
+) {
+  const db = yield* DbService
+  // 选中的是账号集合，跨页调整顺序不应使同一回执的重试变成冲突。
+  const sortedIds = input.ids.toSorted()
+  const hash = digestAiModelProjection({ ...input, ids: sortedIds })
+  return yield* db.withTransaction(
+    withCurrentAiAuthority(
       Effect.gen(function* () {
+        const actor = yield* selectionActor
         const row = yield* lockRunRepo(input, actor.id, actor.departmentId)
         const state = selectionStateSchema.safeParse(row.state).data
+        const model = state && (yield* AiService).resolveModel(state.modelId)
         if (
           !state ||
+          !state.conversationId ||
+          state.session !== (yield* preferenceSession) ||
+          !model?.supportsTools ||
+          model.egressPolicyId !== state.egressPolicyId ||
           state.authorityHash !== authorityDigest(actor) ||
           state.departmentId !== input.departmentId ||
           Temporal.Instant.compare(row.expiresAt, yield* currentInstant) <= 0 ||
           digestAiModelProjection(sortedIds) !== state.digest
+        ) {
+          return yield* changed()
+        }
+        if (
+          !(yield* lockClarificationConversationRepo(
+            { ...state, conversationId: state.conversationId, pathname: '/system/users', ...input },
+            actor,
+          ))
         ) {
           return yield* changed()
         }
@@ -161,7 +186,7 @@ export const verifyUserSelection = Effect.fn('ai.verifyUserSelection')(
         yield* advanceRunRepo(row, { ...state, verified: true }, randomUUID(), hash)
         return { count: ids.length }
       }),
-    )
-  },
-  (program) => withCurrentAiAuthority(program),
-)
+      'approval',
+    ),
+  )
+})

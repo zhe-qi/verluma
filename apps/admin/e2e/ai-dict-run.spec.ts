@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 import {
   AiRunSchema,
   ContinueAiRunInputSchema,
+  isPermission,
   StartAiRunInputSchema,
   type AiRun,
   type ContinueAiRunInput,
@@ -19,9 +20,11 @@ type Pilot = {
   start(): Promise<AiRun['action']>
   respond(receipt: ContinueAiRunInput['receipt']): Promise<AiRun['action']>
   intent?: string
+  reference?: { ref: string; text: string }
   holdDetails?: Promise<void>
   readOnly?: boolean
   invalid?: 'expired' | 'other-tab'
+  progress?: (callId: string, action: AiRun['action']) => AiRun['progress']
 }
 
 async function open(page: Page, pilot: Pilot) {
@@ -30,6 +33,24 @@ async function open(page: Page, pilot: Pilot) {
   const runId = crypto.randomUUID()
   let cursor: Omit<ContinueAiRunInput, 'receipt'> | undefined
   await installMockApi(page)
+  if (pilot.reference) {
+    await page.route('**/api/rpc/admin/contextEngine/readEvidence', async (route) => {
+      expect(route.request().postDataJSON().json).toEqual({ ref: pilot.reference?.ref })
+      await route.fulfill({
+        json: {
+          json: {
+            ...pilot.reference,
+            revision: 'sample-v1',
+            source: 'document',
+            title: '字典维护规范',
+            locations: [{ label: '维护规范第 1 页', kind: 'page' }],
+            precision: 'exact',
+            reviewRequired: false,
+          },
+        },
+      })
+    })
+  }
   await page.route('**/api/rpc/admin/dicts/getById', async (route) => {
     expect(route.request().postDataJSON()?.json).toEqual({ id })
     await pilot.holdDetails
@@ -42,7 +63,11 @@ async function open(page: Page, pilot: Pilot) {
           ...ADMIN_PROFILE,
           permissions: pilot.readOnly
             ? ['ai:use', 'dict:read']
-            : [...ADMIN_PROFILE.permissions, 'ai:use'],
+            : [
+                ...ADMIN_PROFILE.permissions,
+                'ai:use',
+                ...(pilot.reference ? ['context:read'] : []),
+              ],
         },
       },
     }),
@@ -57,7 +82,8 @@ async function open(page: Page, pilot: Pilot) {
     const raw = route.request().postDataJSON()?.json
     let action: AiRun['action']
     if (route.request().url().endsWith('/startRun')) {
-      const { intent, tabId, viewVersion } = StartAiRunInputSchema.parse(raw)
+      const { intent, tabId, viewVersion, requireReference } = StartAiRunInputSchema.parse(raw)
+      expect(requireReference).toBe(pilot.reference ? true : undefined)
       if (pilot.intent) {
         expect(intent).toBe(pilot.intent)
       } else {
@@ -77,7 +103,17 @@ async function open(page: Page, pilot: Pilot) {
       Date.now() + (pilot.invalid === 'expired' ? -1 : 60_000),
     ).toISOString()
     const tabId = pilot.invalid === 'other-tab' ? crypto.randomUUID() : cursor.tabId
-    const run = AiRunSchema.parse({ ...cursor, tabId, action, expiresAt })
+    const run = AiRunSchema.parse({
+      ...cursor,
+      tabId,
+      action,
+      ...(action.type === 'reference' &&
+        action.status === 'evidence' && {
+          transientReference: pilot.reference?.ref,
+        }),
+      expiresAt,
+      progress: pilot.progress?.(cursor.callId, action),
+    })
     await route.fulfill({ json: { json: run } })
   })
   await page.goto('/system/dicts')
@@ -85,12 +121,78 @@ async function open(page: Page, pilot: Pilot) {
   if (pilot.intent) {
     await page.getByRole('textbox', { name: '要查哪个字典？' }).fill(pilot.intent)
   }
+  if (pilot.reference) {
+    await page.getByRole('checkbox', { name: '先核对编码与维护规范' }).check()
+  }
   await page.getByRole('button', { name: '开始查找' }).click()
   return { calls, receipts }
 }
 
 test.describe('字典助手', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '固定授权、字典与 Run 回执，隔离实际写入')
+
+  test('字典规范原文只在本轮读取，换版不自动预填，跳过资料需要再次确认', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    if (!isPermission('context:read')) {
+      await open(page, {
+        start: async () => ({ type: 'clarify' }),
+        respond: async () => ({ type: 'done', result: 'cancelled' }),
+      })
+      await expect(page.getByRole('textbox', { name: '字典编码', exact: true })).toBeVisible()
+      await expect(page.getByRole('checkbox', { name: '先核对编码与维护规范' })).toHaveCount(0)
+      return
+    }
+    const reference = '一次性引用-' + crypto.randomUUID()
+    const excerpt = '核对业务编码，禁止自动提交。'
+    const waiting = { type: 'reference', code, name } as const
+    const { calls, receipts } = await open(page, {
+      reference: { ref: reference, text: excerpt },
+      start: async () => ({ ...waiting, status: 'pending' }),
+      respond: async (receipt) => {
+        switch (receipt.type) {
+          case 'inspectReference':
+            return { ...waiting, status: 'evidence' }
+          case 'confirmReference':
+            return { ...waiting, status: 'stale' }
+          case 'waiveReference':
+            return { ...waiting, status: 'waive' }
+          case 'confirmWaiver':
+            return { type: 'open', code, id }
+          case 'opened':
+            return { type: 'done', result: 'opened', code }
+          default:
+            throw new Error('收到不应执行的助手操作')
+        }
+      },
+      progress: () => ({ goalVersion: 1, remainingReads: 8, remainingReferences: 6, saves: [] }),
+    })
+    await expect(page.getByText(excerpt)).toBeVisible()
+    const storage = await page.evaluate(() => window.sessionStorage.getItem('ai.dict.pending'))
+    expect(storage).toBeTruthy()
+    expect(storage).not.toContain(reference)
+    expect(storage).not.toContain(excerpt)
+    const reviewed = page.getByRole('button', { name: '已核对原文，继续' })
+    await expect(reviewed).toBeInViewport({ ratio: 1 })
+    await reviewed.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('资料版本或可见范围已变化，请重新查阅。')).toBeVisible()
+    await expect(page.getByText(excerpt)).toHaveCount(0)
+    await page.getByRole('button', { name: '取消资料核对' }).click()
+    await expect(page.getByText(/将跳过资料核对/)).toBeVisible()
+    expect(calls.filter((path) => path.endsWith('/dicts/getById'))).toHaveLength(0)
+    await page.getByRole('button', { name: '确认跳过并继续' }).click()
+    await expect(page.getByRole('dialog', { name: '字典项 · 订单状态' })).toBeVisible()
+    await expect
+      .poll(() => receipts.map(({ type }) => type))
+      .toEqual([
+        'inspectReference',
+        'confirmReference',
+        'waiveReference',
+        'confirmWaiver',
+        'opened',
+      ])
+    expect(calls.filter((path) => path.endsWith('/dicts/create'))).toHaveLength(0)
+  })
 
   test('刷新仅续接同一澄清，显式停止后再刷新不重复恢复', async ({ page }) => {
     const { calls, receipts } = await open(page, {
@@ -285,6 +387,80 @@ test.describe('字典助手', () => {
     await save.click()
     await expect(page.getByText('未能核实原编码对应的记录，请重新查找。')).toBeVisible()
     expect(receipts).toEqual([{ type: 'drafted' }, { type: 'saved', id }])
+  })
+
+  test('窄屏保存超时后保留原操作号，键盘查账不会重复发出新增请求', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 })
+    let operationId = ''
+    let attemptId = ''
+    const { receipts } = await open(page, {
+      start: async () => draft,
+      respond: async (receipt) => {
+        if (receipt.type === 'drafted') {
+          expect(receipt.operationId).toBe(operationId)
+          return { type: 'awaitSave', code }
+        }
+        if (receipt.type === 'reconcile') {
+          expect(receipt.attemptId).toBe(attemptId)
+          return { type: 'done', result: 'verified', code }
+        }
+        expect(receipt.type).toBe('saveUnknown')
+        return { type: 'done', result: 'unverified', code }
+      },
+      progress(callId, action) {
+        if (action.type === 'draft') {
+          operationId = callId
+        }
+        if (action.type === 'awaitSave') {
+          attemptId = callId
+        }
+        return {
+          goalVersion: 1,
+          remainingReads: 6,
+          operationId: action.type === 'draft' ? callId : undefined,
+          saves:
+            action.type === 'done'
+              ? [
+                  {
+                    attemptId,
+                    code,
+                    goalVersion: 1,
+                    status: action.result === 'verified' ? 'verified' : 'unknown',
+                  },
+                ]
+              : [],
+        }
+      },
+    })
+    const creates: string[] = []
+    await page.route('**/api/rpc/admin/dicts/create', async (route) => {
+      creates.push(route.request().postDataJSON().json.operationId)
+      await route.abort('timedout')
+    })
+    const dialog = page.getByRole('dialog', { name: '新建数据字典' })
+    await expect(dialog.getByLabel('字典编码')).toBeDisabled()
+    const save = dialog.getByRole('button', { name: '保存', exact: true })
+    await save.click()
+    await expect(dialog.getByText(/请关闭表单/)).toBeVisible()
+    await save.click()
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect.poll(() => receipts.map(({ type }) => type)).toEqual(['drafted', 'saveUnknown'])
+    expect(creates).toEqual([operationId])
+    const stored = await page.evaluate(() => window.sessionStorage.getItem('ai.dict.pending'))
+    expect(stored).toBeTruthy()
+    expect(stored).not.toContain(code)
+    const review = page.getByRole('button', { name: '待核对保存' })
+    await review.focus()
+    await page.keyboard.press('Enter')
+    const check = page.getByRole('button', { name: '查询保存结果' })
+    await expect(check).toBeInViewport({ ratio: 1 })
+    await expect(page.getByText('待核对的编码为 ' + code)).toBeVisible()
+    await check.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByText('已核实字典 order_status 保存成功。')).toBeVisible()
+    await expect(page.getByRole('button', { name: '字典助手' })).toBeVisible()
+    expect(creates).toEqual([operationId])
+    expect(receipts.at(-1)).toEqual({ type: 'reconcile', attemptId })
   })
 
   test('只读账号拒绝预填指令', async ({ page }) => {

@@ -192,7 +192,10 @@ function availableAiTools(
     formPath?: string
     pageProtocol?: 2
     pending?: boolean
+    cancelPending?: boolean
     answerOnly?: boolean
+    allowPreview?: boolean
+    allowReferenceCheck?: boolean
   },
 ) {
   if (!allowed.has('ai:use')) {
@@ -218,7 +221,9 @@ function availableAiTools(
       : []
   const page = options?.formPath ? registry.getPage(options.formPath) : undefined
   const forms =
-    !onlyRead &&
+    (!onlyRead ||
+      options?.allowPreview ||
+      (options?.allowReferenceCheck && page?.pathname === '/system/notices')) &&
     !dictView &&
     page?.form &&
     allowed.has(page.permission) &&
@@ -244,9 +249,12 @@ function availableAiTools(
       : []
   const read = registry.listReadTools().flatMap((tool) => {
     const schema = tool.inputSchema(allowed)
-    return schema
-      ? [{ name: tool.name, description: tool.description, schema, riskTier: 'read' as const }]
-      : []
+    if (!schema) {
+      return []
+    }
+    const guide = tool.stepGuide?.(allowed)
+    const description = guide ? tool.description + '\n' + guide : tool.description
+    return [{ name: tool.name, description, schema, riskTier: 'read' as const }]
   })
   const allowChanges = !onlyRead
   const write = registry.listWriteTools().flatMap((tool) =>
@@ -270,7 +278,7 @@ function availableAiTools(
     ? layoutTools(allowed).filter((tool) => !onlyRead || tool.riskTier === 'read')
     : []
   const cancel =
-    !onlyRead && options?.pending
+    options?.pending && (!onlyRead || options.cancelPending)
       ? [
           {
             name: 'cancelClarification',
@@ -320,7 +328,7 @@ function availableAiTools(
                 },
               ]
             : []),
-          ...(!onlyRead &&
+          ...((!onlyRead || options?.allowReferenceCheck || options?.allowPreview) &&
           dictView &&
           pagePathnames.includes('/system/dicts') &&
           allowed.has('dict:read') &&

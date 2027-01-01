@@ -45,7 +45,7 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 
 ## 生产环境配置
 
-在 `apps/api/src/infra/env.ts` 可以查到后端通用校验。遇到启动报错，先核对报错变量在对应进程里的实际配置，避免直接打印整份环境变量。
+完整字段、配置文件示例与[旧变量对照](/docs/environment#旧变量对照)见[环境变量](/docs/environment)。遇到启动报错，先核对报错变量在对应进程里的实际配置，避免直接打印整份环境变量。
 
 | 变量                                            | 生产取值与约束                                                              |
 | :---------------------------------------------- | :-------------------------------------------------------------------------- |
@@ -61,7 +61,7 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 | `DATABASE_URL`                                  | 受限账号（`NOSUPERUSER`、`NOBYPASSRLS`、无 DDL），供 API 与 Worker          |
 | `STATE_PROVIDER` / `REDIS_URL` | 默认 `redis`，必须填写地址。显式选 `postgres` 时复用 `DATABASE_URL`，不连接 Redis |
 | `S3_ENDPOINT` / `S3_BUCKET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 预签名直传与日志归档目标桶                      |
-| `CAPTCHA_PROVIDER`                              | 生产仅接受 `cap`，开发和测试可使用 `stub` |
+| `CAPTCHA_PROVIDER`                              | 生产默认且仅接受 `cap`，开发和测试默认使用 `stub` |
 | `HATCHET_PROVIDER` + `HATCHET_CLIENT_TOKEN`     | 生产必须 `real` 且 token 非空                                               |
 | `WEBHOOK_VERIFICATION_KEY` / `WEBHOOK_ENDPOINT_ID` | 选配。Standard Webhooks v2a 使用公钥和固定端点 ID，v1 使用端点专用对称密钥。详见[密钥轮换](/docs/webhooks#轮换密钥) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_SERVICE_NAME` | 可观测性接收地址与 `service.name`，默认 `verluma-api`                     |
@@ -73,9 +73,11 @@ VersityGW 使用 POSIX 后端、fsync 和私有版本桶。定期检查可用空
 
 ### 按模块配置
 
+可通过 `VERLUMA_CONFIG_FILE` 指定只读 JSON 策略文件。API 和 Worker 使用同一份配置，修改后重启。下文旧环境变量仍兼容，同一字段只能选择一种来源。文件中的多模型清单使用 `apiKeyEnv` 引用密钥环境变量。
+
 - **内置助手**。安装 `ai` 后，API 和 Worker 均须提供可用的[模型配置](/docs/ai-assistant#配置模型)。生产环境逐项拒绝 `stub`，只改默认模型不能排除清单内的模拟模型。无需助手时，生成项目时可排除 `ai`。
 - **外部助手**。安装 `external` 后默认关闭。启用步骤见下方。生产的 `APP_PUBLIC_URL` 与 `BETTER_AUTH_URL` 须同源，管理台和 API 均使用 HTTPS。
-- **受控操作**。`AGENT_WRITES=enabled` 切换可用提案类型。管理台的 `VITE_AGENT_WRITES=true` 只控制入口是否常驻，需在前端构建时注入。现有管理台 Dockerfile 只声明了 `VITE_API_BASE_URL` 构建参数。
+- **受控操作**。`AGENT_WRITES=enabled` 切换可用提案类型。管理台根据服务端返回的复核能力显示入口。
 - **审批**需要真实 Worker 等待审批人投票，再按结果执行业务操作。首次部署或从旧示例开关升级后，在「审批管理 → 流程定义」核对每种业务的启用状态。发布草稿后还要点「启用流程」。
 - **Webhook**。没有业务处理器时留空 `WEBHOOK_VERIFICATION_KEY`。启用前按[接入指南](/docs/webhooks)完成 API 和 Worker 装配，并将 `/webhooks/*` 转发到 API。
 
@@ -100,6 +102,8 @@ EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris"
 
 各实例保持相同的登录策略。默认使用 `AUTH_2FA_POLICY=disabled`，本地用户无法配置两步验证。设为 `optional` 后允许自行绑定。需要强制超管或全员绑定时，分别显式配置 `super-admin` 或 `all`。`AUTH_2FA_ROLES` 额外指定必须绑定的角色编码，以逗号分隔，策略为 `disabled` 时须留空。
 
+仅在 `NODE_ENV=development` 时，闲置期限的默认值和上限为 604800 秒（7 天），最长存活时间的默认值和上限为 2592000 秒（30 天）。下表适用于生产和测试环境。
+
 | 会话配置 | 默认值 | 允许范围 |
 | --- | --- | --- |
 | 闲置期限 `AUTH_SESSION_IDLE_SECONDS` | 900 秒（15 分钟） | 120 至 3600 秒，不能超过最长存活时间 |
@@ -119,7 +123,7 @@ EXTERNAL_CLIENTS='[{"clientId":"notice-cli","name":"公告查询","redirectUris"
 
 **CSV 和 Excel** 使用独立的文件引擎。仓库 Dockerfile 为安装了导入导出的工程构建 Excelize 可执行文件和 CSV Worker、WASM。自行打包时，核对 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR`，后者应包含 `csv-worker.mjs` 与 `csv.wasm`。本地可用 `pnpm build:transfers` 准备引擎。
 
-1. API 和 Worker 设置相同的 `VERLUMA_TRANSFER_BUDGET`。从 `.env.example` 的完整 JSON 开始，按目标机器实测调整。缺少预算时，下载导入模板、申请上传和新建表格任务都会受阻。
+1. API 和 Worker 设置相同的 `transfers.budget`。从 `apps/api/config/runtime.example.json` 的本地示例开始，按目标机器实测调整。缺少预算时，下载导入模板、申请上传和新建表格任务都会受阻。
 2. `maxTempBytes` 至少覆盖 `maxInputBytes`，`maxFieldBytes` 不能超过 `maxRecordBytes`。XLSX 还要检查解压、工作表和单元格上限。可用 `quotas` 按业务限制行数。
 3. `slotCost` 不能超过 `HATCHET_WORKER_SLOTS`（默认 16）。`maxProcesses` 至少为槽位数除以 `slotCost` 后向下取整。例如 16 槽、每次占 4 槽，至少配置 4 个进程。上线前分别导出 CSV 和 XLSX 并下载核对，再用合成用户做一次预检和取消。
 
@@ -275,7 +279,7 @@ OTEL_SERVICE_NAME=verluma-api
 
 - [ ] 迁移任务已用 `DATABASE_MIGRATE_URL` 独立执行成功，API 与 Worker 只持有 `DATABASE_URL`。
 - [ ] `BETTER_AUTH_SECRET` 已独立生成。若启用 Webhook，另配独立密钥及业务处理器。生产密钥均不使用 `dev-only-` 前缀。
-- [ ] `CAPTCHA_PROVIDER=cap`、`HATCHET_PROVIDER=real`、`HATCHET_CLIENT_TOKEN` 非空。
+- [ ] 生产人机验证使用默认的 `cap`，`HATCHET_PROVIDER=real`、`HATCHET_CLIENT_TOKEN` 非空。
 - [ ] 已按安装结果核对模型、委托、审批流程与 Worker，验证实际业务任务能执行到终态。
 - [ ] `APP_TRUST_PROXY` 为 `loopback` 或明确 CIDR，反代已透传真实客户端地址与 Secure-Session 头部。
 - [ ] `readinessProbe` 打 `/readyz`、`livenessProbe` 打 `/healthz`，停机窗口覆盖优雅停机耗时。

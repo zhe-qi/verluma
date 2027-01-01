@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { allowedOrgMetrics } from '#features/dashboard/ai.logic'
 import { createAiCapabilityRegistry, projectModelFields } from '#shared/ai/capabilities'
+import { createTurnBudget } from '#shared/ai/turn-budget'
 import {
   adminContract,
   createWorkbenchPreset,
@@ -706,4 +707,46 @@ describe('AI 边界诊断', () => {
       ),
     )
   })
+})
+
+it('工具并发先领后用，重复结算不退两次，截止或用尽时不再申请', () => {
+  let now = 0
+  const turn = createTurnBudget(6000, 1, () => now)
+  const first = turn.reserve(false)!
+  expect(first.budget).toMatchObject({ deadlineMs: 5000, rounds: 3, maxCostCny: '0' })
+  expect(turn.reserve(false)).toBeUndefined()
+  const meter = { candidates: 40, rounds: 1, bytes: 1000 }
+  first.settle(meter)
+  first.settle(meter)
+  now = 5900
+  const second = turn.reserve(false)!
+  expect(second.budget).toMatchObject({ deadlineMs: 100, rounds: 2 })
+  expect(turn.usage).toMatchObject(meter)
+  expect(Array.from({ length: 5 }, () => turn.takeTool())).toEqual([true, true, true, true, false])
+  now = 6000
+  second.settle(meter)
+  expect(turn.reserve(true)).toBeUndefined()
+  expect(turn.remainingMs()).toBe(0)
+})
+
+it('重查列表只保留最新相同投影，窗口紧张时先保留目标和未明回执', () => {
+  const current = makeAiUserContext('查回执')
+  const restriction = makeAiUserContext('目标未变，保存未明，不可重复提交')
+  const list = (id: string) => aiToolContext('queryUsers', id, {}, { items: [{ id: 'u' }] }, id)
+  const options = {
+    instructions: '保留原任务条件',
+    current,
+    history: [restriction, list('first'), list('second')],
+    maxMessages: 6,
+    maxInputTokens: 4000,
+    contextWindowTokens: 5000,
+    maxOutputTokens: 256,
+    toolTokens: 50,
+    supportsTools: true,
+  }
+  expect(buildModelContextWindow(options)?.sourceIds).toEqual(['second'])
+  expect(buildModelContextWindow({ ...options, maxMessages: 3 })?.messages).toEqual([
+    ...restriction.messages,
+    ...current.messages,
+  ])
 })

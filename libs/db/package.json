@@ -16,9 +16,12 @@
   },
   "scripts": {
     "db:push": "node --env-file-if-exists=../../.env ./node_modules/drizzle-kit/bin.js push",
+    "db:baseline": "pnpm -w run gen:check && node ./src/generate-baseline.ts",
     "db:generate": "drizzle-kit generate",
     "db:check-migrations": "node ./src/check-migrations.ts",
     "db:migrate": "node --env-file-if-exists=../../.env ./src/migrate.ts",
+    "db:context:bind": "node ./src/context-engine/bind-roles.ts",
+    "db:context:vectors": "node ./src/context-engine/vectors.ts",
     "db:seed": "node --env-file-if-exists=../../.env ./src/seed.ts",
     "db:comments:generate": "node ./src/generate-comments.ts",
     "db:comments:diff": "node --env-file-if-exists=../../.env ../db-comments/src/cli.ts diff --module ./src/comments.ts",

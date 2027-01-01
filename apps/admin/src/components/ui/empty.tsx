@@ -1,5 +1,7 @@
 import { cn } from '@/lib/utils'
+// module:ai
 import { cva, type VariantProps } from 'class-variance-authority'
+// endmodule
 
 function Empty({ className, ...props }: React.ComponentProps<'div'>) {
   return (
@@ -24,6 +26,7 @@ function EmptyHeader({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
+// module:ai
 const emptyMediaVariants = cva(
   'mb-2 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
@@ -39,7 +42,7 @@ const emptyMediaVariants = cva(
   },
 )
 
-function EmptyMedia({
+export function EmptyMedia({
   className,
   variant = 'default',
   ...props
@@ -53,7 +56,7 @@ function EmptyMedia({
     />
   )
 }
-
+// endmodule
 function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
@@ -64,4 +67,4 @@ function EmptyTitle({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
-export { Empty, EmptyHeader, EmptyMedia, EmptyTitle }
+export { Empty, EmptyHeader, EmptyTitle }

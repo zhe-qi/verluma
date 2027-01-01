@@ -20,11 +20,17 @@ import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedAiAgentRouteImport } from './routes/_authenticated/ai-agent'
 import { Route as AuthenticatedApprovalFlowRouteImport } from './routes/_authenticated/approval-flow'
 import { Route as AuthenticatedApprovalsRouteImport } from './routes/_authenticated/approvals'
+import { Route as AuthenticatedContextEngineRouteImport } from './routes/_authenticated/context-engine'
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedExampleRouteImport } from './routes/_authenticated/example'
 import { Route as authOauthConsentRouteImport } from './routes/(auth)/oauth/consent'
 import { Route as AuthenticatedApprovalFlowExampleRouteImport } from './routes/_authenticated/approval-flow_.example'
 import { Route as AuthenticatedAuditAiRouteImport } from './routes/_authenticated/audit/ai'
+import { Route as AuthenticatedContextEngineAssessmentRouteImport } from './routes/_authenticated/context-engine_.assessment'
+import { Route as AuthenticatedContextEngineCompareRouteImport } from './routes/_authenticated/context-engine_.compare'
+import { Route as AuthenticatedContextEngineEvaluationRouteImport } from './routes/_authenticated/context-engine_.evaluation'
+import { Route as AuthenticatedContextEngineHistoryRouteImport } from './routes/_authenticated/context-engine_.history'
+import { Route as AuthenticatedContextEngineSearchRouteImport } from './routes/_authenticated/context-engine_.search'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
 import { Route as AuthenticatedSystemAuditLogsRouteImport } from './routes/_authenticated/system/audit-logs'
 import { Route as AuthenticatedSystemDepartmentsRouteImport } from './routes/_authenticated/system/departments'
@@ -95,6 +101,12 @@ const AuthenticatedApprovalsRoute = AuthenticatedApprovalsRouteImport.update({
   path: '/approvals',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedContextEngineRoute =
+  AuthenticatedContextEngineRouteImport.update({
+    id: '/context-engine',
+    path: '/context-engine',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedDashboardRoute = AuthenticatedDashboardRouteImport.update({
   id: '/dashboard',
   path: '/dashboard',
@@ -121,6 +133,36 @@ const AuthenticatedAuditAiRoute = AuthenticatedAuditAiRouteImport.update({
   path: '/audit/ai',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedContextEngineAssessmentRoute =
+  AuthenticatedContextEngineAssessmentRouteImport.update({
+    id: '/context-engine_/assessment',
+    path: '/context-engine/assessment',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedContextEngineCompareRoute =
+  AuthenticatedContextEngineCompareRouteImport.update({
+    id: '/context-engine_/compare',
+    path: '/context-engine/compare',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedContextEngineEvaluationRoute =
+  AuthenticatedContextEngineEvaluationRouteImport.update({
+    id: '/context-engine_/evaluation',
+    path: '/context-engine/evaluation',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedContextEngineHistoryRoute =
+  AuthenticatedContextEngineHistoryRouteImport.update({
+    id: '/context-engine_/history',
+    path: '/context-engine/history',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedContextEngineSearchRoute =
+  AuthenticatedContextEngineSearchRouteImport.update({
+    id: '/context-engine_/search',
+    path: '/context-engine/search',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSettingsIndexRoute =
   AuthenticatedSettingsIndexRouteImport.update({
     id: '/settings/',
@@ -217,11 +259,17 @@ export interface FileRoutesByFullPath {
   '/ai-agent': typeof AuthenticatedAiAgentRoute
   '/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/approvals': typeof AuthenticatedApprovalsRoute
+  '/context-engine': typeof AuthenticatedContextEngineRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/example': typeof AuthenticatedExampleRoute
   '/oauth/consent': typeof authOauthConsentRoute
   '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
+  '/context-engine/assessment': typeof AuthenticatedContextEngineAssessmentRoute
+  '/context-engine/compare': typeof AuthenticatedContextEngineCompareRoute
+  '/context-engine/evaluation': typeof AuthenticatedContextEngineEvaluationRoute
+  '/context-engine/history': typeof AuthenticatedContextEngineHistoryRoute
+  '/context-engine/search': typeof AuthenticatedContextEngineSearchRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -247,12 +295,18 @@ export interface FileRoutesByTo {
   '/ai-agent': typeof AuthenticatedAiAgentRoute
   '/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/approvals': typeof AuthenticatedApprovalsRoute
+  '/context-engine': typeof AuthenticatedContextEngineRoute
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/example': typeof AuthenticatedExampleRoute
   '/': typeof AuthenticatedIndexRoute
   '/oauth/consent': typeof authOauthConsentRoute
   '/approval-flow/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/audit/ai': typeof AuthenticatedAuditAiRoute
+  '/context-engine/assessment': typeof AuthenticatedContextEngineAssessmentRoute
+  '/context-engine/compare': typeof AuthenticatedContextEngineCompareRoute
+  '/context-engine/evaluation': typeof AuthenticatedContextEngineEvaluationRoute
+  '/context-engine/history': typeof AuthenticatedContextEngineHistoryRoute
+  '/context-engine/search': typeof AuthenticatedContextEngineSearchRoute
   '/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -280,12 +334,18 @@ export interface FileRoutesById {
   '/_authenticated/ai-agent': typeof AuthenticatedAiAgentRoute
   '/_authenticated/approval-flow': typeof AuthenticatedApprovalFlowRoute
   '/_authenticated/approvals': typeof AuthenticatedApprovalsRoute
+  '/_authenticated/context-engine': typeof AuthenticatedContextEngineRoute
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/example': typeof AuthenticatedExampleRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/(auth)/oauth/consent': typeof authOauthConsentRoute
   '/_authenticated/approval-flow_/example': typeof AuthenticatedApprovalFlowExampleRoute
   '/_authenticated/audit/ai': typeof AuthenticatedAuditAiRoute
+  '/_authenticated/context-engine_/assessment': typeof AuthenticatedContextEngineAssessmentRoute
+  '/_authenticated/context-engine_/compare': typeof AuthenticatedContextEngineCompareRoute
+  '/_authenticated/context-engine_/evaluation': typeof AuthenticatedContextEngineEvaluationRoute
+  '/_authenticated/context-engine_/history': typeof AuthenticatedContextEngineHistoryRoute
+  '/_authenticated/context-engine_/search': typeof AuthenticatedContextEngineSearchRoute
   '/_authenticated/system/audit-logs': typeof AuthenticatedSystemAuditLogsRoute
   '/_authenticated/system/departments': typeof AuthenticatedSystemDepartmentsRoute
   '/_authenticated/system/dicts': typeof AuthenticatedSystemDictsRoute
@@ -314,11 +374,17 @@ export interface FileRouteTypes {
     | '/ai-agent'
     | '/approval-flow'
     | '/approvals'
+    | '/context-engine'
     | '/dashboard'
     | '/example'
     | '/oauth/consent'
     | '/approval-flow/example'
     | '/audit/ai'
+    | '/context-engine/assessment'
+    | '/context-engine/compare'
+    | '/context-engine/evaluation'
+    | '/context-engine/history'
+    | '/context-engine/search'
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
@@ -344,12 +410,18 @@ export interface FileRouteTypes {
     | '/ai-agent'
     | '/approval-flow'
     | '/approvals'
+    | '/context-engine'
     | '/dashboard'
     | '/example'
     | '/'
     | '/oauth/consent'
     | '/approval-flow/example'
     | '/audit/ai'
+    | '/context-engine/assessment'
+    | '/context-engine/compare'
+    | '/context-engine/evaluation'
+    | '/context-engine/history'
+    | '/context-engine/search'
     | '/system/audit-logs'
     | '/system/departments'
     | '/system/dicts'
@@ -376,12 +448,18 @@ export interface FileRouteTypes {
     | '/_authenticated/ai-agent'
     | '/_authenticated/approval-flow'
     | '/_authenticated/approvals'
+    | '/_authenticated/context-engine'
     | '/_authenticated/dashboard'
     | '/_authenticated/example'
     | '/_authenticated/'
     | '/(auth)/oauth/consent'
     | '/_authenticated/approval-flow_/example'
     | '/_authenticated/audit/ai'
+    | '/_authenticated/context-engine_/assessment'
+    | '/_authenticated/context-engine_/compare'
+    | '/_authenticated/context-engine_/evaluation'
+    | '/_authenticated/context-engine_/history'
+    | '/_authenticated/context-engine_/search'
     | '/_authenticated/system/audit-logs'
     | '/_authenticated/system/departments'
     | '/_authenticated/system/dicts'
@@ -488,6 +566,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedApprovalsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/context-engine': {
+      id: '/_authenticated/context-engine'
+      path: '/context-engine'
+      fullPath: '/context-engine'
+      preLoaderRoute: typeof AuthenticatedContextEngineRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/dashboard': {
       id: '/_authenticated/dashboard'
       path: '/dashboard'
@@ -521,6 +606,41 @@ declare module '@tanstack/react-router' {
       path: '/audit/ai'
       fullPath: '/audit/ai'
       preLoaderRoute: typeof AuthenticatedAuditAiRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/context-engine_/assessment': {
+      id: '/_authenticated/context-engine_/assessment'
+      path: '/context-engine/assessment'
+      fullPath: '/context-engine/assessment'
+      preLoaderRoute: typeof AuthenticatedContextEngineAssessmentRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/context-engine_/compare': {
+      id: '/_authenticated/context-engine_/compare'
+      path: '/context-engine/compare'
+      fullPath: '/context-engine/compare'
+      preLoaderRoute: typeof AuthenticatedContextEngineCompareRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/context-engine_/evaluation': {
+      id: '/_authenticated/context-engine_/evaluation'
+      path: '/context-engine/evaluation'
+      fullPath: '/context-engine/evaluation'
+      preLoaderRoute: typeof AuthenticatedContextEngineEvaluationRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/context-engine_/history': {
+      id: '/_authenticated/context-engine_/history'
+      path: '/context-engine/history'
+      fullPath: '/context-engine/history'
+      preLoaderRoute: typeof AuthenticatedContextEngineHistoryRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/context-engine_/search': {
+      id: '/_authenticated/context-engine_/search'
+      path: '/context-engine/search'
+      fullPath: '/context-engine/search'
+      preLoaderRoute: typeof AuthenticatedContextEngineSearchRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/': {
@@ -628,11 +748,17 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAiAgentRoute: typeof AuthenticatedAiAgentRoute
   AuthenticatedApprovalFlowRoute: typeof AuthenticatedApprovalFlowRoute
   AuthenticatedApprovalsRoute: typeof AuthenticatedApprovalsRoute
+  AuthenticatedContextEngineRoute: typeof AuthenticatedContextEngineRoute
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedExampleRoute: typeof AuthenticatedExampleRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedApprovalFlowExampleRoute: typeof AuthenticatedApprovalFlowExampleRoute
   AuthenticatedAuditAiRoute: typeof AuthenticatedAuditAiRoute
+  AuthenticatedContextEngineAssessmentRoute: typeof AuthenticatedContextEngineAssessmentRoute
+  AuthenticatedContextEngineCompareRoute: typeof AuthenticatedContextEngineCompareRoute
+  AuthenticatedContextEngineEvaluationRoute: typeof AuthenticatedContextEngineEvaluationRoute
+  AuthenticatedContextEngineHistoryRoute: typeof AuthenticatedContextEngineHistoryRoute
+  AuthenticatedContextEngineSearchRoute: typeof AuthenticatedContextEngineSearchRoute
   AuthenticatedSystemAuditLogsRoute: typeof AuthenticatedSystemAuditLogsRoute
   AuthenticatedSystemDepartmentsRoute: typeof AuthenticatedSystemDepartmentsRoute
   AuthenticatedSystemDictsRoute: typeof AuthenticatedSystemDictsRoute
@@ -653,11 +779,21 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAiAgentRoute: AuthenticatedAiAgentRoute,
   AuthenticatedApprovalFlowRoute: AuthenticatedApprovalFlowRoute,
   AuthenticatedApprovalsRoute: AuthenticatedApprovalsRoute,
+  AuthenticatedContextEngineRoute: AuthenticatedContextEngineRoute,
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedExampleRoute: AuthenticatedExampleRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedApprovalFlowExampleRoute: AuthenticatedApprovalFlowExampleRoute,
   AuthenticatedAuditAiRoute: AuthenticatedAuditAiRoute,
+  AuthenticatedContextEngineAssessmentRoute:
+    AuthenticatedContextEngineAssessmentRoute,
+  AuthenticatedContextEngineCompareRoute:
+    AuthenticatedContextEngineCompareRoute,
+  AuthenticatedContextEngineEvaluationRoute:
+    AuthenticatedContextEngineEvaluationRoute,
+  AuthenticatedContextEngineHistoryRoute:
+    AuthenticatedContextEngineHistoryRoute,
+  AuthenticatedContextEngineSearchRoute: AuthenticatedContextEngineSearchRoute,
   AuthenticatedSystemAuditLogsRoute: AuthenticatedSystemAuditLogsRoute,
   AuthenticatedSystemDepartmentsRoute: AuthenticatedSystemDepartmentsRoute,
   AuthenticatedSystemDictsRoute: AuthenticatedSystemDictsRoute,

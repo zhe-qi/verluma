@@ -4,6 +4,7 @@ import process from 'node:process'
 import { z } from 'zod'
 
 import type { AppEnv } from './env.ts'
+import { configuredValue } from './runtime-config.ts'
 
 export const scopes = [
   'notice:read',
@@ -58,7 +59,7 @@ export function parseExternalRegistrationConfig(
   }
   let clients: z.infer<typeof clientsSchema>
   try {
-    clients = clientsSchema.parse(JSON.parse(source['EXTERNAL_CLIENTS'] ?? ''))
+    clients = clientsSchema.parse(JSON.parse(configuredValue(source, 'EXTERNAL_CLIENTS') ?? ''))
   } catch {
     throw new Error('外部助手的授权配置无效')
   }

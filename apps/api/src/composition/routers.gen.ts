@@ -9,6 +9,7 @@ import {
   adminRouter as auth_adminRouter,
   clientRouter as auth_clientRouter,
 } from '#features/auth/router'
+import { adminRouter as contextEngine_adminRouter } from '#features/context-engine/router'
 import { adminRouter as dashboard_adminRouter } from '#features/dashboard/router'
 import { adminRouter as departments_adminRouter } from '#features/departments/router'
 import {
@@ -55,6 +56,7 @@ export function createAppRouters() {
       approvals: approvals_adminRouter,
       auditLogs: auditLogs_adminRouter,
       auth: auth_adminRouter,
+      contextEngine: contextEngine_adminRouter,
       dashboard: dashboard_adminRouter,
       departments: departments_adminRouter,
       dicts: dicts_adminRouter,

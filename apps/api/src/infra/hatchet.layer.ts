@@ -28,6 +28,8 @@ import {
   type WideEventSinkShape,
 } from '@verluma/runtime'
 
+import type { AppEnv } from './env.ts'
+
 export interface EffectTaskContext {
   readonly runId: string
   readonly waitForSignal?: (params: {
@@ -64,6 +66,7 @@ export interface EffectTaskDefinition<
   E = unknown,
   R = never,
 > extends EffectTaskDescriptor<TInput> {
+  readonly enabled?: (env: AppEnv) => boolean
   readonly durable?: boolean
   readonly outbox?: boolean
   readonly description?: string
@@ -86,6 +89,7 @@ export interface RegisteredEffectTask<
   R = never,
   TInput extends JsonObject = JsonObject,
 > extends EffectTaskDescriptor<TInput> {
+  readonly enabled?: (env: AppEnv) => boolean
   readonly durable?: boolean
   readonly outbox?: boolean
   readonly description?: string
@@ -116,6 +120,7 @@ export function defineEffectTask<
     name: spec.name,
     inputSchema: spec.inputSchema,
     ...compactDefined({
+      enabled: spec.enabled,
       durable: spec.durable,
       outbox: spec.outbox,
       description: spec.description,

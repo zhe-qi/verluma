@@ -1,7 +1,11 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { assert, it } from '@effect/vitest'
 import { eq } from 'drizzle-orm'
 import { Effect } from 'effect'
-import { afterAll, beforeAll } from 'vitest'
+import { afterAll, beforeAll, onTestFinished } from 'vitest'
 
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import { instantToDate } from '@verluma/db/columns'
@@ -229,3 +233,15 @@ it.effect('预登记不接管同名客户端，不启用已停用的资源或客
     )
     .pipe(Effect.provide(harness.dbLayer)),
 )
+
+it('登记和运行时共享文件清单，仍需显式启用，清空不能误用非空清单', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-clients-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'config.json')
+  await writeFile(file, JSON.stringify({ external: { clients: [client] } }))
+  const settings = { VERLUMA_CONFIG_FILE: file, EXTERNAL_ENABLED: 'true' }
+  assert.isNull(parseExternalConfig(env, { VERLUMA_CONFIG_FILE: file }))
+  assert.deepEqual(parseExternalConfig(env, settings)?.clients, [client])
+  assert.deepEqual(parseExternalRegistrationConfig(env, settings, 'register')?.clients, [client])
+  assert.throws(() => parseExternalRegistrationConfig(env, settings, 'clear'))
+})

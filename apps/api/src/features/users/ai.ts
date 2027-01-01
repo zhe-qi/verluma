@@ -24,6 +24,7 @@ import {
   buildOffsetPage,
   ListUsersInputSchema,
   DiagnoseAccessInputSchema,
+  DiagnoseAccessOutputSchema,
   RecordStatusSchema,
   UpdateUserInputSchema,
   UserIdInputSchema,
@@ -45,6 +46,17 @@ const menuEvidence = z.object({
   reason: z.string(),
   rowScope: z.string().optional(),
 })
+
+const accessEvidence = DiagnoseAccessOutputSchema.pick({ allowed: true, reason: true })
+const operations = { read: '查看', update: '编辑基本资料', disable: '停用' } as const
+const denial = {
+  disabled: '被诊断账号已停用',
+  login_required: '被诊断账号尚未完成登录前置要求',
+  missing_permission: '缺少当前操作权限',
+  out_of_scope: '目标记录超出当前操作的数据范围',
+  higher_authority: '目标账号超出可管理的权限层级',
+  business_rule: '业务规则禁止该操作',
+} as const
 
 const semanticName = z.string().trim().min(1).max(100).optional()
 const statusActionLabel = '启用或停用单个用户'
@@ -70,11 +82,22 @@ export function createAiCapabilities(): AiCapabilityContribution {
       defineReadTool({
         name: 'diagnoseUserAccess',
         description:
-          '核对指定成员对一条用户记录的查看、资料编辑或停用权限。仅限当前可管理的成员和可见记录。matched 仅表示角色范围命中，最终结论以 allowed 和 reason 为准。',
+          '核对指定成员对一条用户记录的查看、资料编辑或停用权限。按原问传成员、目标 ID 和操作。系统直接展示判定。',
         shape: DiagnoseAccessInputSchema.shape,
         required: ['user:read', 'role:read', 'user:write'],
         currentTurnOnly: true,
-        modelFields: ['allowed', 'reason', 'isSuperAdmin', 'sources'],
+        modelFields: ['allowed', 'reason'],
+        finalAnswer(result, args) {
+          const request = DiagnoseAccessInputSchema.safeParse(args).data
+          const evidence = accessEvidence.safeParse(result).data
+          if (!request || !evidence || evidence.allowed !== (evidence.reason === 'allowed')) {
+            return '无法核实该成员的操作权限，请重新查询。'
+          }
+          const operation = operations[request.operation]
+          return evidence.reason === 'allowed'
+            ? '对指定用户记录，当前允许' + operation + '。本次仅核对权限。'
+            : '对指定用户记录，当前不允许' + operation + '。' + denial[evidence.reason] + '。'
+        },
         execute: diagnoseAccess,
       }),
       defineReadTool({

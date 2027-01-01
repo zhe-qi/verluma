@@ -4,6 +4,7 @@ import { Effect, Option } from 'effect'
 import { match } from 'ts-pattern'
 import { z } from 'zod'
 
+import { currentTaskPreferences } from '#features/ai-runs/queries'
 import { AiService } from '#infra/ai/ai.layer'
 import { type AiEnv, AiEnvService } from '#infra/ai/env'
 import { AuthzService } from '#infra/authz.layer'
@@ -601,10 +602,10 @@ export const getConversation = Effect.fn('ai.getConversation')(function* (
   if (!conversation) {
     return yield* appError('NOT_FOUND', { resource: 'AI 会话' })
   }
-  const pending =
+  const active =
     conversation.status === 'active' && conversation.departmentId === actor.departmentId
-      ? yield* listPendingApprovalsRepo(id, actor.id)
-      : []
+  const pending = active ? yield* listPendingApprovalsRepo(id, actor.id) : []
+  const taskPreferences = active ? yield* currentTaskPreferences(conversation) : undefined
   const pendingIds = new Set(pending.map(({ execution }) => execution.id))
   const outcomes = (yield* listReplayExecutionsRepo(id, actor.id, approvalExecutionIds)).filter(
     ({ execution }) => execution.riskTier === 'write' && !pendingIds.has(execution.id),
@@ -612,6 +613,7 @@ export const getConversation = Effect.fn('ai.getConversation')(function* (
   const { decisions: visible } = yield* replayExecutions([...pending, ...outcomes], conversation)
   return {
     ...toConversation(conversation),
+    ...(taskPreferences && { taskPreferences }),
     pendingApprovals: pending.map(
       ({ execution }) => visible.get(execution.id)?.card ?? HIDDEN_HISTORY,
     ),

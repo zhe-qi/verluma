@@ -23,6 +23,7 @@ type BaseNavItem = {
   icon?: React.ElementType
   /** 导航项所需权限点（未配置表示所有登录用户可见） */
   permission?: Permission | readonly Permission[]
+  permissionMode?: 'any' | 'all'
   /** 在服务端授权之外，额外限制为本地超级管理员。 */
   localSuperAdminOnly?: boolean
   /** 仅在非生产环境展示（如开发演示样板页） */
@@ -30,6 +31,8 @@ type BaseNavItem = {
 }
 
 type NavLink = BaseNavItem & {
+  /** 与其他菜单共享路径前缀时仅精确匹配。 */
+  exact?: boolean
   url: LinkProps['to'] | (string & {})
   items?: never
 }
@@ -48,6 +51,8 @@ type NavGroup = {
   title: string
   /** 顶层模块图标，供双列菜单与水平菜单展示 */
   icon?: React.ElementType
+  /** 权限及开发菜单过滤后，排在最后一个可见分组前。 */
+  beforeLast?: boolean
   items: NavItem[]
 }
 

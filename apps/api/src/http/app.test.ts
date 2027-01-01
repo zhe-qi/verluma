@@ -130,7 +130,6 @@ describe('Fastify 5 插件化 HTTP 壳、oRPC/OpenAPI/Scalar/MCP 与安全边界
     HATCHET_CLIENT_TOKEN: '',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
     OTEL_SERVICE_NAME: 'verluma-api',
-    LOG_LEVEL: 'info',
   })
 
   beforeAll(async () => {

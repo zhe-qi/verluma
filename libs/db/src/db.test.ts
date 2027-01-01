@@ -789,7 +789,7 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     expect(() => assertDemoSeedCliAllowed({ NODE_ENV: 'development' }, [])).not.toThrow()
     expect(() => assertDemoSeedCliAllowed({ NODE_ENV: 'test' }, [])).not.toThrow()
 
-    // 显式放行标志与环境变量可覆盖默认拒绝
+    // 仅当次命令可以显式放行
     expect(() => assertDemoSeedCliAllowed({}, ['--allow-demo-seed'])).not.toThrow()
     expect(() =>
       assertDemoSeedCliAllowed({ NODE_ENV: 'production' }, ['--allow-demo-seed']),
@@ -798,6 +798,8 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
     expect(() => assertDemoSeedCliAllowed({ ALLOW_PRODUCTION_SEED: 'true' }, [])).toThrow(
       /NODE_ENV/,
     )
-    expect(() => assertDemoSeedCliAllowed({ ALLOW_DEMO_SEED: 'true' }, [])).not.toThrow()
+    expect(() =>
+      assertDemoSeedCliAllowed({ NODE_ENV: 'production', ALLOW_DEMO_SEED: 'true' }, []),
+    ).toThrow(/--allow-demo-seed/)
   })
 })

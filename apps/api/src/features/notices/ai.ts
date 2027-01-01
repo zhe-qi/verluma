@@ -14,10 +14,33 @@ import {
 import { createPreview, type ProposalFormatSpec } from '#shared/ai/write-proposal'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
-import { CreateNoticeBaseSchema, CreateNoticeInputSchema, UuidSchema } from '@verluma/contract'
+import {
+  CreateNoticeBaseSchema,
+  CreateNoticeInputSchema,
+  NoticeSchema,
+  UuidSchema,
+} from '@verluma/contract'
 
 import { matchesNewDraftRepo } from './ai.repo.ts'
 import { createNotice } from './service.ts'
+
+const noticeObservation = NoticeSchema.pick({ id: true, status: true, updatedAt: true })
+
+/** 只确认本次业务读取到的状态，无权推断谁执行了变更或谁已阅读。 */
+export function noticeStatusAnswer(result: unknown, id: string | undefined) {
+  const notice = noticeObservation.safeParse(result).data
+  if (!notice || notice.id !== id) {
+    return '请明确要核实的公告 ID。当前未能核实状态。'
+  }
+  switch (notice.status) {
+    case 'draft':
+      return '这条公告当前为草稿，尚未发布。'
+    case 'published':
+      return '这条公告当前处于发布状态。'
+    case 'revoked':
+      return '这条公告已撤回，不再处于发布状态。'
+  }
+}
 
 /** 创建卡的标签及摘要格式。 */
 const proposalSpec = {

@@ -7,6 +7,8 @@ import { z } from 'zod'
 import { AppError, CapacityUnavailable, appError, isAppErrorLike } from '#shared/errors'
 import type { RunAttempt } from '#shared/job-attempt'
 
+import { configuredValue } from './runtime-config.ts'
+
 const positive = z.int().positive()
 const scope = z.enum(['imports', 'users', 'dicts', 'audit_logs', 'params', 'login_logs'])
 type Scope = z.infer<typeof scope>
@@ -54,7 +56,13 @@ const testBudget = {
   maxRuns: 4,
 }
 export function deploymentBudget() {
-  const raw = process.env['VERLUMA_TRANSFER_BUDGET']
+  if (
+    process.env.NODE_ENV === 'development' &&
+    ['1', 'true'].includes(process.env.VERLUMA_DEV_LITE ?? '')
+  ) {
+    return undefined
+  }
+  const raw = configuredValue(process.env, 'VERLUMA_TRANSFER_BUDGET')
   if (!raw) {
     return process.env['NODE_ENV'] === 'test' ? budget.parse(testBudget) : undefined
   }
@@ -87,7 +95,7 @@ export const transferPolicy = (kind: Scope) =>
     const config = deploymentBudget()
     if (!config) {
       return appError('INTERNAL_SERVER_ERROR', undefined, {
-        message: '文件任务未启用，请配置 VERLUMA_TRANSFER_BUDGET',
+        message: '文件任务未启用，请配置 transfers.budget',
         why: '缺少文件任务安全预算',
         retryable: false,
       })

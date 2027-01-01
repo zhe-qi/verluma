@@ -29,35 +29,57 @@ import {
 const loadMenuTarget = Effect.fnUntraced(function* (id: string) {
   const actor = yield* CurrentActor
   yield* beginAccessSnapshot
+  // 与行权限诊断一样，在目标所属的只读快照内同时复核查询人，保留请求开始时的范围上限。
+  const current = yield* loadPrincipalFromDb(actor.id, true)
+  if (
+    !current ||
+    current.isDisabled ||
+    current.mustChangePassword ||
+    (!current.twoFactorEnabled && requiresTwoFactor(current, yield* EnvService))
+  ) {
+    return yield* appError('FORBIDDEN', { action: 'user:read' })
+  }
+  const authz = yield* AuthzService
+  for (const action of ['user:read', 'role:read'] as const) {
+    yield* authz.authorize({
+      principal: toAuthzPrincipalSlice(current),
+      action,
+      resource: GLOBAL_RESOURCE,
+    })
+  }
   const row = yield* findUserScopeTargetByIdRepo(id)
   if (!row) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }
-  for (const departmentId of row.departmentIds.length ? row.departmentIds : [null]) {
-    yield* assertDataScopeAccess(actor, ['user:read', 'role:read'], {
-      resourceLabel: '用户',
-      departmentId,
-      ownerId: id,
-    })
+  for (const operator of [actor, current]) {
+    for (const departmentId of row.departmentIds.length ? row.departmentIds : [null]) {
+      yield* assertDataScopeAccess(operator, ['user:read', 'role:read'], {
+        resourceLabel: '用户',
+        departmentId,
+        ownerId: id,
+      })
+    }
   }
-  if (!actor.isSuperAdmin && actor.id !== id) {
+  if (actor.id !== id && (!actor.isSuperAdmin || !current.isSuperAdmin)) {
     // 防越级包含停用但未删除的角色，实际访问判定仅加载当前生效的授权。
     const [detail] = yield* findUserDetailsByIdsRepo([id])
     if (!detail) {
       return yield* appError('NOT_FOUND', { resource: '用户' })
     }
-    yield* assertCanManageTargetUser(
-      actor,
-      {
-        id,
-        departmentId: row.departmentId,
-        isSuperAdmin: detail.user.isSuperAdmin,
-        roles: detail.authorityRoles,
-      },
-      'user:read',
-    )
+    for (const operator of [actor, current]) {
+      yield* assertCanManageTargetUser(
+        operator,
+        {
+          id,
+          departmentId: row.departmentId,
+          isSuperAdmin: detail.user.isSuperAdmin,
+          roles: detail.authorityRoles,
+        },
+        'user:read',
+      )
+    }
   }
-  const target = yield* loadPrincipalFromDb(id, true)
+  const target = id === current.id ? current : yield* loadPrincipalFromDb(id, true)
   if (!target) {
     return yield* appError('NOT_FOUND', { resource: '用户' })
   }

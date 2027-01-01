@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "e0d42e5e-54cc-4211-bf15-6e16997ee13f",
+  "id": "840df878-a0ac-40c1-a933-97b91addcfe5",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -870,6 +870,434 @@
         "n|rel|public.verification",
         "n|type|public.verification",
         "n|rel|public.verification_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_adoptions"
+      ],
+      "writes": [
+        "s|tbl|public.context_adoptions",
+        "n|tbl|public.context_adoptions",
+        "e|tbl|public.context_adoptions",
+        "n|rel|public.context_adoptions",
+        "n|type|public.context_adoptions",
+        "n|rel|public.context_adoptions_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_build_stages"
+      ],
+      "writes": [
+        "s|tbl|public.context_build_stages",
+        "n|tbl|public.context_build_stages",
+        "e|tbl|public.context_build_stages",
+        "n|rel|public.context_build_stages",
+        "n|type|public.context_build_stages",
+        "n|rel|public.context_build_stages_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_builds"
+      ],
+      "writes": [
+        "s|tbl|public.context_builds",
+        "n|tbl|public.context_builds",
+        "e|tbl|public.context_builds",
+        "n|rel|public.context_builds",
+        "n|type|public.context_builds",
+        "n|rel|public.context_builds_pkey",
+        "n|rel|public.context_builds_workspace_id_document_id_actor_id_request_ke_key",
+        "n|rel|public.context_builds_workspace_id_document_id_publish_seq_key",
+        "n|rel|public.context_builds_workspace_id_document_id_publish_seq_id_key",
+        "n|rel|public.context_builds_workspace_id_document_id_revision_id_id_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunk_units"
+      ],
+      "writes": [
+        "s|tbl|public.context_chunk_units",
+        "n|tbl|public.context_chunk_units",
+        "e|tbl|public.context_chunk_units",
+        "n|rel|public.context_chunk_units",
+        "n|type|public.context_chunk_units",
+        "n|rel|public.context_chunk_units_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunks"
+      ],
+      "writes": [
+        "s|tbl|public.context_chunks",
+        "n|tbl|public.context_chunks",
+        "e|tbl|public.context_chunks",
+        "n|rel|public.context_chunks",
+        "n|type|public.context_chunks",
+        "n|rel|public.context_chunks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_collection_targets"
+      ],
+      "writes": [
+        "s|tbl|public.context_collection_targets",
+        "n|tbl|public.context_collection_targets",
+        "e|tbl|public.context_collection_targets",
+        "n|rel|public.context_collection_targets",
+        "n|type|public.context_collection_targets",
+        "n|rel|public.context_collection_targets_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_collections"
+      ],
+      "writes": [
+        "s|tbl|public.context_collections",
+        "n|tbl|public.context_collections",
+        "e|tbl|public.context_collections",
+        "n|rel|public.context_collections",
+        "n|type|public.context_collections",
+        "n|rel|public.context_collections_pkey",
+        "n|rel|public.context_collections_workspace_id_id_audience_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_dependencies"
+      ],
+      "writes": [
+        "s|tbl|public.context_dependencies",
+        "n|tbl|public.context_dependencies",
+        "e|tbl|public.context_dependencies",
+        "n|rel|public.context_dependencies",
+        "n|type|public.context_dependencies",
+        "n|rel|public.context_dependencies_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_document_targets"
+      ],
+      "writes": [
+        "s|tbl|public.context_document_targets",
+        "n|tbl|public.context_document_targets",
+        "e|tbl|public.context_document_targets",
+        "n|rel|public.context_document_targets",
+        "n|type|public.context_document_targets",
+        "n|rel|public.context_document_targets_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_documents"
+      ],
+      "writes": [
+        "s|tbl|public.context_documents",
+        "n|tbl|public.context_documents",
+        "e|tbl|public.context_documents",
+        "n|rel|public.context_documents",
+        "n|type|public.context_documents",
+        "n|rel|public.context_documents_pkey",
+        "n|rel|public.context_documents_workspace_id_id_audience_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_embeddings"
+      ],
+      "writes": [
+        "s|tbl|public.context_embeddings",
+        "n|tbl|public.context_embeddings",
+        "e|tbl|public.context_embeddings",
+        "n|rel|public.context_embeddings",
+        "n|type|public.context_embeddings",
+        "n|rel|public.context_embeddings_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_evidence_units"
+      ],
+      "writes": [
+        "s|tbl|public.context_evidence_units",
+        "n|tbl|public.context_evidence_units",
+        "e|tbl|public.context_evidence_units",
+        "n|rel|public.context_evidence_units",
+        "n|type|public.context_evidence_units",
+        "n|rel|public.context_evidence_units_pkey",
+        "n|rel|public.context_evidence_units_workspace_id_document_id_revision_id_key",
+        "n|rel|public.context_unit_identity"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_index_attempts"
+      ],
+      "writes": [
+        "s|tbl|public.context_index_attempts",
+        "n|tbl|public.context_index_attempts",
+        "e|tbl|public.context_index_attempts",
+        "n|rel|public.context_index_attempts",
+        "n|type|public.context_index_attempts",
+        "n|rel|public.context_index_attempts_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_publications"
+      ],
+      "writes": [
+        "s|tbl|public.context_publications",
+        "n|tbl|public.context_publications",
+        "e|tbl|public.context_publications",
+        "n|rel|public.context_publications",
+        "n|type|public.context_publications",
+        "n|rel|public.context_publications_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_representation_ids"
+      ],
+      "writes": [
+        "s|tbl|public.context_representation_ids",
+        "n|tbl|public.context_representation_ids",
+        "e|tbl|public.context_representation_ids",
+        "n|rel|public.context_representation_ids",
+        "n|type|public.context_representation_ids",
+        "n|rel|public.context_representation_ids_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_representations"
+      ],
+      "writes": [
+        "s|tbl|public.context_representations",
+        "n|tbl|public.context_representations",
+        "e|tbl|public.context_representations",
+        "n|rel|public.context_representations",
+        "n|type|public.context_representations",
+        "n|rel|public.context_representations_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_revisions"
+      ],
+      "writes": [
+        "s|tbl|public.context_revisions",
+        "n|tbl|public.context_revisions",
+        "e|tbl|public.context_revisions",
+        "n|rel|public.context_revisions",
+        "n|type|public.context_revisions",
+        "n|rel|public.context_revisions_pkey",
+        "n|rel|public.context_revisions_workspace_id_document_id_revision_no_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_search_chunks"
+      ],
+      "writes": [
+        "s|tbl|public.context_search_chunks",
+        "n|tbl|public.context_search_chunks",
+        "e|tbl|public.context_search_chunks",
+        "n|rel|public.context_search_chunks",
+        "n|type|public.context_search_chunks",
+        "n|rel|public.context_search_chunks_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_search_groups"
+      ],
+      "writes": [
+        "s|tbl|public.context_search_groups",
+        "n|tbl|public.context_search_groups",
+        "e|tbl|public.context_search_groups",
+        "n|rel|public.context_search_groups",
+        "n|type|public.context_search_groups",
+        "n|rel|public.context_search_groups_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_vector_batches"
+      ],
+      "writes": [
+        "s|tbl|public.context_vector_batches",
+        "n|tbl|public.context_vector_batches",
+        "e|tbl|public.context_vector_batches",
+        "n|rel|public.context_vector_batches",
+        "n|type|public.context_vector_batches",
+        "n|rel|public.context_vector_batches_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_vector_spaces"
+      ],
+      "writes": [
+        "s|tbl|public.context_vector_spaces",
+        "n|tbl|public.context_vector_spaces",
+        "e|tbl|public.context_vector_spaces",
+        "n|rel|public.context_vector_spaces",
+        "n|type|public.context_vector_spaces",
+        "n|rel|public.context_vector_spaces_pkey",
+        "n|rel|public.context_vector_spaces_dimension_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_workspaces"
+      ],
+      "writes": [
+        "s|tbl|public.context_workspaces",
+        "n|tbl|public.context_workspaces",
+        "e|tbl|public.context_workspaces",
+        "n|rel|public.context_workspaces",
+        "n|type|public.context_workspaces",
+        "n|rel|public.context_workspaces_pkey"
       ],
       "reads": [
         "n|sch|public"
@@ -2826,6 +3254,222 @@
         "n|tbl|public.verification",
         "n|sch|public",
         "n|col|public.verification.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_adoptions",
+        "context_adoptions_current_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_adoptions_current_idx",
+        "n|idx|public.context_adoptions_current_idx",
+        "e|idx|public.context_adoptions_current_idx",
+        "n|rel|public.context_adoptions_current_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_adoptions",
+        "n|sch|public",
+        "n|col|public.context_adoptions.workspace_id",
+        "n|col|public.context_adoptions.document_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_chunk_units",
+        "context_chunk_units_unit_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_chunk_units_unit_idx",
+        "n|idx|public.context_chunk_units_unit_idx",
+        "e|idx|public.context_chunk_units_unit_idx",
+        "n|rel|public.context_chunk_units_unit_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_chunk_units",
+        "n|sch|public",
+        "n|col|public.context_chunk_units.workspace_id",
+        "n|col|public.context_chunk_units.unit_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_dependencies",
+        "context_dependencies_revision_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_dependencies_revision_idx",
+        "n|idx|public.context_dependencies_revision_idx",
+        "e|idx|public.context_dependencies_revision_idx",
+        "n|rel|public.context_dependencies_revision_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_dependencies",
+        "n|sch|public",
+        "n|col|public.context_dependencies.workspace_id",
+        "n|col|public.context_dependencies.document_id",
+        "n|col|public.context_dependencies.revision_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_documents",
+        "context_documents_collection_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_documents_collection_idx",
+        "n|idx|public.context_documents_collection_idx",
+        "e|idx|public.context_documents_collection_idx",
+        "n|rel|public.context_documents_collection_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_documents",
+        "n|sch|public",
+        "n|col|public.context_documents.workspace_id",
+        "n|col|public.context_documents.collection_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_embeddings",
+        "context_embeddings_batch_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_embeddings_batch_idx",
+        "n|idx|public.context_embeddings_batch_idx",
+        "e|idx|public.context_embeddings_batch_idx",
+        "n|rel|public.context_embeddings_batch_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_embeddings",
+        "n|sch|public",
+        "n|col|public.context_embeddings.workspace_id",
+        "n|col|public.context_embeddings.space_id",
+        "n|col|public.context_embeddings.batch_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_revisions",
+        "context_revisions_supersedes_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_revisions_supersedes_idx",
+        "n|idx|public.context_revisions_supersedes_idx",
+        "e|idx|public.context_revisions_supersedes_idx",
+        "n|rel|public.context_revisions_supersedes_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.supersedes_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_search_chunks",
+        "context_search_chunks_terms_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_search_chunks_terms_idx",
+        "n|idx|public.context_search_chunks_terms_idx",
+        "e|idx|public.context_search_chunks_terms_idx",
+        "n|rel|public.context_search_chunks_terms_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_search_chunks",
+        "n|sch|public",
+        "n|col|public.context_search_chunks.terms"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_search_chunks",
+        "context_search_chunks_digest_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_search_chunks_digest_idx",
+        "n|idx|public.context_search_chunks_digest_idx",
+        "e|idx|public.context_search_chunks_digest_idx",
+        "n|rel|public.context_search_chunks_digest_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_search_chunks",
+        "n|sch|public",
+        "n|col|public.context_search_chunks.workspace_id",
+        "n|col|public.context_search_chunks.content_sha256",
+        "n|col|public.context_search_chunks.build_id",
+        "n|col|public.context_search_chunks.attempt",
+        "n|col|public.context_search_chunks.ordinal"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_vector_batches",
+        "context_vector_batches_build_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_vector_batches_build_idx",
+        "n|idx|public.context_vector_batches_build_idx",
+        "e|idx|public.context_vector_batches_build_idx",
+        "n|rel|public.context_vector_batches_build_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_vector_batches",
+        "n|sch|public",
+        "n|col|public.context_vector_batches.workspace_id",
+        "n|col|public.context_vector_batches.build_id",
+        "n|col|public.context_vector_batches.attempt",
+        "n|col|public.context_vector_batches.space_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "context_workspaces",
+        "context_workspaces_default_idx"
+      ],
+      "writes": [
+        "s|idx|public.context_workspaces_default_idx",
+        "n|idx|public.context_workspaces_default_idx",
+        "e|idx|public.context_workspaces_default_idx",
+        "n|rel|public.context_workspaces_default_idx"
+      ],
+      "reads": [
+        "n|tbl|public.context_workspaces",
+        "n|sch|public",
+        "n|col|public.context_workspaces.is_default"
       ]
     },
     {
@@ -5750,6 +6394,762 @@
       "statementTarget": [
         "table",
         "public",
+        "context_adoptions"
+      ],
+      "writes": [
+        "s|fk|public.context_adoptions.context_adoptions_workspace_id_document_id_revision_id_fkey",
+        "n|fk|public.context_adoptions.context_adoptions_workspace_id_document_id_revision_id_fkey",
+        "e|fk|public.context_adoptions.context_adoptions_workspace_id_document_id_revision_id_fkey",
+        "n|con|public.context_adoptions.context_adoptions_workspace_id_document_id_revision_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_adoptions",
+        "n|sch|public",
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|col|public.context_adoptions.workspace_id",
+        "n|col|public.context_adoptions.document_id",
+        "n|col|public.context_adoptions.revision_id",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.id",
+        "e|uniqueness|public.context_revisions.document_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_build_stages"
+      ],
+      "writes": [
+        "s|fk|public.context_build_stages.context_build_stages_workspace_id_build_id_fkey",
+        "n|fk|public.context_build_stages.context_build_stages_workspace_id_build_id_fkey",
+        "e|fk|public.context_build_stages.context_build_stages_workspace_id_build_id_fkey",
+        "n|con|public.context_build_stages.context_build_stages_workspace_id_build_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_build_stages",
+        "n|sch|public",
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|col|public.context_build_stages.workspace_id",
+        "n|col|public.context_build_stages.build_id",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.id",
+        "e|uniqueness|public.context_builds.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_builds"
+      ],
+      "writes": [
+        "s|fk|public.context_builds.context_builds_workspace_id_document_id_revision_id_fkey",
+        "n|fk|public.context_builds.context_builds_workspace_id_document_id_revision_id_fkey",
+        "e|fk|public.context_builds.context_builds_workspace_id_document_id_revision_id_fkey",
+        "n|con|public.context_builds.context_builds_workspace_id_document_id_revision_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.document_id",
+        "n|col|public.context_builds.revision_id",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.id",
+        "e|uniqueness|public.context_revisions.document_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunk_units"
+      ],
+      "writes": [
+        "s|fk|public.context_chunk_units.context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey",
+        "n|fk|public.context_chunk_units.context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey",
+        "e|fk|public.context_chunk_units.context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey",
+        "n|con|public.context_chunk_units.context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_chunk_units",
+        "n|sch|public",
+        "n|tbl|public.context_chunks",
+        "n|sch|public",
+        "n|col|public.context_chunk_units.workspace_id",
+        "n|col|public.context_chunk_units.build_id",
+        "n|col|public.context_chunk_units.attempt",
+        "n|col|public.context_chunk_units.ordinal",
+        "n|col|public.context_chunk_units.document_id",
+        "n|col|public.context_chunk_units.revision_id",
+        "n|col|public.context_chunks.workspace_id",
+        "n|col|public.context_chunks.build_id",
+        "n|col|public.context_chunks.attempt",
+        "n|col|public.context_chunks.ordinal",
+        "n|col|public.context_chunks.document_id",
+        "n|col|public.context_chunks.revision_id",
+        "e|uniqueness|public.context_chunks.attempt.build_id.document_id.ordinal.revision_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunk_units"
+      ],
+      "writes": [
+        "s|fk|public.context_chunk_units.context_chunk_units_workspace_id_document_id_revision_id_u_fkey",
+        "n|fk|public.context_chunk_units.context_chunk_units_workspace_id_document_id_revision_id_u_fkey",
+        "e|fk|public.context_chunk_units.context_chunk_units_workspace_id_document_id_revision_id_u_fkey",
+        "n|con|public.context_chunk_units.context_chunk_units_workspace_id_document_id_revision_id_u_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_chunk_units",
+        "n|sch|public",
+        "n|tbl|public.context_evidence_units",
+        "n|sch|public",
+        "n|col|public.context_chunk_units.workspace_id",
+        "n|col|public.context_chunk_units.document_id",
+        "n|col|public.context_chunk_units.revision_id",
+        "n|col|public.context_chunk_units.unit_id",
+        "n|col|public.context_evidence_units.workspace_id",
+        "n|col|public.context_evidence_units.document_id",
+        "n|col|public.context_evidence_units.revision_id",
+        "n|col|public.context_evidence_units.id",
+        "e|uniqueness|public.context_evidence_units.document_id.id.revision_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunks"
+      ],
+      "writes": [
+        "s|fk|public.context_chunks.context_chunks_workspace_id_document_id_revision_id_build__fkey",
+        "n|fk|public.context_chunks.context_chunks_workspace_id_document_id_revision_id_build__fkey",
+        "e|fk|public.context_chunks.context_chunks_workspace_id_document_id_revision_id_build__fkey",
+        "n|con|public.context_chunks.context_chunks_workspace_id_document_id_revision_id_build__fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_chunks",
+        "n|sch|public",
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|col|public.context_chunks.workspace_id",
+        "n|col|public.context_chunks.document_id",
+        "n|col|public.context_chunks.revision_id",
+        "n|col|public.context_chunks.build_id",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.document_id",
+        "n|col|public.context_builds.revision_id",
+        "n|col|public.context_builds.id",
+        "e|uniqueness|public.context_builds.document_id.id.revision_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_chunks"
+      ],
+      "writes": [
+        "s|fk|public.context_chunks.context_chunks_workspace_id_build_id_attempt_fkey",
+        "n|fk|public.context_chunks.context_chunks_workspace_id_build_id_attempt_fkey",
+        "e|fk|public.context_chunks.context_chunks_workspace_id_build_id_attempt_fkey",
+        "n|con|public.context_chunks.context_chunks_workspace_id_build_id_attempt_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_chunks",
+        "n|sch|public",
+        "n|tbl|public.context_index_attempts",
+        "n|sch|public",
+        "n|col|public.context_chunks.workspace_id",
+        "n|col|public.context_chunks.build_id",
+        "n|col|public.context_chunks.attempt",
+        "n|col|public.context_index_attempts.workspace_id",
+        "n|col|public.context_index_attempts.build_id",
+        "n|col|public.context_index_attempts.attempt",
+        "e|uniqueness|public.context_index_attempts.attempt.build_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_collection_targets"
+      ],
+      "writes": [
+        "s|fk|public.context_collection_targets.context_collection_targets_workspace_id_collection_id_audi_fkey",
+        "n|fk|public.context_collection_targets.context_collection_targets_workspace_id_collection_id_audi_fkey",
+        "e|fk|public.context_collection_targets.context_collection_targets_workspace_id_collection_id_audi_fkey",
+        "n|con|public.context_collection_targets.context_collection_targets_workspace_id_collection_id_audi_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_collection_targets",
+        "n|sch|public",
+        "n|tbl|public.context_collections",
+        "n|sch|public",
+        "n|col|public.context_collection_targets.workspace_id",
+        "n|col|public.context_collection_targets.collection_id",
+        "n|col|public.context_collection_targets.audience",
+        "n|col|public.context_collections.workspace_id",
+        "n|col|public.context_collections.id",
+        "n|col|public.context_collections.audience",
+        "e|uniqueness|public.context_collections.audience.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_collections"
+      ],
+      "writes": [
+        "s|fk|public.context_collections.context_collections_workspace_id_fkey",
+        "n|fk|public.context_collections.context_collections_workspace_id_fkey",
+        "e|fk|public.context_collections.context_collections_workspace_id_fkey",
+        "n|con|public.context_collections.context_collections_workspace_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_collections",
+        "n|sch|public",
+        "n|tbl|public.context_workspaces",
+        "n|sch|public",
+        "n|col|public.context_collections.workspace_id",
+        "n|col|public.context_workspaces.id",
+        "e|uniqueness|public.context_workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_dependencies"
+      ],
+      "writes": [
+        "s|fk|public.context_dependencies.context_dependencies_workspace_id_representation_id_fkey",
+        "n|fk|public.context_dependencies.context_dependencies_workspace_id_representation_id_fkey",
+        "e|fk|public.context_dependencies.context_dependencies_workspace_id_representation_id_fkey",
+        "n|con|public.context_dependencies.context_dependencies_workspace_id_representation_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_dependencies",
+        "n|sch|public",
+        "n|tbl|public.context_representations",
+        "n|sch|public",
+        "n|col|public.context_dependencies.workspace_id",
+        "n|col|public.context_dependencies.representation_id",
+        "n|col|public.context_representations.workspace_id",
+        "n|col|public.context_representations.id",
+        "e|uniqueness|public.context_representations.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_dependencies"
+      ],
+      "writes": [
+        "s|fk|public.context_dependencies.context_dependencies_workspace_id_document_id_revision_id__fkey",
+        "n|fk|public.context_dependencies.context_dependencies_workspace_id_document_id_revision_id__fkey",
+        "e|fk|public.context_dependencies.context_dependencies_workspace_id_document_id_revision_id__fkey",
+        "n|con|public.context_dependencies.context_dependencies_workspace_id_document_id_revision_id__fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_dependencies",
+        "n|sch|public",
+        "n|tbl|public.context_evidence_units",
+        "n|sch|public",
+        "n|col|public.context_dependencies.workspace_id",
+        "n|col|public.context_dependencies.document_id",
+        "n|col|public.context_dependencies.revision_id",
+        "n|col|public.context_dependencies.unit_id",
+        "n|col|public.context_evidence_units.workspace_id",
+        "n|col|public.context_evidence_units.document_id",
+        "n|col|public.context_evidence_units.revision_id",
+        "n|col|public.context_evidence_units.id",
+        "e|uniqueness|public.context_evidence_units.document_id.id.revision_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_document_targets"
+      ],
+      "writes": [
+        "s|fk|public.context_document_targets.context_document_targets_workspace_id_document_id_audience_fkey",
+        "n|fk|public.context_document_targets.context_document_targets_workspace_id_document_id_audience_fkey",
+        "e|fk|public.context_document_targets.context_document_targets_workspace_id_document_id_audience_fkey",
+        "n|con|public.context_document_targets.context_document_targets_workspace_id_document_id_audience_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_document_targets",
+        "n|sch|public",
+        "n|tbl|public.context_documents",
+        "n|sch|public",
+        "n|col|public.context_document_targets.workspace_id",
+        "n|col|public.context_document_targets.document_id",
+        "n|col|public.context_document_targets.audience",
+        "n|col|public.context_documents.workspace_id",
+        "n|col|public.context_documents.id",
+        "n|col|public.context_documents.audience",
+        "e|uniqueness|public.context_documents.audience.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_documents"
+      ],
+      "writes": [
+        "s|fk|public.context_documents.context_documents_workspace_id_collection_id_fkey",
+        "n|fk|public.context_documents.context_documents_workspace_id_collection_id_fkey",
+        "e|fk|public.context_documents.context_documents_workspace_id_collection_id_fkey",
+        "n|con|public.context_documents.context_documents_workspace_id_collection_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_documents",
+        "n|sch|public",
+        "n|tbl|public.context_collections",
+        "n|sch|public",
+        "n|col|public.context_documents.workspace_id",
+        "n|col|public.context_documents.collection_id",
+        "n|col|public.context_collections.workspace_id",
+        "n|col|public.context_collections.id",
+        "e|uniqueness|public.context_collections.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_embeddings"
+      ],
+      "writes": [
+        "s|fk|public.context_embeddings.context_embeddings_space_fkey",
+        "n|fk|public.context_embeddings.context_embeddings_space_fkey",
+        "e|fk|public.context_embeddings.context_embeddings_space_fkey",
+        "n|con|public.context_embeddings.context_embeddings_space_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_embeddings",
+        "n|sch|public",
+        "n|tbl|public.context_vector_spaces",
+        "n|sch|public",
+        "n|col|public.context_embeddings.workspace_id",
+        "n|col|public.context_embeddings.space_id",
+        "n|col|public.context_embeddings.dimensions",
+        "n|col|public.context_vector_spaces.workspace_id",
+        "n|col|public.context_vector_spaces.space_id",
+        "n|col|public.context_vector_spaces.dimensions",
+        "e|uniqueness|public.context_vector_spaces.dimensions.space_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_embeddings"
+      ],
+      "writes": [
+        "s|fk|public.context_embeddings.context_embeddings_batch_fkey",
+        "n|fk|public.context_embeddings.context_embeddings_batch_fkey",
+        "e|fk|public.context_embeddings.context_embeddings_batch_fkey",
+        "n|con|public.context_embeddings.context_embeddings_batch_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_embeddings",
+        "n|sch|public",
+        "n|tbl|public.context_vector_batches",
+        "n|sch|public",
+        "n|col|public.context_embeddings.workspace_id",
+        "n|col|public.context_embeddings.space_id",
+        "n|col|public.context_embeddings.batch_id",
+        "n|col|public.context_vector_batches.workspace_id",
+        "n|col|public.context_vector_batches.space_id",
+        "n|col|public.context_vector_batches.id",
+        "e|uniqueness|public.context_vector_batches.id.space_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_evidence_units"
+      ],
+      "writes": [
+        "s|fk|public.context_evidence_units.context_evidence_units_workspace_id_document_id_revision_i_fkey",
+        "n|fk|public.context_evidence_units.context_evidence_units_workspace_id_document_id_revision_i_fkey",
+        "e|fk|public.context_evidence_units.context_evidence_units_workspace_id_document_id_revision_i_fkey",
+        "n|con|public.context_evidence_units.context_evidence_units_workspace_id_document_id_revision_i_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_evidence_units",
+        "n|sch|public",
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|col|public.context_evidence_units.workspace_id",
+        "n|col|public.context_evidence_units.document_id",
+        "n|col|public.context_evidence_units.revision_id",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.id",
+        "e|uniqueness|public.context_revisions.document_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_index_attempts"
+      ],
+      "writes": [
+        "s|fk|public.context_index_attempts.context_index_attempts_workspace_id_build_id_fkey",
+        "n|fk|public.context_index_attempts.context_index_attempts_workspace_id_build_id_fkey",
+        "e|fk|public.context_index_attempts.context_index_attempts_workspace_id_build_id_fkey",
+        "n|con|public.context_index_attempts.context_index_attempts_workspace_id_build_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_index_attempts",
+        "n|sch|public",
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|col|public.context_index_attempts.workspace_id",
+        "n|col|public.context_index_attempts.build_id",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.id",
+        "e|uniqueness|public.context_builds.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_publications"
+      ],
+      "writes": [
+        "s|fk|public.context_publications.context_publications_workspace_id_document_id_publish_seq__fkey",
+        "n|fk|public.context_publications.context_publications_workspace_id_document_id_publish_seq__fkey",
+        "e|fk|public.context_publications.context_publications_workspace_id_document_id_publish_seq__fkey",
+        "n|con|public.context_publications.context_publications_workspace_id_document_id_publish_seq__fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_publications",
+        "n|sch|public",
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|col|public.context_publications.workspace_id",
+        "n|col|public.context_publications.document_id",
+        "n|col|public.context_publications.publish_seq",
+        "n|col|public.context_publications.desired_build_id",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.document_id",
+        "n|col|public.context_builds.publish_seq",
+        "n|col|public.context_builds.id",
+        "e|uniqueness|public.context_builds.document_id.id.publish_seq.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_publications"
+      ],
+      "writes": [
+        "s|fk|public.context_publications.context_publications_workspace_id_document_id_active_seq_a_fkey",
+        "n|fk|public.context_publications.context_publications_workspace_id_document_id_active_seq_a_fkey",
+        "e|fk|public.context_publications.context_publications_workspace_id_document_id_active_seq_a_fkey",
+        "n|con|public.context_publications.context_publications_workspace_id_document_id_active_seq_a_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_publications",
+        "n|sch|public",
+        "n|tbl|public.context_builds",
+        "n|sch|public",
+        "n|col|public.context_publications.workspace_id",
+        "n|col|public.context_publications.document_id",
+        "n|col|public.context_publications.active_seq",
+        "n|col|public.context_publications.active_build_id",
+        "n|col|public.context_builds.workspace_id",
+        "n|col|public.context_builds.document_id",
+        "n|col|public.context_builds.publish_seq",
+        "n|col|public.context_builds.id",
+        "e|uniqueness|public.context_builds.document_id.id.publish_seq.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_representations"
+      ],
+      "writes": [
+        "s|fk|public.context_representations.context_representations_workspace_id_id_fkey",
+        "n|fk|public.context_representations.context_representations_workspace_id_id_fkey",
+        "e|fk|public.context_representations.context_representations_workspace_id_id_fkey",
+        "n|con|public.context_representations.context_representations_workspace_id_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_representations",
+        "n|sch|public",
+        "n|tbl|public.context_representation_ids",
+        "n|sch|public",
+        "n|col|public.context_representations.workspace_id",
+        "n|col|public.context_representations.id",
+        "n|col|public.context_representation_ids.workspace_id",
+        "n|col|public.context_representation_ids.id",
+        "e|uniqueness|public.context_representation_ids.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_revisions"
+      ],
+      "writes": [
+        "s|fk|public.context_revisions.context_revisions_workspace_id_document_id_fkey",
+        "n|fk|public.context_revisions.context_revisions_workspace_id_document_id_fkey",
+        "e|fk|public.context_revisions.context_revisions_workspace_id_document_id_fkey",
+        "n|con|public.context_revisions.context_revisions_workspace_id_document_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|tbl|public.context_documents",
+        "n|sch|public",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_documents.workspace_id",
+        "n|col|public.context_documents.id",
+        "e|uniqueness|public.context_documents.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_revisions"
+      ],
+      "writes": [
+        "s|fk|public.context_revisions.context_revisions_workspace_id_document_id_supersedes_id_fkey",
+        "n|fk|public.context_revisions.context_revisions_workspace_id_document_id_supersedes_id_fkey",
+        "e|fk|public.context_revisions.context_revisions_workspace_id_document_id_supersedes_id_fkey",
+        "n|con|public.context_revisions.context_revisions_workspace_id_document_id_supersedes_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|tbl|public.context_revisions",
+        "n|sch|public",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.supersedes_id",
+        "n|col|public.context_revisions.workspace_id",
+        "n|col|public.context_revisions.document_id",
+        "n|col|public.context_revisions.id",
+        "e|uniqueness|public.context_revisions.document_id.id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_search_chunks"
+      ],
+      "writes": [
+        "s|fk|public.context_search_chunks.context_search_chunks_group_fkey",
+        "n|fk|public.context_search_chunks.context_search_chunks_group_fkey",
+        "e|fk|public.context_search_chunks.context_search_chunks_group_fkey",
+        "n|con|public.context_search_chunks.context_search_chunks_group_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_search_chunks",
+        "n|sch|public",
+        "n|tbl|public.context_search_groups",
+        "n|sch|public",
+        "n|col|public.context_search_chunks.workspace_id",
+        "n|col|public.context_search_chunks.build_id",
+        "n|col|public.context_search_chunks.attempt",
+        "n|col|public.context_search_groups.workspace_id",
+        "n|col|public.context_search_groups.build_id",
+        "n|col|public.context_search_groups.attempt",
+        "e|uniqueness|public.context_search_groups.attempt.build_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_search_chunks"
+      ],
+      "writes": [
+        "s|fk|public.context_search_chunks.context_search_chunks_source_fkey",
+        "n|fk|public.context_search_chunks.context_search_chunks_source_fkey",
+        "e|fk|public.context_search_chunks.context_search_chunks_source_fkey",
+        "n|con|public.context_search_chunks.context_search_chunks_source_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_search_chunks",
+        "n|sch|public",
+        "n|tbl|public.context_chunks",
+        "n|sch|public",
+        "n|col|public.context_search_chunks.workspace_id",
+        "n|col|public.context_search_chunks.build_id",
+        "n|col|public.context_search_chunks.attempt",
+        "n|col|public.context_search_chunks.ordinal",
+        "n|col|public.context_search_chunks.document_id",
+        "n|col|public.context_search_chunks.revision_id",
+        "n|col|public.context_chunks.workspace_id",
+        "n|col|public.context_chunks.build_id",
+        "n|col|public.context_chunks.attempt",
+        "n|col|public.context_chunks.ordinal",
+        "n|col|public.context_chunks.document_id",
+        "n|col|public.context_chunks.revision_id",
+        "e|uniqueness|public.context_chunks.attempt.build_id.document_id.ordinal.revision_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_search_groups"
+      ],
+      "writes": [
+        "s|fk|public.context_search_groups.context_search_groups_attempt_fkey",
+        "n|fk|public.context_search_groups.context_search_groups_attempt_fkey",
+        "e|fk|public.context_search_groups.context_search_groups_attempt_fkey",
+        "n|con|public.context_search_groups.context_search_groups_attempt_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_search_groups",
+        "n|sch|public",
+        "n|tbl|public.context_index_attempts",
+        "n|sch|public",
+        "n|col|public.context_search_groups.workspace_id",
+        "n|col|public.context_search_groups.build_id",
+        "n|col|public.context_search_groups.attempt",
+        "n|col|public.context_index_attempts.workspace_id",
+        "n|col|public.context_index_attempts.build_id",
+        "n|col|public.context_index_attempts.attempt",
+        "e|uniqueness|public.context_index_attempts.attempt.build_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_vector_batches"
+      ],
+      "writes": [
+        "s|fk|public.context_vector_batches.context_vector_batches_space_fkey",
+        "n|fk|public.context_vector_batches.context_vector_batches_space_fkey",
+        "e|fk|public.context_vector_batches.context_vector_batches_space_fkey",
+        "n|con|public.context_vector_batches.context_vector_batches_space_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_vector_batches",
+        "n|sch|public",
+        "n|tbl|public.context_vector_spaces",
+        "n|sch|public",
+        "n|col|public.context_vector_batches.workspace_id",
+        "n|col|public.context_vector_batches.space_id",
+        "n|col|public.context_vector_spaces.workspace_id",
+        "n|col|public.context_vector_spaces.space_id",
+        "e|uniqueness|public.context_vector_spaces.space_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_vector_batches"
+      ],
+      "writes": [
+        "s|fk|public.context_vector_batches.context_vector_batches_attempt_fkey",
+        "n|fk|public.context_vector_batches.context_vector_batches_attempt_fkey",
+        "e|fk|public.context_vector_batches.context_vector_batches_attempt_fkey",
+        "n|con|public.context_vector_batches.context_vector_batches_attempt_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_vector_batches",
+        "n|sch|public",
+        "n|tbl|public.context_index_attempts",
+        "n|sch|public",
+        "n|col|public.context_vector_batches.workspace_id",
+        "n|col|public.context_vector_batches.build_id",
+        "n|col|public.context_vector_batches.attempt",
+        "n|col|public.context_index_attempts.workspace_id",
+        "n|col|public.context_index_attempts.build_id",
+        "n|col|public.context_index_attempts.attempt",
+        "e|uniqueness|public.context_index_attempts.attempt.build_id.workspace_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "context_vector_spaces"
+      ],
+      "writes": [
+        "s|fk|public.context_vector_spaces.context_vector_spaces_workspace_fkey",
+        "n|fk|public.context_vector_spaces.context_vector_spaces_workspace_fkey",
+        "e|fk|public.context_vector_spaces.context_vector_spaces_workspace_fkey",
+        "n|con|public.context_vector_spaces.context_vector_spaces_workspace_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.context_vector_spaces",
+        "n|sch|public",
+        "n|tbl|public.context_workspaces",
+        "n|sch|public",
+        "n|col|public.context_vector_spaces.workspace_id",
+        "n|col|public.context_workspaces.id",
+        "e|uniqueness|public.context_workspaces.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "workbench_selections"
       ],
       "writes": [
@@ -6812,6 +8212,24 @@
       ]
     },
     {
+      "statementType": "create_view",
+      "statementTarget": [
+        "view",
+        "public",
+        "context_ready_builds"
+      ],
+      "writes": [
+        "s|view|public.context_ready_builds",
+        "n|view|public.context_ready_builds",
+        "e|view|public.context_ready_builds",
+        "n|rel|public.context_ready_builds",
+        "n|type|public.context_ready_builds"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
       "statementType": "create_policy",
       "statementTarget": [
         "table",
@@ -7026,6 +8444,138 @@
     {
       "schema": "public",
       "name": "verification",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_adoptions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_build_stages",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_builds",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_chunk_units",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_chunks",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_collection_targets",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_collections",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_dependencies",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_document_targets",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_documents",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_embeddings",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_evidence_units",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_index_attempts",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_publications",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_representation_ids",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_representations",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_revisions",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_search_chunks",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_search_groups",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_vector_batches",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_vector_spaces",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "context_workspaces",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -10567,6 +12117,2089 @@
       "notNull": true,
       "dimensions": 0,
       "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "accepted_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "replaced_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "stage",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'pending'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "lease_until",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "failure_kind",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "result_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "target",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": {
+        "as": "CASE WHEN attempt > 0 THEN\n    workspace_id::text || '/' || build_id::text || '/' || stage || '/' || attempt::text END",
+        "type": "stored"
+      },
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "publish_seq",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "actor_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "request_key",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "request_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "parser_version",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "splitter_version",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "config_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "released_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "ordinal",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "unit_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "ordinal",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "content",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "anchor",
+      "type": "context_span",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "content_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "collection_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "audience",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "target_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "owner_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "classification",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "egress_policy_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'local'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "audience",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "policy_epoch",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "representation_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "unit_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "audience",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "target_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "collection_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "owner_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "department_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "classification",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "egress_policy_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'local'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "audience",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'inherit'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "enabled",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "policy_epoch",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "space_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "content_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "dimensions",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "batch_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "embedding",
+      "type": "real",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "anchor",
+      "type": "context_span",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "exceptions",
+      "type": "context_span",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "heading_path",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": "'{}'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "exceptions_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "desired_build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "publish_seq",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "active_build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "active_seq",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representation_ids",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representation_ids",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "unit_ids",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "policy_version",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "content",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "tier",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'summary'",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "content_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "retired_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "revision_no",
+      "type": "bigint",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "supersedes_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "title",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "body",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "content_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "valid_from",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "valid_to",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "recorded_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "revoked_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "source_bytes",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "source_map",
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "ordinal",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "document_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "revision_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "content_sha256",
+      "type": "bytea",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "terms",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 1,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "format",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "chunk_count",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "indexed_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "space_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "build_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "attempt",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "status",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "size",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "started_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "lease_until",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "finished_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "tokens",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "elapsed_ms",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "truncated",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "cost_cny",
+      "type": "numeric(20,8)",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "workspace_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "space_id",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "provider",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "model",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "version",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "dimensions",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "normalization",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "uuidv7()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "name",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "is_default",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "false",
       "generated": null,
       "identity": null,
       "entityType": "columns"
@@ -18044,6 +21677,318 @@
     },
     {
       "schema": "public",
+      "table": "context_adoptions",
+      "name": "context_adoptions_current_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "document_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "(\"replaced_at\" is null)",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "context_chunk_units_unit_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "unit_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "context_dependencies_revision_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "document_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "revision_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_collection_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "collection_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_batch_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "space_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "batch_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_supersedes_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "document_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "supersedes_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "(\"supersedes_id\" is not null)",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_terms_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "terms",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "gin",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_digest_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "content_sha256",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "build_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "ordinal",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "context_vector_batches_build_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "workspace_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "build_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "attempt",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "space_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "context_workspaces_default_idx",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "is_default",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"is_default\"",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "workbench_versions",
       "name": "workbench_versions_history_idx",
       "nameExplicit": true,
@@ -21042,6 +24987,594 @@
     },
     {
       "schema": "public",
+      "table": "context_adoptions",
+      "name": "context_adoptions_workspace_id_document_id_revision_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_revisions",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_workspace_id_build_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_builds",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_workspace_id_document_id_revision_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_revisions",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "document_id",
+        "revision_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_chunks",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "document_id",
+        "revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "context_chunk_units_workspace_id_document_id_revision_id_u_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "unit_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_evidence_units",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "context_chunks_workspace_id_document_id_revision_id_build__fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "build_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_builds",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "context_chunks_workspace_id_build_id_attempt_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_index_attempts",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "context_collection_targets_workspace_id_collection_id_audi_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "collection_id",
+        "audience"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_collections",
+      "columnsTo": [
+        "workspace_id",
+        "id",
+        "audience"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_workspace_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "context_dependencies_workspace_id_representation_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "representation_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_representations",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "context_dependencies_workspace_id_document_id_revision_id__fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "unit_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_evidence_units",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "context_document_targets_workspace_id_document_id_audience_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "audience"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_documents",
+      "columnsTo": [
+        "workspace_id",
+        "id",
+        "audience"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_workspace_id_collection_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "collection_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_collections",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_space_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "space_id",
+        "dimensions"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_vector_spaces",
+      "columnsTo": [
+        "workspace_id",
+        "space_id",
+        "dimensions"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_batch_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "space_id",
+        "batch_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_vector_batches",
+      "columnsTo": [
+        "workspace_id",
+        "space_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "context_evidence_units_workspace_id_document_id_revision_i_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_revisions",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "context_index_attempts_workspace_id_build_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_builds",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "context_publications_workspace_id_document_id_publish_seq__fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "publish_seq",
+        "desired_build_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_builds",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "publish_seq",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "context_publications_workspace_id_document_id_active_seq_a_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "active_seq",
+        "active_build_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_builds",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "publish_seq",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_workspace_id_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_representation_ids",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_workspace_id_document_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_documents",
+      "columnsTo": [
+        "workspace_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_workspace_id_document_id_supersedes_id_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "supersedes_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_revisions",
+      "columnsTo": [
+        "workspace_id",
+        "document_id",
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_group_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_search_groups",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_source_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "document_id",
+        "revision_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_chunks",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "document_id",
+        "revision_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "context_search_groups_attempt_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_index_attempts",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "context_vector_batches_space_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "space_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_vector_spaces",
+      "columnsTo": [
+        "workspace_id",
+        "space_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "context_vector_batches_attempt_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_index_attempts",
+      "columnsTo": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "context_vector_spaces_workspace_fkey",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "context_workspaces",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "workbench_selections",
       "name": "workbench_selections_user_id_user_id_fkey",
       "nameExplicit": false,
@@ -21876,6 +26409,257 @@
     },
     {
       "schema": "public",
+      "table": "context_adoptions",
+      "name": "context_adoptions_pkey",
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "accepted_at"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "stage"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunk_units",
+      "name": "context_chunk_units_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "unit_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "context_chunks_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal",
+        "document_id",
+        "revision_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "context_collection_targets_pkey",
+      "columns": [
+        "workspace_id",
+        "collection_id",
+        "target_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_dependencies",
+      "name": "context_dependencies_pkey",
+      "columns": [
+        "workspace_id",
+        "representation_id",
+        "unit_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "context_document_targets_pkey",
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "target_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_pkey",
+      "columns": [
+        "workspace_id",
+        "space_id",
+        "content_sha256"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "context_evidence_units_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "context_index_attempts_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "context_publications_pkey",
+      "columns": [
+        "workspace_id",
+        "document_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representation_ids",
+      "name": "context_representation_ids_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_pkey",
+      "columns": [
+        "workspace_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_pkey",
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt",
+        "ordinal"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "context_search_groups_pkey",
+      "columns": [
+        "workspace_id",
+        "build_id",
+        "attempt"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "context_vector_batches_pkey",
+      "columns": [
+        "workspace_id",
+        "space_id",
+        "id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "context_vector_spaces_pkey",
+      "columns": [
+        "workspace_id",
+        "space_id"
+      ],
+      "nameExplicit": true,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "department_leaders",
       "name": "department_leaders_pk",
       "columns": [
@@ -22135,6 +26919,16 @@
       "schema": "public",
       "table": "verification",
       "name": "verification_pkey",
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "context_workspaces_pkey",
       "columns": [
         "id"
       ],
@@ -22625,6 +27419,142 @@
     },
     {
       "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_workspace_id_document_id_actor_id_request_ke_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "actor_id",
+        "request_key"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_workspace_id_document_id_publish_seq_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "publish_seq"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_workspace_id_document_id_publish_seq_id_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "publish_seq",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_workspace_id_document_id_revision_id_id_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_workspace_id_id_audience_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "id",
+        "audience"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_workspace_id_id_audience_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "id",
+        "audience"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "context_evidence_units_workspace_id_document_id_revision_id_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "id"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_evidence_units",
+      "name": "context_unit_identity",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_id",
+        "anchor",
+        "exceptions_sha256"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_workspace_id_document_id_revision_no_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "document_id",
+        "revision_no"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "context_vector_spaces_dimension_key",
+      "nameExplicit": true,
+      "columns": [
+        "workspace_id",
+        "space_id",
+        "dimensions"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "workbench_versions",
       "name": "workbench_versions_request_uq",
       "nameExplicit": true,
@@ -22882,6 +27812,370 @@
     },
     {
       "schema": "public",
+      "table": "context_adoptions",
+      "name": "context_adoptions_accepted_at_check",
+      "value": "isfinite(\"accepted_at\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_adoptions",
+      "name": "context_adoptions_check",
+      "value": "isfinite(\"replaced_at\") AND \"accepted_at\"<\"replaced_at\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_stage_check",
+      "value": "\"stage\" IN ('parse','index')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_status_check",
+      "value": "\"status\" IN ('pending','running','retryable','failed','done')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_attempt_check",
+      "value": "\"attempt\">=0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_lease_until_check",
+      "value": "isfinite(\"lease_until\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_failure_kind_check",
+      "value": "\"failure_kind\"<>''",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_result_sha256_check",
+      "value": "octet_length(\"result_sha256\")=32",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_check",
+      "value": "(\"status\"='pending') = (\"attempt\"=0)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_check1",
+      "value": "(\"status\"='running') = (\"lease_until\" IS NOT NULL)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_check2",
+      "value": "(\"status\" IN ('retryable','failed')) = (\"failure_kind\" IS NOT NULL)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_build_stages",
+      "name": "context_build_stages_check3",
+      "value": "(\"status\"='done') = (\"result_sha256\" IS NOT NULL)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_publish_seq_check",
+      "value": "\"publish_seq\">0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_request_key_check",
+      "value": "context_nonblank(\"request_key\") AND length(\"request_key\") BETWEEN 1 AND 200",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_request_sha256_check",
+      "value": "octet_length(\"request_sha256\")=32",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_parser_version_check",
+      "value": "context_nonblank(\"parser_version\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_splitter_version_check",
+      "value": "context_nonblank(\"splitter_version\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_builds",
+      "name": "context_builds_config_sha256_check",
+      "value": "octet_length(\"config_sha256\")=32",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_chunks",
+      "name": "context_chunks_ordinal_check",
+      "value": "\"ordinal\">=0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collection_targets",
+      "name": "context_collection_targets_audience_check",
+      "value": "\"audience\" IN ('roles','departments')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_name_check",
+      "value": "context_nonblank(\"name\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_classification_check",
+      "value": "context_nonblank(\"classification\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_egress_policy_id_check",
+      "value": "context_nonblank(\"egress_policy_id\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_collections",
+      "name": "context_collections_audience_check",
+      "value": "\"audience\" IN ('all','roles','departments')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_document_targets",
+      "name": "context_document_targets_audience_check",
+      "value": "\"audience\" IN ('roles','departments')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_classification_check",
+      "value": "context_nonblank(\"classification\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_egress_policy_id_check",
+      "value": "context_nonblank(\"egress_policy_id\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_documents",
+      "name": "context_documents_audience_check",
+      "value": "\"audience\" IN ('inherit','roles','departments')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_digest_check",
+      "value": "octet_length(\"content_sha256\")=32",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_embeddings",
+      "name": "context_embeddings_vector_check",
+      "value": "\"embedding\" IS NULL OR (\n      cardinality(\"embedding\")=\"dimensions\" AND array_ndims(\"embedding\")=1\n      AND array_lower(\"embedding\",1)=1 AND array_position(\"embedding\",NULL) IS NULL\n      AND 1.00001>=ALL(\"embedding\") AND -1.00001<=ALL(\"embedding\")\n      AND NOT (0=ALL(\"embedding\")))",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_index_attempts",
+      "name": "context_index_attempts_attempt_check",
+      "value": "\"attempt\">0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_publications",
+      "name": "context_publications_check",
+      "value": "(\"active_build_id\" IS NULL) = (\"active_seq\" IS NULL) AND \"active_seq\"<=\"publish_seq\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_unit_ids_check",
+      "value": "cardinality(\"unit_ids\")>0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_policy_version_check",
+      "value": "context_nonblank(\"policy_version\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_content_check",
+      "value": "context_nonblank(\"content\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_tier_check",
+      "value": "\"tier\"='summary'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_representations",
+      "name": "context_representations_retired_at_check",
+      "value": "isfinite(\"retired_at\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_revision_no_check",
+      "value": "\"revision_no\">0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_title_check",
+      "value": "context_nonblank(\"title\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_body_check",
+      "value": "\"body\"<>''",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_source_check",
+      "value": "(\"source_bytes\" IS NULL AND \"source_map\" IS NULL) OR\n        (\"source_bytes\" IS NOT NULL AND octet_length(\"source_bytes\") BETWEEN 1 AND 16777216\n          AND \"source_map\" IS NOT NULL AND jsonb_typeof(\"source_map\")='object')",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_valid_from_check",
+      "value": "isfinite(\"valid_from\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_valid_to_check",
+      "value": "isfinite(\"valid_to\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_recorded_at_check",
+      "value": "isfinite(\"recorded_at\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_check",
+      "value": "isfinite(\"revoked_at\") AND \"revoked_at\">=\"recorded_at\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_revisions",
+      "name": "context_revisions_check1",
+      "value": "\"valid_from\"<\"valid_to\"",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_chunks",
+      "name": "context_search_chunks_digest_check",
+      "value": "octet_length(\"content_sha256\")=32",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "context_search_groups_count_check",
+      "value": "\"chunk_count\">0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_search_groups",
+      "name": "context_search_groups_format_check",
+      "value": "length(\"format\") BETWEEN 1 AND 100",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_batches",
+      "name": "context_vector_batches_state_check",
+      "value": "\"status\" IN ('claimed','dispatched','ready','failed','uncertain','discarded')\n      AND \"size\" BETWEEN 1 AND 64 AND \"lease_until\">\"started_at\"\n      AND (\"finished_at\" IS NULL)=(\"status\" IN ('claimed','dispatched'))\n      AND (\"status\"<>'ready' OR num_nonnulls(\"tokens\",\"elapsed_ms\",\"truncated\",\"cost_cny\")=4)\n      AND \"tokens\">=0 AND \"elapsed_ms\">=0 AND \"truncated\" BETWEEN 0 AND \"size\" AND \"cost_cny\">=0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_vector_spaces",
+      "name": "context_vector_spaces_identity_check",
+      "value": "\"space_id\" ~ '^[a-f0-9]{64}$'\n      AND length(\"provider\") BETWEEN 1 AND 80 AND length(\"model\") BETWEEN 1 AND 200\n      AND length(\"version\") BETWEEN 1 AND 200 AND \"dimensions\" BETWEEN 1 AND 2000\n      AND \"normalization\"='l2'",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "context_workspaces",
+      "name": "context_workspaces_name_check",
+      "value": "context_nonblank(\"name\")",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
       "table": "workbench_selections",
       "name": "workbench_selections_revision",
       "value": "\"revision\" > 0",
@@ -23113,6 +28407,39 @@
       "using": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
       "withCheck": "tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)",
       "entityType": "policies"
+    },
+    {
+      "schema": "public",
+      "name": "context_ready_builds",
+      "definition": "select \"b\".\"workspace_id\", \"b\".\"document_id\", \"b\".\"revision_id\", \"b\".\"id\", \"b\".\"publish_seq\", \"i\".\"attempt\", \"i\".\"target\", \"i\".\"result_sha256\" from \"context_builds\" \"b\" inner join \"context_build_stages\" \"s\" on (\"s\".\"workspace_id\",\"s\".\"build_id\")=(\"b\".\"workspace_id\",\"b\".\"id\") inner join \"context_build_stages\" \"i\" on (\"i\".\"workspace_id\",\"i\".\"build_id\")=(\"b\".\"workspace_id\",\"b\".\"id\") inner join \"context_index_attempts\" \"a\" on (\"a\".\"workspace_id\",\"a\".\"build_id\",\"a\".\"attempt\")=(\"i\".\"workspace_id\",\"i\".\"build_id\",\"i\".\"attempt\") where \"s\".\"stage\"='parse' AND \"s\".\"status\"='done' AND \"i\".\"stage\"='index' AND \"i\".\"status\"='done'",
+      "with": {
+        "checkOption": null,
+        "securityBarrier": null,
+        "securityInvoker": true,
+        "autovacuumEnabled": null,
+        "autovacuumFreezeMaxAge": null,
+        "autovacuumFreezeMinAge": null,
+        "autovacuumFreezeTableAge": null,
+        "autovacuumMultixactFreezeMaxAge": null,
+        "autovacuumMultixactFreezeMinAge": null,
+        "autovacuumMultixactFreezeTableAge": null,
+        "autovacuumVacuumCostDelay": null,
+        "autovacuumVacuumCostLimit": null,
+        "autovacuumVacuumScaleFactor": null,
+        "autovacuumVacuumThreshold": null,
+        "fillfactor": null,
+        "logAutovacuumMinDuration": null,
+        "parallelWorkers": null,
+        "toastTupleTarget": null,
+        "userCatalogTable": null,
+        "vacuumIndexCleanup": null,
+        "vacuumTruncate": null
+      },
+      "withNoData": null,
+      "using": null,
+      "tablespace": null,
+      "materialized": false,
+      "entityType": "views"
     }
   ]
 }

@@ -4,7 +4,6 @@ import {
 } from '@/app/modules/departments.gen'
 import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { TableSearchInput } from '@/components/table-search-input'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
@@ -19,6 +18,7 @@ import {
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { TagSearchInput } from '@/components/ui/multi-combobox'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { SavedForm } from '@/config/ai-form'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
@@ -32,8 +32,7 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 
@@ -90,7 +89,18 @@ export interface NoticeDraftEdit {
   readonly expectedVersion: string
 }
 
+export interface NoticeDraftSubmission {
+  readonly review?: { evidence: React.ReactNode; cancel: () => void }
+  readonly pending: boolean
+  readonly checking: boolean
+  readonly checked: boolean
+  readonly begin: (values: NoticeFormValues) => Promise<{ operationId: string; runId?: string }>
+  readonly check: () => void
+  readonly close: () => void
+}
+
 interface NoticeFormDialogProps {
+  readonly submission?: NoticeDraftSubmission
   readonly open: boolean
   readonly onOpenChange: (open: boolean, saved?: SavedForm) => void
   readonly allowPublishNow: boolean
@@ -111,12 +121,14 @@ export function NoticeFormDialog({
   onOpenChange,
   allowPublishNow,
   prefill,
+  submission,
   handoff,
   notice: detail,
   loading,
   failed,
   onRetry,
 }: NoticeFormDialogProps) {
+  const formId = useId()
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
   const canReadDepartments = canUseOptionalAction(currentUser, 'department:read')
@@ -133,13 +145,15 @@ export function NoticeFormDialog({
   const [departmentSearch, setDepartmentSearch] = useState('')
   const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
   const [roleSearch, setRoleSearch] = useState('')
+  const [roleLabels, setRoleLabels] = useState<ReadonlyMap<string, string>>(() => new Map())
 
   const initial = useRef('')
   const [discard, setDiscard] = useState(false)
   const savingDraft = useRef(false)
+  const pending = Boolean(prefill && submission?.pending)
   const form = useForm({
     onSubmit: ({ value }) => {
-      if (!savingDraft.current) {
+      if (!savingDraft.current && !pending) {
         savingDraft.current = true
         saveMutation.mutate(value)
       }
@@ -159,6 +173,7 @@ export function NoticeFormDialog({
     }
     setDepartmentSearch('')
     setRoleSearch('')
+    setRoleLabels(new Map())
     if (notice) {
       // 保留空表单的默认值，避免 useForm 更新配置时覆盖草稿回填。
       form.reset(
@@ -186,7 +201,7 @@ export function NoticeFormDialog({
     if (savingDraft.current) {
       return
     }
-    if (initial.current !== JSON.stringify(form.state.values)) {
+    if (!pending && initial.current !== JSON.stringify(form.state.values)) {
       setDiscard(true)
       return
     }
@@ -212,7 +227,7 @@ export function NoticeFormDialog({
   })
 
   const saveMutation = useMutation({
-    mutationFn: (values: NoticeFormValues) => {
+    mutationFn: async (values: NoticeFormValues) => {
       if (handoff) {
         return orpcClient.notices.update({
           id: handoff.notice.id,
@@ -237,10 +252,9 @@ export function NoticeFormDialog({
           expectedVersion: editing.version,
         })
       }
-      return orpcClient.notices.create({
-        ...payload,
-        publishNow: allowPublishNow && !prefill && values.publishNow,
-      })
+      const input = { ...payload, publishNow: allowPublishNow && !prefill && values.publishNow }
+      const binding = prefill ? await submission?.begin(input) : undefined
+      return orpcClient.notices.create({ ...input, ...binding })
     },
     onSuccess: (result, submitted) => {
       toast.success(
@@ -314,6 +328,10 @@ export function NoticeFormDialog({
 
   const departmentItems = departmentQuery.data?.items ?? EMPTY_ARRAY
   const roleItems = roleQuery.data?.items ?? EMPTY_ARRAY
+  const selectedRoles = selectedRoleIds.map((value) => {
+    const item = roleItems.find(({ id }) => id === value)
+    return { value, label: item ? displayRoleName(item) : (roleLabels.get(value) ?? value) }
+  })
 
   return (
     <Dialog
@@ -327,7 +345,8 @@ export function NoticeFormDialog({
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
         {header}
         <form
-          inert={saveMutation.isPending}
+          id={formId}
+          inert={saveMutation.isPending || pending}
           onSubmit={(e) => {
             e.preventDefault()
             void form.handleSubmit()
@@ -483,7 +502,7 @@ export function NoticeFormDialog({
               form={form}
               name="targetRoleIds"
               render={() => (
-                <FormItem>
+                <FormItem className="min-w-0">
                   <FormLabel>{m.notices_form_role_label()}</FormLabel>
                   {!canReadRoles ? (
                     <p className="text-muted-foreground text-xs">
@@ -491,12 +510,25 @@ export function NoticeFormDialog({
                     </p>
                   ) : (
                     <div className="space-y-2">
-                      <TableSearchInput
-                        value={roleSearch}
-                        onChange={setRoleSearch}
-                        placeholder={m.notices_form_role_search_placeholder()}
-                        className="sm:w-full"
-                      />
+                      <FormControl>
+                        <TagSearchInput
+                          label={m.notices_form_role_label()}
+                          value={selectedRoles}
+                          query={roleSearch}
+                          onSearchChange={(query) => {
+                            // 切换搜索结果前记住已选名称，旧稿中的未知角色仍可通过 ID 移除。
+                            setRoleLabels(
+                              new Map(selectedRoles.map(({ value, label }) => [value, label])),
+                            )
+                            setRoleSearch(query)
+                          }}
+                          placeholder={m.notices_form_role_search_placeholder()}
+                          removeLabel={(item) =>
+                            m.notices_remove_selected_role({ role: item.label })
+                          }
+                          onRemove={(item) => toggleRole(item.value, false)}
+                        />
+                      </FormControl>
                       <div className="text-muted-foreground flex items-center justify-between text-xs">
                         <span>
                           {m.notices_form_role_selected({ count: selectedRoleIds.length })}
@@ -504,31 +536,6 @@ export function NoticeFormDialog({
                         </span>
                         {roleQuery.isFetching ? <span>{m.notices_form_searching()}</span> : null}
                       </div>
-                      {selectedRoleIds.length > 0 && (
-                        <ul className="flex max-h-36 flex-wrap gap-1 overflow-y-auto p-1 text-xs">
-                          {selectedRoleIds.map((id) => {
-                            const item = roleItems.find((candidate) => candidate.id === id)
-                            const role = item ? displayRoleName(item) : id
-                            return (
-                              <li
-                                key={id}
-                                className="bg-muted flex min-w-0 items-center gap-1 rounded-md ps-2"
-                              >
-                                <span className="wrap-anywhere">{role}</span>
-                                <Button
-                                  type="button"
-                                  size="icon-sm"
-                                  variant="ghost"
-                                  aria-label={m.notices_remove_selected_role({ role })}
-                                  onClick={() => toggleRole(id, false)}
-                                >
-                                  <X />
-                                </Button>
-                              </li>
-                            )
-                          })}
-                        </ul>
-                      )}
                       {!roleQuery.isFetching &&
                         selectedRoleIds.some((id) => !roleItems.some((role) => role.id === id)) && (
                           <p className="text-muted-foreground text-xs">
@@ -590,21 +597,27 @@ export function NoticeFormDialog({
               )}
             />
           )}
-
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={saveMutation.isPending}
-              onClick={requestClose}
-            >
-              {m.notices_form_cancel()}
-            </Button>
-            <Button type="submit" disabled={saveMutation.isPending}>
-              {isEditing || prefill ? m.notices_form_save_draft() : m.notices_form_create()}
-            </Button>
-          </DialogFooter>
         </form>
+        {pending && !saveMutation.isPending && (
+          <p role="status" className="text-sm">
+            {m.notices_receipt_pending()}
+          </p>
+        )}
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={saveMutation.isPending}
+            onClick={requestClose}
+          >
+            {pending && !saveMutation.isPending
+              ? m.notices_receipt_close()
+              : m.notices_form_cancel()}
+          </Button>
+          <Button type="submit" form={formId} disabled={saveMutation.isPending || pending}>
+            {isEditing || prefill ? m.notices_form_save_draft() : m.notices_form_create()}
+          </Button>
+        </DialogFooter>
         <ConfirmDialog
           open={discard}
           onOpenChange={setDiscard}

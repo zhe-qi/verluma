@@ -19,6 +19,10 @@ import {
   AiConversationSchema,
   AiModelsSchema,
   AiRunSchema,
+  AiTaskMessageSchema,
+  AiTaskPreferencePointerSchema,
+  AiProposalProgressSchema,
+  SetAiTaskPreferencesSchema,
   VerifyUserSelectionInputSchema,
   VerifiedUserSelectionSchema,
   ContinueAiRunInputSchema,
@@ -42,18 +46,52 @@ const aiProcedure = adminProcedure('ai:use', { freshIdentity: true })
 const aiAuditProcedure = adminProcedure('ai:audit:read', { freshIdentity: true })
 
 export const contract = {
-  finishFormRun: aiProcedure
+  setTaskPreferences: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(
       contractRoute({
         method: 'POST',
-        path: '/ai/forms/{runId}/receipt',
-        summary: '核对人工保存、取消或查询表单交接结果',
+        path: '/ai/task-preferences',
+        summary: '确认、纠正或撤销本人任务的回答偏好，首次版本为零，传空值撤销',
         tags: ['AI 助手'],
       }),
     )
-    .input(FinishFormRunInputSchema)
-    .output(FormRunResultSchema),
+    .input(SetAiTaskPreferencesSchema)
+    .output(AiTaskPreferencePointerSchema),
+  reconcileProposal: aiProcedure
+    .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/proposals/reconcile',
+        summary: '按本人原会话和用户消息查账，不重提或确认任何操作',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(AiTaskMessageSchema)
+    .output(AiProposalProgressSchema),
+  finishFormRun: audited(
+    aiProcedure
+      .errors(
+        pickOrpcErrors([
+          'CONFLICT',
+          'RATE_LIMITED',
+          'IDEMPOTENCY_IN_FLIGHT',
+          'IDEMPOTENCY_KEY_MISMATCH',
+        ]),
+      )
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ai/forms/{runId}/receipt',
+          summary: '核对人工保存或取消结果，查询时可封存已到期且未登记的公告操作',
+          tags: ['AI 助手'],
+        }),
+      )
+      .input(FinishFormRunInputSchema)
+      .output(FormRunResultSchema),
+    { resource: 'ai_run', action: 'ai:reconcile-notice-save' },
+  ),
   disableSelectionResult: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
     .meta(
@@ -140,18 +178,28 @@ export const contract = {
     )
     .input(StartAiRunInputSchema)
     .output(AiRunSchema),
-  continueRun: aiProcedure
-    .errors(pickOrpcErrors(['CONFLICT']))
-    .meta(
-      contractRoute({
-        method: 'POST',
-        path: '/ai/runs/{runId}/continue',
-        summary: '提交任务补充信息或页面回执',
-        tags: ['AI 助手'],
-      }),
-    )
-    .input(ContinueAiRunInputSchema)
-    .output(AiRunSchema),
+  continueRun: audited(
+    aiProcedure
+      .errors(
+        pickOrpcErrors([
+          'CONFLICT',
+          'RATE_LIMITED',
+          'IDEMPOTENCY_IN_FLIGHT',
+          'IDEMPOTENCY_KEY_MISMATCH',
+        ]),
+      )
+      .meta(
+        contractRoute({
+          method: 'POST',
+          path: '/ai/runs/{runId}/continue',
+          summary: '提交页面回执或补充信息，登记前复核当前目标与所需资料',
+          tags: ['AI 助手'],
+        }),
+      )
+      .input(ContinueAiRunInputSchema)
+      .output(AiRunSchema),
+    { resource: 'ai_run', action: 'ai:reconcile-dict-save' },
+  ),
   predictMessage: aiProcedure
     .meta(
       contractRoute({

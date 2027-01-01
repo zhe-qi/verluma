@@ -1,9 +1,44 @@
 import { describe, expect, it } from 'vitest'
 
-import { acceptReceipt, afterLookup, resolveGoal, type RunRead } from './logic.ts'
+import {
+  acceptReceipt,
+  afterLookup,
+  assessDictCreation,
+  resolveGoal,
+  type RunRead,
+} from './logic.ts'
 
 describe('字典任务的目标和回执', () => {
   const order = { code: 'order_status', name: '订单状态', prefill: true }
+  it('模型漏提时只从用户明确给出的单一名称和编码配对补全', () => {
+    const proposal = { code: null, name: null, prefill: false }
+    expect(resolveGoal('核对返修进度（repair_phase），找不到就填好表单', proposal)).toEqual({
+      code: 'repair_phase',
+      name: '返修进度',
+      prefill: true,
+    })
+    expect(resolveGoal('核对返修进度（repair_phase），仅查询不要预填', proposal)).toEqual({
+      code: 'repair_phase',
+      name: '返修进度',
+      prefill: false,
+    })
+    expect(resolveGoal('进度（repair_phase）或原因（repair_reason）', proposal)?.code).toBeNull()
+    expect(resolveGoal('请查询编码为 repair_phase 的字典', proposal)?.code).toBe('repair_phase')
+    expect(resolveGoal('查编码 paid 和 failed', { ...proposal, code: 'paid' })?.code).toBeNull()
+    expect(resolveGoal('核对返修进度（repair_phase）', { ...proposal, name: '进度' })?.name).toBe(
+      '返修进度',
+    )
+    expect(
+      resolveGoal('核对返修进度（repair_phase）', { ...proposal, code: 'other' })?.code,
+    ).toBeNull()
+  })
+  it('未请求预填、明确禁止或多个简单编码时不接受模型代选', () => {
+    for (const intent of ['仅查询订单状态，不要预填', '查订单状态', '订单状态，别填表']) {
+      expect(resolveGoal(intent, order)).toEqual({ ...order, prefill: false })
+    }
+    expect(resolveGoal('查字典 paid 或 failed', { ...order, code: 'paid' })?.code).toBeNull()
+    expect(resolveGoal('查订单状态，没有就填表，不要保存', order)).toEqual(order)
+  })
   it('明确的完整编码、约定的名称和人工补充均可使用', () => {
     expect(resolveGoal('订单状态，没有就预填', order)).toEqual(order)
     const code = 'Sales_12.order-state:raw'
@@ -19,13 +54,18 @@ describe('字典任务的目标和回执', () => {
 
   it('只补全明确配对的字典名称，不猜测其他编码或多个候选', () => {
     const proposal = { code: 'refund_status', name: null, prefill: true }
-    for (const intent of [
-      '帮我查一下退款状态（refund_status），没有就预填好新增类型表单，不要保存。',
-      '退款状态 (refund_status)',
-    ]) {
-      expect(resolveGoal(intent, proposal)).toEqual({ ...proposal, name: '退款状态' })
-    }
-    expect(resolveGoal('查询 refund_status', proposal)).toEqual(proposal)
+    expect(
+      resolveGoal(
+        '帮我查一下退款状态（refund_status），没有就预填好新增类型表单，不要保存。',
+        proposal,
+      ),
+    ).toEqual({ ...proposal, name: '退款状态' })
+    expect(resolveGoal('退款状态 (refund_status)', proposal)).toEqual({
+      ...proposal,
+      name: '退款状态',
+      prefill: false,
+    })
+    expect(resolveGoal('查询 refund_status', proposal)).toEqual({ ...proposal, prefill: false })
     expect(resolveGoal('退款状态（other_status）', proposal)?.name).toBeNull()
     expect(resolveGoal('退款（refund_status）或退货（refund_status）', proposal)?.name).toBeNull()
     expect(resolveGoal('退款（refund_status）或退货（return_status）', proposal)?.code).toBeNull()
@@ -66,6 +106,9 @@ describe('字典任务的目标和回执', () => {
       tool: 'findDictTypeByCode',
       version: 1,
       code: order.code,
+      goalVersion: 1,
+      purpose: 'occupancy',
+      observedAt: '2026-12-31T12:00:00Z',
       callId: '0195b4e2-0000-7000-8000-000000000001',
       recordId: null,
       traceId: 'lookup',
@@ -100,6 +143,64 @@ describe('字典任务的目标和回执', () => {
     }
   })
 
+  it('查重和本人创建证明必须来自同一目标与编码，查无记录时不能断言保存失败', () => {
+    const attempt = {
+      attemptId: 'attempt',
+      operationId: 'operation',
+      startedAt: '2027-01-01T00:00:00Z',
+      code: 'initial',
+      goalVersion: 1,
+      status: 'unknown',
+    } as const
+    const initial: RunRead = {
+      tool: 'findDictTypeByCode',
+      version: 1,
+      code: attempt.code,
+      goalVersion: 1,
+      purpose: 'occupancy',
+      observedAt: '2027-01-01T00:00:01Z',
+      callId: 'read',
+      recordId: null,
+      traceId: 'lookup',
+      durationMs: 1,
+    }
+    const created: RunRead = {
+      ...initial,
+      callId: 'final',
+      receiptId: attempt.operationId,
+      recordId: 'new',
+      purpose: 'creation',
+      observedAt: '2027-01-01T00:01:00Z',
+    }
+    const check = (...reads: RunRead[]) =>
+      assessDictCreation({ authorityHash: 'actor', reads }, attempt, 'new')
+    expect(check(initial, created).blocked).toBe(false)
+    const unrelated = { ...created, receiptId: undefined }
+    expect(check(initial, unrelated).blocked).toBe(true)
+    expect(
+      assessDictCreation(
+        { authorityHash: 'actor', reads: [initial, unrelated] },
+        { ...attempt, operationId: undefined },
+        'new',
+      ).blocked,
+    ).toBe(true)
+    expect(check(initial, { ...created, receiptId: 'other' }).blocked).toBe(true)
+    expect(check(created).blocked).toBe(true)
+    for (const change of [
+      { code: 'other' },
+      { goalVersion: 2 },
+      { recordId: 'other' },
+      { observedAt: '2026-12-30T00:00:00Z' },
+    ]) {
+      expect(check({ ...initial, ...change }, created).blocked).toBe(true)
+      expect(check(initial, { ...created, ...change }).blocked).toBe(true)
+    }
+    expect(check(initial, { ...created, recordId: null }).decisions.at(-1)).toMatchObject({
+      state: 'unknown',
+      blocked: true,
+    })
+  })
+
   it('打开需匹配记录，预填后才接受保存，旧回执不能推进下一步', () => {
     const { code, name } = order
     const open = { type: 'open', code, id: 'a' } as const
@@ -114,8 +215,8 @@ describe('字典任务的目标和回执', () => {
     expect(acceptReceipt(waiting, { type: 'drafted' })).toEqual({ kind: 'reject' })
     const blocked = { type: 'done', result: 'blocked' } as const
     expect(acceptReceipt(waiting, { type: 'blocked' })).toEqual({
-      kind: 'advance',
-      action: blocked,
+      kind: 'uncertain',
+      code,
     })
     expect(acceptReceipt(blocked, { type: 'resume' })).toEqual({ kind: 'reject' })
   })
@@ -133,8 +234,8 @@ describe('字典任务的目标和回执', () => {
     })
     const cancelled = { type: 'done', result: 'cancelled' } as const
     expect(acceptReceipt(waiting, { type: 'cancelled' })).toEqual({
-      kind: 'advance',
-      action: cancelled,
+      kind: 'uncertain',
+      code,
     })
     expect(acceptReceipt(cancelled, { type: 'saved', id: 'a' })).toEqual({ kind: 'reject' })
   })

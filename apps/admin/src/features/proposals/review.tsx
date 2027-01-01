@@ -446,11 +446,10 @@ export function ProposalReview() {
   const userId = useAuthStore((s) => s.auth.user?.id)
   const hash = useLocation({ select: (l) => l.hash })
   const [active, setActive] = useState<string | null>(null)
-  const pinned = import.meta.env.VITE_AGENT_WRITES === 'true'
   const capabilities = useQuery({
     queryKey: ['proposal-capabilities', userId],
     queryFn: ({ signal }) => orpcClient.proposals.capabilities({}, { signal }),
-    enabled: Boolean(userId) && !pinned,
+    enabled: Boolean(userId),
     gcTime: 0,
     retry: false,
   })
@@ -477,7 +476,7 @@ export function ProposalReview() {
   }
   return (
     <>
-      {(pinned || capabilities.data?.inbox || active !== null || hash.startsWith('proposal=')) && (
+      {(capabilities.data?.inbox || active !== null || hash.startsWith('proposal=')) && (
         <Button
           aria-label={m.proposal_title()}
           title={m.proposal_title()}

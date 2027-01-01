@@ -1,6 +1,7 @@
 // 此文件由 @verluma/registry-plugin 自动生成，请勿手动修改。
 
 import { createAiCapabilities as create_auditLogs_aiCapabilities } from '#features/audit-logs/ai'
+import { createAiCapabilities as create_contextEngine_aiCapabilities } from '#features/context-engine/ai'
 import { createAiCapabilities as create_dashboard_aiCapabilities } from '#features/dashboard/ai'
 import { createAiCapabilities as create_departments_aiCapabilities } from '#features/departments/ai'
 import { agentQuery as agentQuery0 } from '#features/dict-health/agent'
@@ -20,6 +21,7 @@ import { defineAiRelation } from '#shared/ai/relation'
 export function createFeatureAiCapabilities() {
   return [
     create_auditLogs_aiCapabilities(),
+    create_contextEngine_aiCapabilities(),
     create_dashboard_aiCapabilities(),
     create_departments_aiCapabilities(),
     create_dicts_aiCapabilities(),

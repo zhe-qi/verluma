@@ -81,6 +81,7 @@
     "ai": "catalog:",
     "better-auth": "catalog:",
     "content-disposition": "catalog:",
+    "csv-parse": "catalog:",
     "drizzle-orm": "catalog:",
     "effect": "catalog:",
     "fastify": "catalog:",

@@ -13,6 +13,7 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
+import { executeExportJob } from '#features/exports/service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { listRoleMembers } from '#features/roles/service'
 import { getUserById, listUsers } from '#features/users/service'
@@ -20,6 +21,7 @@ import { AiService, createAiService } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai/env'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -457,7 +459,7 @@ describe('AI 会话基础切片', () => {
             {
               trigger: 'submit-message',
               pageProtocol: 2,
-              message: { id: randomUUID(), text: '打开部件页，读取部件并更新名称' },
+              message: { id: randomUUID(), text: '/tool updateCustomWidget {"label":"新名称"}' },
               routeContext: { pathname },
               browserPageRead: true,
             },
@@ -893,7 +895,7 @@ describe('AI 会话基础切片', () => {
       })
       const disconnect = vi.fn<() => void>()
       sse.subscribe(userId, () => undefined, { onDisconnect: disconnect })
-      const turn = yield* requestActor(submit(env), admin)
+      const turn = yield* requestActor(submit(env, undefined, '请停用账号 ' + userId), admin)
       const card = yield* requestActor(
         proposeAiWriteTool(
           turn,
@@ -976,7 +978,7 @@ describe('AI 会话基础切片', () => {
             },
             0,
           )
-          const turn = yield* submit(env, first.conversation.id)
+          const turn = yield* submit(env, first.conversation.id, '停用用户 ' + target!.id)
           const card = yield* proposeAiWriteTool(
             turn,
             'setUserStatus',
@@ -1117,13 +1119,23 @@ describe('AI 会话基础切片', () => {
           const turn = yield* submit(env)
           const id = turn.conversation.id
           const input = { id: userMember, pathname: '/system/users' }
-          const read = yield* executeAiReadTool(turn, 'diagnoseMenuAccess', input, 'menu')
+          const missing = yield* Effect.flip(
+            executeAiReadTool(turn, 'diagnoseMenuAccess', input, 'no-target'),
+          )
+          expect(missing.code).toBe('VALIDATION_ERROR')
+          // 将诊断目标放在本轮输入中。持久化的用户正文不含成员 ID，便于检测模型回放是否泄露工具参数。
+          const bound = {
+            ...turn,
+            intent: '核对成员 ' + userMember + ' 的用户管理权限',
+            suppliedIds: [userMember],
+          }
+          const read = yield* executeAiReadTool(bound, 'diagnoseMenuAccess', input, 'menu')
           expect(read.modelOutput).toMatchObject({ decision: 'denied' })
           expect(JSON.stringify(read.modelOutput)).not.toContain(userMember)
           expect(read.part.projectionDigest).toBe(digestAiModelProjection(null))
           const restricted = { ...actor, isSuperAdmin: false, roles: member.roles }
           const denied = yield* requestActor(
-            Effect.flip(executeAiReadTool(turn, 'diagnoseMenuAccess', input, 'forbidden')),
+            Effect.flip(executeAiReadTool(bound, 'diagnoseMenuAccess', input, 'forbidden')),
             restricted,
           )
           expect(denied.code).toBe('FORBIDDEN')
@@ -1345,7 +1357,7 @@ describe('AI 会话基础切片', () => {
       const protectedEnv = { ...env, aiRedactFields: ['permissions'] }
       yield* requestActor(
         Effect.gen(function* () {
-          const turn = yield* submit(protectedEnv)
+          const turn = yield* submit(protectedEnv, undefined, '我能否查看用户记录 ' + userMember)
           const roleId = randomUUID()
           yield* Effect.acquireRelease(
             db.use((d) =>
@@ -1370,13 +1382,23 @@ describe('AI 会话基础切片', () => {
             expect(JSON.stringify(result)).not.toContain('scopeOverrides')
             expect(JSON.stringify(result)).not.toContain('user:write')
           }
+          const wrongSubject = yield* Effect.flip(
+            executeAiReadTool(
+              turn,
+              'diagnoseUserAccess',
+              { id: userMember, targetUserId: userSuperAdmin, operation: 'read' },
+              'reversed',
+            ),
+          )
+          expect(wrongSubject.code).toBe('VALIDATION_ERROR')
           const diagnosis = yield* executeAiReadTool(
             turn,
             'diagnoseUserAccess',
             { id: userSuperAdmin, targetUserId: userMember, operation: 'read' },
             'diagnosis',
           )
-          expect(diagnosis.modelOutput).toMatchObject({ allowed: true, reason: 'allowed' })
+          expect(diagnosis.modelOutput).toEqual({ allowed: true, reason: 'allowed' })
+          expect(diagnosis.finalAnswer).toContain('允许查看')
           const [entry] = yield* db.use((d) =>
             d
               .select()
@@ -1780,7 +1802,14 @@ describe('AI 会话基础切片', () => {
         d.insert(dictTypes).values({ id: dictTypeId, name: '并发撤权', code: dictTypeId }),
       )
       const actor = (yield* loadPrincipalFromDb(userId, true))!
-      const turn = yield* requestActor(submit(env), actor)
+      const turn = yield* requestActor(
+        submit(
+          env,
+          undefined,
+          '/tool upsertDictItem ' + JSON.stringify({ dictTypeId, value: 'new', label: '新增项' }),
+        ),
+        actor,
+      )
       const card = yield* requestActor(
         proposeAiWriteTool(
           turn,
@@ -1857,8 +1886,15 @@ describe('AI 会话基础切片', () => {
             Effect.gen(function* () {
               const db = yield* DbService
               const turn = yield* submit(env)
+              // 冻结多张卡，便于在同一事务内分别制造目标漂移。每次调用都给出独立的明确请求。
               const propose = (name: string, args: unknown) =>
-                proposeAiWriteTool(turn, name, args, randomUUID(), [])
+                proposeAiWriteTool(
+                  { ...turn, intent: '/tool ' + name + ' ' + JSON.stringify(args) },
+                  name,
+                  args,
+                  randomUUID(),
+                  [],
+                )
               const [item] = yield* db.use((d) =>
                 d
                   .select()
@@ -2023,7 +2059,20 @@ describe('AI 会话基础切片', () => {
             kind: 'create',
             target: { resourceType: 'notice' },
           })
-          const second = yield* requestActor(submit(env, turn.conversation.id), actor)
+          // 旧会话允许两张待审批卡片互相依赖。用升级前只有文本的提问保留该回归，
+          // 再通过真实的新一轮导出意图创建第二张卡，不复用公告操作号。
+          expect(turn.chatSource).toBeDefined()
+          yield* db.use((d) =>
+            d
+              .update(aiMessages)
+              .set({ parts: [{ type: 'text', text: turn.intent }] })
+              .where(eq(aiMessages.id, turn.chatSource!.source)),
+          )
+          const second = yield* requestActor(
+            submit(env, turn.conversation.id, '/tool createExportJob {"jobType":"audit_logs"}'),
+            actor,
+          )
+          expect(second.chatSource?.source).not.toBe(turn.chatSource?.source)
           const job = yield* requestActor(
             proposeAiWriteTool(second, 'createExportJob', { jobType: 'audit_logs' }, 'export', [
               first.executionId,
@@ -2119,13 +2168,68 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.effect('普通审批在服务入口也按业务目标拒绝同轮重入和跨轮重发', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          yield* syncClockToDatabase
+          const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+          yield* requestActor(
+            Effect.gen(function* () {
+              const request = '创建公告草稿，标题为例会，正文为周三'
+              const first = yield* submit(env, undefined, request)
+              const write = (turn: typeof first) =>
+                proposeAiWriteTool(
+                  turn,
+                  'createNoticeDraft',
+                  { title: '例会', content: '周三' },
+                  randomUUID(),
+                  [],
+                )
+              const original = yield* write(first)
+              expect((yield* Effect.flip(write(first))).code).toBe('CONFLICT')
+              yield* finishAiChat(
+                first,
+                {
+                  parts: [],
+                  searchText: '',
+                  sourceExecutionIds: [],
+                  finishReason: 'tool_calls',
+                  inputTokens: 1,
+                  outputTokens: 1,
+                },
+                0,
+              )
+              const id = first.conversation.id
+              const repeated = yield* submit(env, id, request + '。')
+              expect(repeated.repeatedApproval).toBe(true)
+              expect((yield* Effect.flip(write(repeated))).code).toBe('CONFLICT')
+              const rows = yield* (yield* DbService).use((db) =>
+                db
+                  .select({ id: aiToolExecutions.id })
+                  .from(aiToolExecutions)
+                  .where(eq(aiToolExecutions.conversationId, id)),
+              )
+              expect(rows).toEqual([{ id: original.executionId }])
+              yield* repeated.quota.release()
+            }),
+            admin,
+          )
+        }),
+      )
+      .pipe(Effect.provide(services())),
+  )
+
   it.effect('失败导出缺少类型时审计隐藏载荷、审批返回冲突，同会话合法导出仍可批准', () =>
     harness
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           yield* syncClockToDatabase
           const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
-          const turn = yield* requestActor(submit(env), admin)
+          const turn = yield* requestActor(
+            submit(env, undefined, '/tool createExportJob {"jobType":"dicts"}'),
+            admin,
+          )
           const id = turn.conversation.id
           const failed = yield* requestActor(
             recordAiFailedToolExecution(turn, {
@@ -2173,6 +2277,120 @@ describe('AI 会话基础切片', () => {
       .pipe(Effect.provide(services())),
   )
 
+  it.effect('用户导出预览后仅扩大创建权限的范围，旧确认不能增加导出行', () =>
+    harness
+      .runInRollbackTx(() =>
+        Effect.gen(function* () {
+          yield* syncClockToDatabase
+          const db = yield* DbService
+          yield* db.use((d) =>
+            d
+              .update(roles)
+              .set({
+                permissions: ['ai:use', 'ai:mutate', 'export:create', 'export:read', 'user:read'],
+                dataScope: 'ALL',
+                scopeOverrides: [
+                  { permission: 'export:create', dataScope: 'SELF_ONLY', customDepartmentIds: [] },
+                ],
+              })
+              .where(eq(roles.id, roleMember)),
+          )
+          const before = (yield* loadPrincipalFromDb(userMember, true))!
+          const args = { jobType: 'users', filters: { status: 'active' } }
+          const turn = yield* requestActor(
+            submit(env, undefined, '/tool createExportJob ' + JSON.stringify(args)),
+            before,
+          )
+          const card = yield* requestActor(
+            proposeAiWriteTool(turn, 'createExportJob', args, 'prepare', []),
+            before,
+          )
+          yield* db.use((d) =>
+            d.update(roles).set({ scopeOverrides: [] }).where(eq(roles.id, roleMember)),
+          )
+          const expanded = (yield* loadPrincipalFromDb(userMember, true))!
+          const denied = yield* Effect.flip(
+            requestActor(approve(card, turn.conversation.id), expanded),
+          )
+          expect(denied.code).toBe('CONFLICT')
+          const rows = yield* db.use((d) =>
+            d.$count(exportJobs, eq(exportJobs.ownerId, userMember)),
+          )
+          expect(rows).toBe(0)
+          yield* turn.quota.release()
+        }),
+      )
+      .pipe(Effect.provide(services())),
+  )
+
+  it.effect('用户导出按原卡查账，只有生成文件后才报告成功，状态不进入快照', () =>
+    Effect.gen(function* () {
+      yield* syncClockToDatabase
+      const db = yield* DbService
+      const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
+      yield* requestActor(
+        Effect.gen(function* () {
+          const turn = yield* submit(env, undefined, '请导出启用用户 CSV')
+          const conversationId = turn.conversation.id
+          const card = yield* proposeAiWriteTool(
+            turn,
+            'createExportJob',
+            { jobType: 'users', format: 'csv', filters: { status: 'active' } },
+            'request',
+            [],
+          )
+          yield* turn.quota.release()
+          const approved = yield* approve(card, conversationId)
+          expect((yield* approve(card, conversationId)).changed).toBe(false)
+          const receipt = yield* aiDecisionReceipt(approved)
+          const { resourceId: id } = z.object({ resourceId: z.uuid() }).parse(receipt.resultSummary)
+          const check = Effect.fnUntraced(function* () {
+            const query = yield* submit(env, conversationId, '核实用户导出任务 ' + id + ' 的进度')
+            const read = (target: string) =>
+              executeAiReadTool(query, 'getExportStatus', { id: target }, randomUUID())
+            expect((yield* Effect.flip(read(randomUUID()))).code).toBe('VALIDATION_ERROR')
+            const ticket = { ...query, intent: '核实工单 ' + id + ' 的用户导出任务进度' }
+            const rejected = yield* Effect.flip(
+              executeAiReadTool(ticket, 'getExportStatus', { id }, randomUUID()),
+            )
+            expect(rejected.code).toBe('VALIDATION_ERROR')
+            const result = yield* read(id)
+            const [stored] = yield* db.use((d) =>
+              d
+                .select()
+                .from(aiToolExecutions)
+                .where(eq(aiToolExecutions.id, result.part.executionId)),
+            )
+            expect(stored).toMatchObject({ argsJson: {}, snapshotJson: null, resultSummary: null })
+            yield* query.quota.release()
+            return result
+          })
+          const waiting = yield* check()
+          expect(waiting.modelOutput).toEqual({ jobType: 'users', state: 'pending' })
+          expect(waiting.finalAnswer).toContain('尚未生成')
+          const run = yield* executeExportJob({ exportJobId: id, protocolVersion: 1 }, 'first')
+          expect(run.outcome).toBe('succeeded')
+          expect(run.resourceId).toBeTruthy()
+          const replay = yield* executeExportJob({ exportJobId: id, protocolVersion: 1 }, 'retry')
+          expect(replay.outcome).toBe('skipped')
+          const done = yield* check()
+          expect(done.modelOutput).toEqual({ jobType: 'users', state: 'succeeded' })
+          expect(done.finalAnswer).toContain('已生成')
+          expect(JSON.stringify(done.card)).not.toContain(run.resourceId!)
+          const logs = yield* db.use((d) =>
+            d.select().from(auditLogs).where(eq(auditLogs.resourceId, id)),
+          )
+          expect(logs.map((row) => row.action).sort()).toEqual(['export:complete', 'export:create'])
+        }),
+        admin,
+      )
+    }).pipe(
+      Effect.provide(services()),
+      Effect.provide(CsvService.layer),
+      Effect.provide(SseHubService.layer()),
+    ),
+  )
+
   it.effect('公告和导出在审批事务内复核会话锚点，调岗后两张卡返回冲突', () =>
     harness
       .runInRollbackTx(() =>
@@ -2184,22 +2402,33 @@ describe('AI 会话基础切片', () => {
             submit(env, undefined, '请创建并保存系统公告草稿'),
             admin,
           )
-          const cards = [
-            yield* requestActor(
-              proposeAiWriteTool(
-                turn,
-                'createNoticeDraft',
-                { title: '待确认公告', content: '内容' },
-                'notice',
-                [],
-              ),
-              admin,
+          const notice = yield* requestActor(
+            proposeAiWriteTool(
+              turn,
+              'createNoticeDraft',
+              { title: '待确认公告', content: '内容' },
+              'notice',
+              [],
             ),
-            yield* requestActor(
-              proposeAiWriteTool(turn, 'createExportJob', { jobType: 'users' }, 'export', []),
-              admin,
-            ),
-          ]
+            admin,
+          )
+          // 新协议拒绝在同一操作上提交第二张卡，即使调用号和工具都不同。
+          const intent = '/tool createExportJob {"jobType":"users"}'
+          const proposeExport = (source: typeof turn) =>
+            proposeAiWriteTool(source, 'createExportJob', { jobType: 'users' }, 'export', [])
+          expect(
+            yield* requestActor(Effect.flip(proposeExport({ ...turn, intent })), admin),
+          ).toMatchObject({ code: 'CONFLICT', params: { resource: 'AI 审批' } })
+          // 保留历史会话中两张并存卡片的调岗校验，旧请求只有文本，没有操作号。
+          expect(turn.chatSource).toBeDefined()
+          yield* db.use((d) =>
+            d
+              .update(aiMessages)
+              .set({ parts: [{ type: 'text', text: turn.intent }] })
+              .where(eq(aiMessages.id, turn.chatSource!.source)),
+          )
+          const second = yield* requestActor(submit(env, turn.conversation.id, intent), admin)
+          const cards = [notice, yield* requestActor(proposeExport(second), admin)]
           yield* setUserDepartment(userSuperAdmin, deptOps)
           const moved = (yield* loadPrincipalFromDb(userSuperAdmin))!
           for (const card of cards) {
@@ -2221,7 +2450,7 @@ describe('AI 会话基础切片', () => {
       .runInRollbackTx(() =>
         Effect.gen(function* () {
           const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!
-          const turn = yield* requestActor(submit(env), admin)
+          const turn = yield* requestActor(submit(env, undefined, '停用用户 ' + userMember), admin)
           const card = yield* requestActor(
             proposeAiWriteTool(
               turn,
@@ -2629,7 +2858,7 @@ describe('AI 会话基础切片', () => {
           const db = yield* DbService
           yield* requestActor(
             Effect.gen(function* () {
-              const turn = yield* submit(env)
+              const turn = yield* submit(env, undefined, '停用用户 ' + userMember)
               const card = yield* proposeAiWriteTool(
                 turn,
                 'setUserStatus',

@@ -1,3 +1,4 @@
+import { DocumentAnswer, documentLocators } from '@/app/modules/context-engine.gen'
 import { Confirmation } from '@/components/ai-elements/confirmation'
 import { Message, MessageText } from '@/components/ai-elements/message'
 import { Reasoning } from '@/components/ai-elements/reasoning'
@@ -47,24 +48,63 @@ export function getLiveToolCard(part: AiUiMessage['parts'][number]) {
 // 诊断结果只供当前窗口阅读。只取流中的正文，不缓存工具参数、返回值或推理。
 export function getTurnDiagnosis(message: AiUiMessage) {
   const cards = message.parts.map(getLiveToolCard).filter((card) => card !== undefined)
-  const diagnoses = cards.filter(
-    (card) =>
-      card.visibility === 'current' &&
-      card.toolName === 'diagnoseMenuAccess' &&
-      card.executionStatus === 'succeeded',
-  )
-  if (!diagnoses.length || message.role !== 'assistant') {
+  const documents = cards.flatMap((card) => {
+    if (
+      card.visibility !== 'current' ||
+      card.toolName !== 'queryDocuments' ||
+      card.executionStatus !== 'succeeded'
+    ) {
+      return []
+    }
+    const result = documentLocators(card.result)
+    return result ? [{ ...card, args: null, result }] : []
+  })
+  if (message.role !== 'assistant') {
     return null
   }
-  // 诊断工具直接给出最后一段结论，略去调用工具前模型的推测。
-  const parts = message.parts.filter((part) => part.type === 'text').slice(-1)
+  const permissions = new Set<string>(['ai:use'])
+  const otherIds: string[] = []
+  let hiddenCount = 0
+  for (const card of cards) {
+    if (card.visibility !== 'current') {
+      return null
+    }
+    switch (card.toolName) {
+      case 'queryDocuments':
+        if (!documents.some((item) => item.executionId === card.executionId)) {
+          return null
+        }
+        break
+      case 'diagnoseUserAccess':
+      case 'diagnoseMenuAccess':
+        permissions.add('user:read')
+        permissions.add('role:read')
+        if (card.toolName === 'diagnoseUserAccess') {
+          permissions.add('user:write')
+        }
+        break
+      case 'getExportStatus':
+        permissions.add('export:read')
+        break
+      default:
+        otherIds.push(card.executionId)
+        continue
+    }
+    if (card.executionStatus !== 'succeeded') {
+      return null
+    }
+    hiddenCount++
+  }
+  if (!hiddenCount) {
+    return null
+  }
   return {
     id: message.id,
-    parts,
-    hiddenCount: diagnoses.length,
-    otherIds: cards.flatMap((card) =>
-      card.visibility === 'current' && !diagnoses.includes(card) ? [card.executionId] : [],
-    ),
+    parts: message.parts.filter((p) => p.type === 'text').slice(-1),
+    documents,
+    hiddenCount,
+    otherIds,
+    permissions: [...permissions],
   }
 }
 
@@ -84,6 +124,7 @@ export function withTurnDiagnosis(
   const visible = message.toolCards.filter((card) => card.visibility === 'current')
   if (
     message.toolCards.length - visible.length !== diagnosis.hiddenCount ||
+    visible.length !== diagnosis.otherIds.length ||
     !diagnosis.otherIds.every((id) => visible.some((card) => card.executionId === id))
   ) {
     return message
@@ -91,7 +132,7 @@ export function withTurnDiagnosis(
   return {
     ...message,
     content: { visibility: 'visible', parts: diagnosis.parts },
-    toolCards: visible,
+    toolCards: [...visible, ...diagnosis.documents],
   }
 }
 
@@ -106,6 +147,9 @@ export function ReadToolCard({
 }) {
   if (card.visibility === 'hidden') {
     return <HiddenHistory />
+  }
+  if (card.toolName === 'queryDocuments') {
+    return <DocumentAnswer result={card.result} />
   }
   if (card.toolName === 'editWorkbench') {
     const receipt = WorkbenchReceiptSchema.safeParse(card.result).data
@@ -212,6 +256,11 @@ export function LiveChatMessage({
         }
         const output = getLiveToolOutput(part)
         if (output?.kind === 'card') {
+          // 资料只能在本轮内复用。等待消息落库且本轮权限复核后由历史消息展示，
+          // 避免用户刚点击引用，流式消息就卸载并中断弹窗的复读请求。
+          if (output.card.visibility === 'current' && output.card.toolName === 'queryDocuments') {
+            return null
+          }
           return (
             <ReadToolCard
               key={part.toolCallId}

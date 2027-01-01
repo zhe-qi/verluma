@@ -50,15 +50,27 @@ export function continueInput(
 
 const storageKey = 'ai.dict.pending'
 
-export function rememberDictRun(actorId: string, run?: AiRun) {
-  if (!run || run.action.type === 'done') {
+export function hasUnresolvedSave(run: AiRun) {
+  return run.progress?.saves.some((attempt) => attempt.status === 'unknown') ?? false
+}
+
+export function rememberDictRun(actorId: string, run?: AiRun, submitting = false) {
+  const pending = submitting || (!!run && hasUnresolvedSave(run))
+  if (!run || (run.action.type === 'done' && !pending)) {
     removeStoredValue(storageKey, 'sessionStorage')
     return
   }
   // 仅保存回执定位信息，原始目标、表单和页面指令不落浏览器存储。
   setStoredValue(
     storageKey,
-    JSON.stringify([actorId, continueInput(run, { type: 'resume' })]),
+    JSON.stringify([
+      actorId,
+      continueInput(run, {
+        type: 'resume',
+        ...(submitting && run.progress?.operationId && { operationId: run.progress.operationId }),
+      }),
+      pending,
+    ]),
     'sessionStorage',
   )
 }
@@ -69,16 +81,10 @@ export function previousDictRun(actorId: string, reconnect: boolean) {
     return
   }
   const navigation = performance.getEntriesByType('navigation')[0]
-  if (
-    !reconnect &&
-    (!(navigation instanceof PerformanceNavigationTiming) || navigation.type !== 'reload')
-  ) {
-    rememberDictRun(actorId)
-    return
-  }
+  const reload = navigation instanceof PerformanceNavigationTiming && navigation.type === 'reload'
   try {
     const pair: unknown = JSON.parse(raw)
-    if (Array.isArray(pair) && pair[0] === actorId) {
+    if (Array.isArray(pair) && pair[0] === actorId && (reconnect || reload || pair[2] === true)) {
       const input = ContinueAiRunInputSchema.safeParse(pair[1]).data
       if (input?.receipt.type === 'resume') {
         return input

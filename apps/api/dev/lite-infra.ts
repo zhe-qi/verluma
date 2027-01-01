@@ -75,7 +75,6 @@ export function applyLiteEnvDefaults(
   source.CAPTCHA_PROVIDER = 'stub'
   source.HATCHET_PROVIDER = 'stub'
   source.HATCHET_CLIENT_TOKEN = ''
-  source.HATCHET_DASHBOARD_URL = ''
 }
 
 async function ensureLiteAppRole(pg: PGlite): Promise<void> {
@@ -88,8 +87,8 @@ async function ensureLiteAppRole(pg: PGlite): Promise<void> {
     END
     $$;
     GRANT USAGE ON SCHEMA public TO "${LITE_APP_ROLE}";
-    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "${LITE_APP_ROLE}";
-    GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "${LITE_APP_ROLE}";
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "${LITE_APP_ROLE}";
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO "${LITE_APP_ROLE}";
   `)
 }
 
@@ -185,8 +184,8 @@ export const acquireLiteInfra = Effect.fn('acquireLiteInfra')(function* (
   const seededOnBoot = yield* Effect.tryPromise({
     try: async () => {
       const drizzleDb = drizzle({ client: pg })
-      await migrate(drizzleDb, { migrationsFolder })
       await ensureLiteAppRole(pg)
+      await migrate(drizzleDb, { migrationsFolder })
       const alreadySeeded = await hasSeededUsers(pg)
       if (!alreadySeeded) {
         await seedDatabase(drizzleDb, {

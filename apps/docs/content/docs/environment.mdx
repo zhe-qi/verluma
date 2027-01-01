@@ -1,0 +1,330 @@
+---
+title: 环境变量
+description: 按启动方式找到要填的值，配置数据库、登录、存储和 AI，并把原有环境变量逐项迁入 JSON。
+icon: SlidersHorizontal
+---
+
+**只想在本机试用？** 装好依赖后运行 `pnpm dev:lite`，无需创建 `.env`。如果已有模型凭证，发起对话仍可能调用真实服务。
+
+| 我现在要做什么 | 从哪里开始 |
+| --- | --- |
+| 用 Docker 跑完整开发环境 | [本地启动](#本地启动)，首次让脚本生成 `.env` |
+| 改端口、域名、数据库或存储 | [基础连接](#基础连接)，只改接入的服务 |
+| 接入真实模型、改登录规则或启用文件任务 | [运行策略文件](#运行策略文件)，按模块复制需要的片段 |
+| 发布 API、Worker 和管理台 | [生产部署](#生产部署)，区分构建参数、运行凭证和迁移账号 |
+| 从旧版升级或启动报错 | [旧变量对照](#旧变量对照)和[排查配置问题](#排查配置问题) |
+
+## 本地启动
+
+在仓库根目录安装依赖并启动 Docker。首次使用新开发库时依次执行以下命令。
+
+```bash
+pnpm run setup --workflows
+pnpm run doctor
+pnpm dev
+```
+
+`setup` 在没有 `.env` 时复制 `.env.example`，生成认证密钥，并为本地 Hatchet 准备连接信息。**已有 `.env` 时先确认数据库地址**，脚本会在目标库执行迁移并写入演示数据。只需要内嵌任务引擎时，首次运行 `pnpm run setup` 即可。更多组合见[快速开始](/docs/quickstart)。
+
+### 到哪里改
+
+| 位置 | 填什么 | 何时生效 |
+| --- | --- | --- |
+| 根目录 `.env` | API、Worker 与本地脚本的地址、凭证、服务选择 | 重启相应进程。终端或容器传入的同名值优先 |
+| `apps/admin/.env` | 仅在前后端跨域时设置 `VITE_API_BASE_URL` | 开发时重启管理台，生产需重新构建 |
+| `VERLUMA_CONFIG_FILE` 指向的 JSON | 登录策略、模型、超时和文件预算 | API 与 Worker 都要重启，使用同一份内容 |
+| 部署向导生成的 `deploy.env` 和 `runtime.env` | 前者管理实例和基础设施，后者补充应用配置 | 通过部署工具更新容器，容器内要能访问所填路径 |
+
+`.env.example` 是示例。已有 `.env` 后只改示例不会更新当前环境。不要把密钥放入 `VITE_*` 变量或提交到仓库。
+
+## 基础连接
+
+### 地址与登录
+
+本地默认 API 在 3000 端口，管理台在 5173 端口。假设你要让 API 改用 3100，**修改原来的行**，保留管理台地址。
+
+```dotenv
+APP_PORT=3100
+APP_PUBLIC_URL=http://localhost:3100
+BETTER_AUTH_URL=http://localhost:3100
+ADMIN_ORIGIN=http://localhost:5173
+```
+
+| 变量 | 怎么填 |
+| --- | --- |
+| `NODE_ENV` | 必填。本地 `development`，测试 `test`，生产 `production` |
+| `APP_ROLE` | 默认 `all`。拆分时分别设置 `api` 和 `worker` |
+| `APP_HOST`、`APP_PORT` | 默认监听 `0.0.0.0:3000`。只在本机访问时可将主机改为 `127.0.0.1` |
+| `APP_PUBLIC_URL` | 用户访问 API 的公开地址。反向代理后填外部地址，不能填容器内部主机名 |
+| `ADMIN_ORIGIN` | 浏览器打开管理台的来源，包含协议和非默认端口，不带页面路径 |
+| `BETTER_AUTH_URL` | 浏览器访问认证服务的公开地址。同域代理时三个公开地址可以相同 |
+| `BETTER_AUTH_SECRET` | 独立随机密钥，至少 32 个字符，同一环境所有实例一致。生产拒绝 `dev-only-` 前缀 |
+| `APP_TRUST_PROXY` | 默认 `loopback`。无代理用 `false`，有代理仅信任实际代理 IP、CIDR 或支持的范围，不能填 `true` |
+| `APP_TRUST_TRACEPARENT` | 仅在可信代理覆盖追踪头、正确转发客户端地址时考虑开启 |
+| `VITE_API_BASE_URL` | 同源代理保持空值。跨域构建例如 `https://api.example.com`，不追加 `/api` |
+
+### 数据库与共享状态
+
+| 变量 | 谁使用 | 配置要求 |
+| --- | --- | --- |
+| `DATABASE_URL` | API、Worker | 必填，使用无 DDL、无 BYPASSRLS 的应用账号 |
+| `DATABASE_MIGRATE_URL` | 初始化和迁移任务 | 表拥有者连接，生产不得传给常驻 API 或 Worker |
+| `DATABASE_APP_ROLE` | 迁移任务 | 要自动授予读取迁移记录的权限时填应用角色名 |
+| `DATABASE_PUSH_URL` | 个人开发库 | 仅用于可以重建的数据库，未使用 `db:push` 时省略 |
+| `STATE_PROVIDER` | API、Worker | 默认 `redis`。新项目可选 `postgres`，复用业务数据库 |
+| `REDIS_URL` | API、Worker | 选择 `redis` 时必填，例如 `redis://localhost:6379/0` |
+
+新开发库不想启动 Valkey 时，在 `setup` 前设置 `STATE_PROVIDER=postgres`。已有业务数据时按[共享状态切换流程](/docs/deployment#postgresql-共享状态与切换)操作，不能在线只改一个实例。
+
+### 对象存储
+
+| 变量 | 怎么填 |
+| --- | --- |
+| `S3_ENDPOINT` | 本地默认 `http://localhost:9000`。生产填浏览器和服务端都能访问的存储地址 |
+| `S3_BUCKET` | 私有桶名。本地示例为 `verluma-private` |
+| `S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` | 对象存储签发给应用的访问凭证，不使用管理账号 |
+| `S3_REGION`、`S3_FORCE_PATH_STYLE` | 默认 `us-east-1` 和 `true`，按存储服务的区域及寻址要求调整 |
+| `VGW_DEV_PORT` | 本地网关端口冲突时修改，例如改为 `19000`，同时更新 `S3_ENDPOINT` 的端口 |
+
+### 后台任务与观测
+
+| 变量 | 怎么填 |
+| --- | --- |
+| `HATCHET_PROVIDER`、`HATCHET_CLIENT_TOKEN` | 开发入口未指定时使用内嵌引擎。生产设 `real` 并提供真实令牌。独立 Worker 不能用内嵌引擎 |
+| `VERLUMA_HATCHET_OFFLINE` | 开发使用内嵌引擎时，设为 `1` 只使用已准备好的本地资源 |
+| `HATCHET_WORKER_SLOTS` | 默认 16。按机器容量设置，与文件任务预算一起校验 |
+| `HATCHET_CLIENT_TLS_STRATEGY`、`HATCHET_CLIENT_HOST_PORT`、`HATCHET_CLIENT_API_URL`、`HATCHET_CLIENT_NAMESPACE` | 自备集群按服务端配置设置。API 和 Worker 使用同一租户与命名空间，不要照搬本地明文连接设置 |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 生产必填。开发仅在 `DEV_OTLP_ENABLED=true` 时必填，测试可省略。填不含凭证的 HTTP 或 HTTPS 地址，例如 `http://localhost:4318` |
+| `OTEL_SERVICE_NAME`、`DEV_OTLP_ENABLED` | 服务名默认 `verluma-api`。开发环境默认不外发，确有本地采集器时才开启 |
+| `LOG_DRAIN_MODE`、`LOG_ARCHIVE_ENABLED` | 默认 `disabled` 和 `false`。实时外发可选 `stdout` 或 `http` |
+| `LOG_DRAIN_HTTP_URL`、`LOG_DRAIN_HTTP_TOKEN`、`LOG_DRAIN_HTTP_FORMAT` | HTTP 模式需提供地址，令牌单独注入。默认 `json`，也可用 `ndjson` |
+
+## 运行策略文件
+
+想把会话闲置时间改成 15 分钟？在仓库根目录执行下面的命令创建个人配置。**已有个人配置时跳过复制**，直接编辑现有文件。
+
+```bash
+cp -n apps/api/config/runtime.example.json apps/api/config/.env.config.json
+```
+
+在根目录 `.env` 中找到并替换 `VERLUMA_CONFIG_FILE` 这一行。没有这行就新增。
+
+```dotenv
+VERLUMA_CONFIG_FILE=apps/api/config/.env.config.json
+```
+
+将下面的 `auth` 合并到 JSON 最外层，保留已有的 `transfers` 等字段。若文件原来是 `{}`，可以直接粘贴整个示例。
+
+```json
+{
+  "auth": {
+    "sessionIdleSeconds": 900,
+    "sessionMaxSeconds": 28800,
+    "twoFactorPolicy": "optional",
+    "twoFactorRoles": []
+  }
+}
+```
+
+运行 `pnpm run doctor` 检查基础配置，然后重启。`optional` 允许本地用户自行开启两步验证。闲置期限不能超过最长会话期限。更多限制见[登录与操作复验](/docs/deployment#登录与操作复验)。
+
+<Callout type="warn" title="每个字段只保留一个来源">
+如果 `.env`、终端或容器已经设置 `AUTH_SESSION_IDLE_SECONDS`，迁入 `auth.sessionIdleSeconds` 后要移除旧变量。即使两个值相同，重复定义也会阻止启动。没有设置 `VERLUMA_CONFIG_FILE` 时，原有环境变量和默认值继续生效。
+</Callout>
+
+相对路径从工作区根目录解析。独立部署请填写容器内的绝对路径。文件使用标准 JSON，不写注释、尾逗号或明文密钥。下文的 `ai.model` 表示 `ai` 对象里的 `model` 字段，不能把带点的字符串直接当成键。
+
+### 接入真实模型
+
+保留了 `ai` 模块的生产实例需要真实模型。只在本地体验时可沿用模拟模型。使用一个兼容 OpenAI 的服务时，先在服务端环境里设置网关 `AI_BASE_URL` 和凭证 `AI_API_KEY`，替换下面的示例值。
+
+```dotenv
+AI_BASE_URL=https://gateway.example.com/v1
+AI_API_KEY=replace-with-provider-key
+```
+
+将 `ai` 合并到运行策略文件。模型名、上下文窗口、最大输出量按服务商提供的数据填写，输出上限必须小于窗口。
+
+```json
+{
+  "ai": {
+    "provider": "openai-compatible",
+    "model": "replace-with-model-id",
+    "modelContextTokens": 32768,
+    "modelMaxOutputTokens": 4096,
+    "maxSteps": 5
+  }
+}
+```
+
+要分别指定聊天和预测模型时，用 `models` 清单替换上面的单模型设置。下面示范一个注册项。先把对应的密钥注入 `AI_PRIMARY_API_KEY`，再按需增加其他模型，每项的 `id` 唯一。
+
+```json
+{
+  "ai": {
+    "models": [
+      {
+        "id": "primary",
+        "label": "主模型",
+        "provider": "openai-compatible",
+        "providerName": "内部网关",
+        "baseUrl": "https://gateway.example.com/v1",
+        "apiKeyEnv": "AI_PRIMARY_API_KEY",
+        "model": "replace-with-model-id",
+        "contextWindowTokens": 32768,
+        "maxOutputTokens": 4096
+      }
+    ],
+    "defaultModel": "primary",
+    "predictionModel": ""
+  }
+}
+```
+
+文件中的 `apiKeyEnv` 只接受 `AI_API_KEY` 或 `AI_*_API_KEY` 形式的变量名。`predictionModel` 设为空字符串会关闭输入预测。生产会检查清单内的每一项。参见[配置模型](/docs/ai-assistant#配置模型)。
+
+### 其他可选模块
+
+| 要启用的功能 | 需要准备什么 |
+| --- | --- |
+| 两步验证和设备绑定 | `AUTH_PASSWORD_BLOCKLIST_FILE` 可指向额外密码阻断清单。`AUTH_DBSC_ENABLED` 设为 `true` 需要管理台使用 HTTPS 并与认证服务同源 |
+| [企业身份](/docs/enterprise-identity) | `ENTERPRISE_SYNC_CONFIG_FILE` 指向独立的企业应用文件。另在运行策略中填写授权有效期与扩张阈值 |
+| [外部助手](/docs/deployment#预登记外部助手) | 将 `EXTERNAL_ENABLED` 设为 `true` 并提供非空 `external.clients`。先在目标库完成登记。登记命令不加载根目录 `.env`，需显式提供配置路径 |
+| Agent 受控操作 | `AGENT_WRITES` 默认关闭。`enabled` 接收新提案，`drain` 仅处理已有提案。`AI_DISABLED_ACTIONS` 用逗号分隔要停用的动作 |
+| 工作台只读 | `WORKBENCH_READ_ONLY` 设为 `true` 限制工作台写入，其他业务仍按原权限运行 |
+| [文件任务](/docs/deployment#文件引擎与预算) | `transfers.budget` 参考 `apps/api/config/runtime.example.json`。轻量模式不接收文件任务。生产须按机器实测核定预算 |
+| 上下文引擎 | `CONTEXT_DATABASE_URL` 与 `CONTEXT_DATABASE_ROLES` 必须成对提供。使用同库独立运行账号和实际绑定的角色映射，均省略时关闭。`CONTEXT_SEGMENTER_WASM` 指定分词产物 |
+| 外部提取和向量服务 | `CONTEXT_EXTRACTOR_KEY`、`CONTEXT_SILICONFLOW_KEY` 分别注入。核对费用上限、数据授权和共享账本后再开启 |
+| [Webhook](/docs/webhooks#四步接入) | `WEBHOOK_PROVIDER_NAME` 默认 `standard`。按签名方案填写 `WEBHOOK_VERIFICATION_KEY`、`WEBHOOK_ENDPOINT_ID`。`WEBHOOK_PREVIOUS_VERIFICATION_KEY` 仅在轮换期间使用 |
+
+## 生产部署
+
+用[部署向导](/docs/deployment#部署组合与内网交付)时，先在 `deploy.env` 核对管理台域名、存储和集群选择。默认同源部署会根据 `ADMIN_ORIGIN` 设置公开地址和认证地址。在 `runtime.env` 中配置采集器、可信代理和选装模块。需要 JSON 时，将文件放到实例目录的 `certificates/verluma.json`，再写入以下一行。这个目录已经只读挂载给两个进程。
+
+```dotenv
+VERLUMA_CONFIG_FILE=/certificates/verluma.json
+```
+
+**自行启动 API 和 Worker** 时，逐项核对以下内容。别把开发示例的密钥复制到生产。
+
+1. 两端都使用 `NODE_ENV=production`，核对三个公开地址、认证密钥、应用数据库连接和共享状态后端。
+2. 填写存储端点、私有桶、应用访问凭证和 OTLP 采集器地址。
+3. 设置 `HATCHET_PROVIDER=real` 和 `HATCHET_CLIENT_TOKEN`。安装了 AI 时配置真实模型。拆分进程时两端使用相同的策略、预算和密钥。
+4. 给独立迁移任务提供迁移连接。发布管理台前确定是否跨域。启动后检查 `/readyz` 返回 200，再完成一次登录和实际业务操作。
+
+### 从文件读取密钥
+
+可以继续直接设置凭证。使用 Docker Secrets、Kubernetes Secret 或其他挂载文件时，把变量换成同名的 `_FILE` 形式，值填**进程内可见的绝对路径**。例如将 `BETTER_AUTH_SECRET` 换成 `BETTER_AUTH_SECRET_FILE=/run/secrets/auth`。文件只写凭证本身，不加引号或变量名，允许末尾有一个换行。不要同时填写直接值和文件。文件不可读、为空或包含多行时，启动会失败。轮换文件后重启 API 和 Worker。
+
+| 用途 | 支持的文件变量 |
+| --- | --- |
+| 登录、数据库和共享状态 | `BETTER_AUTH_SECRET_FILE`、`DATABASE_URL_FILE`、`REDIS_URL_FILE`。连接文件写完整 URL |
+| 对象存储、任务和日志 | `S3_ACCESS_KEY_ID_FILE`、`S3_SECRET_ACCESS_KEY_FILE`、`HATCHET_CLIENT_TOKEN_FILE`、`LOG_DRAIN_HTTP_TOKEN_FILE` |
+| Webhook | `WEBHOOK_VERIFICATION_KEY_FILE`、`WEBHOOK_PREVIOUS_VERIFICATION_KEY_FILE` |
+| 模型 | `AI_API_KEY_FILE`。多模型仍填 `"apiKeyEnv": "AI_PRIMARY_API_KEY"`，在环境中设置 `AI_PRIMARY_API_KEY_FILE` |
+| 上下文引擎 | `CONTEXT_DATABASE_URL_FILE`、`CONTEXT_EXTRACTOR_KEY_FILE`、`CONTEXT_SILICONFLOW_KEY_FILE` |
+
+**使用部署向导时**，将文件放在实例的 `.env.secrets/` 下，仅授予运行账号读取权限。旧实例先创建此目录。它只读挂载到 API 和 Worker 的 `/run/secrets/`。在 `runtime.env` 填文件变量，并清空 `deploy.env` 中对应的直接值。向导管理的数据库、Redis、内置存储和内置 Hatchet 继续使用生成的连接或凭证。外部存储和外部 Hatchet 可用文件。部署备份不含该目录，恢复后先重新挂载密钥再启动。
+
+生产环境会拒绝示例数据库密码、存储凭证、模型密钥及相关的开发占位值。文件读取后也执行相同校验。
+
+
+### 哪些由向导和镜像管理
+
+下面是排查端口、卷或镜像问题时用的索引。通常保留向导生成的值。**升级不能重新生成已有实例的密码或卷标识。**
+
+| 用途 | 变量 |
+| --- | --- |
+| 实例、配置目录与初始化 SQL | `PROJECT`、`CONFIG_DIR`、`INIT_SQL` |
+| 拆分 Worker、离线模式与网络隔离 | `API_ROLE`、`OFFLINE`、`ISOLATE_NETWORK` |
+| 宿主机端口 | `API_PORT` 默认 13000，`ADMIN_PORT` 默认 18080。容器内监听端口仍由 `APP_PORT` 控制 |
+| 镜像版本 | `API_IMAGE`、`ADMIN_IMAGE`、`POSTGRES_IMAGE`、`VALKEY_IMAGE`、`HATCHET_IMAGE`、`VGW_IMAGE` |
+| 数据库和缓存凭证 | `POSTGRES_PASSWORD`、`OWNER_DB_PASSWORD`、`APP_DB_PASSWORD`、`VALKEY_PASSWORD`。保留不同账号的权限边界 |
+| 任务服务 | `HATCHET_MODE` 选择内置或外部集群。`HATCHET_DB_PASSWORD`、`HATCHET_ADMIN_PASSWORD` 用于内置服务 |
+| 存储网关 | `STORAGE_PROVIDER`、`VGW_HOST_PORT`、`VGW_VOLUME_ID`、`VGW_ROOT_ACCESS_KEY`、`VGW_ROOT_SECRET_KEY`。网关管理凭证不提供给业务进程 |
+| 非标准安装路径 | `MIGRATIONS_DIR`、`TYPST_BIN_PATH`、`TYPST_FONT_DIR`、`EXCELIZE_BIN_PATH`、`VERLUMA_CSV_ASSET_DIR`。使用配套镜像时无需手填 |
+
+### 仅在执行运维命令时提供
+
+- `SEED_SUPER_ADMIN_PASSWORD` 用于初始化或显式轮换管理密码。`EXTERNAL_REGISTER_DATABASE_URL` 只给外部客户端登记命令。
+- 切换共享状态时，分别用 `STATE_TRANSFER_POSTGRES_URL` 和 `STATE_TRANSFER_REDIS_URL` 指定两端。先停写并备份。
+- 迁移对象存储时使用独立的源桶和目标桶凭证。下面两列不能指向同一个桶。操作步骤见仓库 `scripts/deploy/storage/README.md`。
+
+| 源端 | 目标端 | 要求 |
+| --- | --- | --- |
+| `SOURCE_S3_ENDPOINT` | `TARGET_S3_ENDPOINT` | 服务地址 |
+| `SOURCE_S3_BUCKET` | `TARGET_S3_BUCKET` | 桶名，目标桶启用版本管理 |
+| `SOURCE_S3_ACCESS_KEY_ID` | `TARGET_S3_ACCESS_KEY_ID` | 迁移身份 |
+| `SOURCE_S3_SECRET_ACCESS_KEY` | `TARGET_S3_SECRET_ACCESS_KEY` | 对应密钥 |
+| `SOURCE_S3_REGION` | `TARGET_S3_REGION` | 默认 `us-east-1` |
+| `SOURCE_S3_FORCE_PATH_STYLE` | `TARGET_S3_FORCE_PATH_STYLE` | 默认 `true` |
+
+## 旧变量对照
+
+已经使用旧环境变量的项目可以分批迁移。找到左列名称，将值按右列类型填入文件，再移除同一项旧变量。无需迁移的字段继续保留原值。**不要把整份旧模型清单直接复制进文件**，先把其中的密钥换成环境变量引用。
+
+### 登录与企业同步
+
+| 旧变量 | JSON 字段 | 值 |
+| --- | --- | --- |
+| `AUTH_2FA_POLICY` | `auth.twoFactorPolicy` | 默认 `disabled`，也可选 `optional`、`super-admin`、`all` |
+| `AUTH_2FA_ROLES` | `auth.twoFactorRoles` | 角色编码数组，例如 `["auditor"]`。关闭两步验证时须为空 |
+| `AUTH_SESSION_IDLE_SECONDS` | `auth.sessionIdleSeconds` | 开发默认 7 天，生产和测试默认 900 秒 |
+| `AUTH_SESSION_MAX_SECONDS` | `auth.sessionMaxSeconds` | 开发默认 30 天，生产和测试默认 28800 秒 |
+| `ENTERPRISE_GRANT_TTL_SECONDS` | `enterprise.grantTtlSeconds` | 授权有效期，正整数秒，最长 30 天 |
+| `ENTERPRISE_EXPANSION_THRESHOLD` | `enterprise.expansionThreshold` | 新增授权需要复核的人数阈值，正整数 |
+| `ENTERPRISE_SYNC_BATCH_SIZE` | `enterprise.syncBatchSize` | 每批 1 至 500 人，默认 100 |
+| `LOG_DRAIN_TIMEOUT_MS` | `logging.drainTimeoutMs` | 500 至 30000 毫秒，默认 5000 |
+
+### AI 模型与用量
+
+| 旧变量 | JSON 字段 | 值 |
+| --- | --- | --- |
+| `AI_PROVIDER` | `ai.provider` | 单模型提供商，例如 `openai-compatible` |
+| `AI_MODEL` | `ai.model` | 网关实际接受的模型名 |
+| `AI_REASONING_TAG` | `ai.reasoningTag` | 推理标签，默认空字符串 |
+| `AI_MODEL_CONTEXT_TOKENS` | `ai.modelContextTokens` | 单模型窗口容量，未知型号显式填写 |
+| `AI_MODEL_MAX_OUTPUT_TOKENS` | `ai.modelMaxOutputTokens` | 单模型最大输出量 |
+| `AI_MODELS_JSON` | `ai.models` | 非空模型数组，替代单模型设置，密钥用 `apiKeyEnv` 引用 |
+| `AI_DEFAULT_MODEL` | `ai.defaultModel` | 已登记的模型 ID，默认取第一项 |
+| `AI_PREDICTION_MODEL` | `ai.predictionModel` | 已登记的模型 ID。省略时优先官方 Flash，再回退默认模型 |
+| `AI_MAX_STEPS` | `ai.maxSteps` | 每轮 1 至 10 步，默认 5 |
+| `AI_CONTEXT_MAX_MESSAGES` | `ai.contextMaxMessages` | 4 至 100 条，默认 30 |
+| `AI_CONTEXT_MAX_TOKENS` | `ai.contextMaxTokens` | 上下文预算 2000 至 128000，默认 24000 |
+| `AI_STREAM_TIMEOUT_MS` | `ai.streamTimeoutMs` | 流式超时，默认 120000 毫秒 |
+| `AI_DAILY_TOKEN_BUDGET` | `ai.dailyTokenBudget` | 每日额度，默认 500000 |
+| `AI_REDACT_FIELDS` | `ai.redactFields` | 字段名数组，例如 `["email"]` |
+
+### 上下文、外部助手与文件
+
+| 旧变量 | JSON 字段 | 值 |
+| --- | --- | --- |
+| `CONTEXT_PARSER` | `context.parser` | 解析器对象，包含 Python、脚本路径和超时 |
+| `CONTEXT_EXTRACTOR` | `context.extractor` | 外部提取配置，包含账本、费用上限和超时 |
+| `CONTEXT_SILICONFLOW` | `context.siliconflow` | 外部检索服务配置，费用上限使用十进制字符串 |
+| `CONTEXT_RETRIEVAL` | `context.retrieval` | 检索程序、索引目录、组装方式及可选向量配置 |
+| `EXTERNAL_CLIENTS` | `external.clients` | 客户端数组，登记和运行时使用同一份清单 |
+| `VERLUMA_TRANSFER_BUDGET` | `transfers.budget` | 字节数、并发、内存、超时和任务配额组成的对象 |
+
+这六项直接写 JSON 对象或数组，不需要把内容转义成字符串。上下文引擎的本地程序安装、目录权限与费用示例见仓库 `apps/api/src/features/context-engine/README.md`。
+
+### 升级后可移除的设置
+
+| 旧设置 | 现在怎么做 |
+| --- | --- |
+| `CAPTCHA_PROVIDER` | 生产默认且只允许 `cap`，开发和测试默认 `stub` |
+| `HATCHET_DASHBOARD_URL` | 仅 `doctor` 在真实引擎模式下用它检查控制台就绪状态 |
+| `LOG_LEVEL` | 已移除。仅要调整 Hatchet SDK 日志时使用 `HATCHET_CLIENT_LOG_LEVEL` |
+| `VITE_AGENT_WRITES` | 已移除。入口由服务端返回的复核能力决定 |
+| `ALLOW_DEMO_SEED` | 不再放行。确需在开发和测试以外运行演示种子时，必须在当次命令明确传入 `--allow-demo-seed` |
+
+## 排查配置问题
+
+| 现象 | 先查哪里 |
+| --- | --- |
+| 改了端口仍无效 | 确认编辑的是 `.env`，检查终端中的 `APP_PORT`，再看启动日志里的实际地址 |
+| 提示 `VERLUMA_CONFIG_FILE` 无法读取 | 检查文件路径、进程读取权限和 JSON 语法。容器不能直接使用宿主机路径 |
+| 提示重复配置 | 根据报错的旧变量名查上表，检查终端、`.env`、`runtime.env` 和部署平台注入值，只保留一处 |
+| 生产启动时提示模型无效 | 核对模型容量、密钥引用和非空清单中的所有模型。`doctor` 通过后仍需验证真实模块启动 |
+| 管理台仍请求旧 API 地址 | 查构建时的 `VITE_API_BASE_URL`，重新构建并部署管理台 |
+| 导入导出不可用 | 先确认没有运行 `dev:lite`，再查模块是否安装、两端预算是否一致、任务成本是否超过 Worker 槽位 |

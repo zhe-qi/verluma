@@ -18,7 +18,14 @@ import type {
 } from '@verluma/contract'
 
 import type { ApprovalCard } from './approval'
-import { HistoryChatMessage, LiveChatMessage, type ApprovalControls } from './chat-messages'
+import {
+  getLiveToolCard,
+  getTurnDiagnosis,
+  withTurnDiagnosis,
+  HistoryChatMessage,
+  LiveChatMessage,
+  type ApprovalControls,
+} from './chat-messages'
 import type { AiUiMessage } from './chat-transport'
 
 const approval: ApprovalControls = {
@@ -369,5 +376,65 @@ test('审计详情只在服务端提供提案时展示差异', async () => {
     expect(page.getByText(m.ai_audit_execution_id()).elements()).toHaveLength(1)
     expect(page.getByRole('region', { name: m.ai_proposal_changes() }).elements()).toHaveLength(0)
     expect(page.getByText('值班账号').elements()).toHaveLength(0)
+  }
+})
+
+test('当轮资料工具还在流中时不提前启动引用读取或提供即将卸载的按钮', async () => {
+  const render = mount()
+  const fetcher = vi.spyOn(window, 'fetch').mockRejectedValue(new Error('尚未核权'))
+  onTestFinished(() => fetcher.mockRestore())
+  const card = {
+    ...rootCard,
+    toolName: 'queryDocuments',
+    result: { sources: [{ ref: 'opaque', revision: 'one', first: 1, last: 1 }] },
+  }
+  const output = toolOutput('document', card.toolName, { kind: 'card', card })
+  expect(getLiveToolCard(output)).toMatchObject({ toolName: card.toolName })
+  render(liveMessage([output]))
+  await new Promise((resolve) => requestAnimationFrame(resolve))
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+test('混合业务卡和资料卡只保留当轮定位，其他工具须在原消息逐一通过回放核验', () => {
+  const hidden = { visibility: 'hidden', notice: '历史业务数据已隐藏' } as const
+  const id = crypto.randomUUID()
+  const message = {
+    id,
+    role: 'assistant',
+    sequence: 2,
+    content: hidden,
+    createdAt: '2026-12-06T12:00:00Z',
+    toolCards: [rootCard, hidden],
+  } as const
+  const locator = { ref: 'opaque-ticket', revision: 'one', first: 1, last: 1 }
+  const card = {
+    ...emptyChildCard,
+    toolName: 'queryDocuments',
+    result: { sources: [locator], text: '工具中的正文' },
+    args: { query: '原始参数' },
+  }
+  const current = getTurnDiagnosis({
+    id,
+    role: 'assistant',
+    parts: [
+      toolOutput('query', rootCard.toolName, { kind: 'card', card: rootCard }),
+      toolOutput('document', card.toolName, { kind: 'card', card }),
+      { type: 'text', text: '请按引用中的条件核对。' },
+    ],
+  })
+  expect(current?.documents).toHaveLength(1)
+  expect(JSON.stringify(current)).not.toMatch(/工具中的正文|原始参数|总公司/u)
+  const valid = withTurnDiagnosis({ ...message, toolCards: [rootCard, hidden] }, current)
+  expect(valid.content.visibility).toBe('visible')
+  expect(valid.toolCards).toMatchObject([
+    rootCard,
+    { toolName: 'queryDocuments', args: null, result: { sources: [locator] } },
+  ])
+  for (const invalid of [
+    { ...message, toolCards: [hidden, hidden] },
+    { ...message, toolCards: [emptyChildCard, hidden] },
+    { ...message, id: crypto.randomUUID(), toolCards: [rootCard, hidden] },
+  ]) {
+    expect(withTurnDiagnosis(invalid, current)).toEqual(invalid)
   }
 })

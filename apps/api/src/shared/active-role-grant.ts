@@ -18,7 +18,7 @@ export function activeRoleGrantSql(binding = sql`${userRoles}`, role = sql`${rol
               or ${role}.scope_overrides @> '[{"dataScope":"DEPT_AND_CHILDREN"}]'::jsonb))
       or
       (${department} is not null
-        and (${binding}.source = 'manual' or ${binding}.expires_at > now())
+        and (${binding}.source = 'manual' or ${binding}.expires_at > statement_timestamp())
         and ${role}.code <> 'super_admin'
         and ${role}.permissions <@ ${sql.param(DEPARTMENT_PERMISSIONS)}::text[]
         and ${role}.data_scope not in ('ALL', 'CUSTOM')

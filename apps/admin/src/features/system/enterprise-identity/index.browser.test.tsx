@@ -15,7 +15,7 @@ import {
 } from '@tanstack/react-router'
 import { createRoot } from 'react-dom/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 
 import type { EnterpriseMapping, EnterpriseStatus } from '@verluma/contract'
 
@@ -43,6 +43,12 @@ const admin: AdminAuthProfile = {
   roles: [],
   mustChangePassword: false,
   twoFactorEnabled: true,
+}
+
+const workspace = (name: string) => page.getByRole('tab', { name, exact: true })
+async function openJson() {
+  await workspace('连接设置').click()
+  await page.getByRole('button', { name: '高级 JSON', exact: true }).click()
 }
 
 const stepProof = 'p'.repeat(43)
@@ -95,7 +101,19 @@ function mount(user: AdminAuthProfile, handler: typeof window.fetch) {
     ]),
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const fetcher = vi.spyOn(window, 'fetch').mockImplementation(handler)
+  const fetcher = vi.spyOn(window, 'fetch').mockImplementation(async (url, init) => {
+    const href = url instanceof Request ? url.url : String(url)
+    if (
+      href.endsWith('/departments/list') &&
+      typeof init?.body === 'string' &&
+      !JSON.parse(init.body).json.limit
+    ) {
+      return Response.json({
+        json: { items: [{ id: departmentId, name: '本地总部', code: 'hq' }] },
+      })
+    }
+    return handler(url, init)
+  })
   onTestFinished(() => {
     clearStepUp()
     fetcher.mockRestore()
@@ -170,6 +188,9 @@ test.skipIf(!departmentsInstalled)(
       if (action === 'status') {
         return response(status)
       }
+      if (action === 'history') {
+        return response({ items: [], next: null })
+      }
       calls.push({ action, input })
       switch (action) {
         case 'connect':
@@ -213,10 +234,10 @@ test.skipIf(!departmentsInstalled)(
     await page.getByLabelText('预置应用').click()
     await page.getByRole('option', { name: /demo-app/ }).click()
     await button('建立连接').click()
-    await button('高级 JSON').click()
+    await openJson()
     await expect.element(editor).toBeEnabled()
     expect(calls).toEqual([{ action: 'connect', input: app }])
-    await expect.element(button('手动核对')).toBeDisabled()
+    await expect.element(button('手动核对')).not.toBeInTheDocument()
     await button('预览变更').click()
     await expect
       .element(page.getByRole('alert'))
@@ -253,7 +274,7 @@ test.skipIf(!departmentsInstalled)(
     await expect.element(dialog.getByText(/即将执行「确认同步」/)).toBeVisible()
     await dialog.getByRole('textbox', { name: '动态验证码' }).fill('123456')
     await button('验证并继续').click()
-    await expect.element(button('手动核对')).toBeEnabled()
+    await expect.element(button('预览变更')).toBeEnabled()
     await expect.element(page.getByText('2026-12-01 08:00:00')).toBeVisible()
     await expect.element(page.getByText(/已应用 1 人，暂停新增 0 人，跳过 1 人/)).toBeVisible()
     await expect.element(page.getByText(/已新增 1 项授权，撤销 1 项授权/)).toBeVisible()
@@ -266,6 +287,7 @@ test.skipIf(!departmentsInstalled)(
       'confirm',
     ])
     expect(calls.at(-1)?.input).toEqual({ id, mapping, proof })
+    await workspace('同步记录').click()
     await button('手动核对').click()
     await button('复验并应用').click()
     await expect.element(page.getByText('已被较新的同步替代')).toBeVisible()
@@ -300,7 +322,7 @@ test.skipIf(!departmentsInstalled)(
       await page.getByLabelText('当前连接器').click()
       await page.getByRole('option', { name }).click()
     }
-    await button('高级 JSON').click()
+    await openJson()
     const editor = page.getByLabelText('映射 JSON')
     const draft = JSON.stringify({ ...mapping, allowCreate: true })
     await editor.fill(draft)
@@ -325,7 +347,7 @@ test.skipIf(!departmentsInstalled)(
     await button('放弃修改').click()
     await expect.element(button('确认同步')).not.toBeInTheDocument()
     await select(/demo-app/)
-    await button('高级 JSON').click()
+    await openJson()
     await expect.element(editor).toHaveValue(JSON.stringify(mapping, null, 2))
     await expect.element(button('确认同步')).not.toBeInTheDocument()
     await editor.fill('{')
@@ -333,7 +355,7 @@ test.skipIf(!departmentsInstalled)(
     await button('放弃修改').click()
     await expect.element(page.getByText('已离开')).toBeVisible()
     history.push('/system/enterprise-identity')
-    await button('高级 JSON').click()
+    await openJson()
     await expect.element(editor).toHaveValue(JSON.stringify(mapping, null, 2))
     await expect.element(button('确认同步')).not.toBeInTheDocument()
   },
@@ -342,33 +364,38 @@ test.skipIf(!departmentsInstalled)(
 test.skipIf(!departmentsInstalled)(
   '整批拦截时保留撤权结果，未建号和冲突成员进入异常统计，历史计划不能冒充执行结果',
   async () => {
-    connected(() => ({
-      state: 'blocked',
-      reason: '批量扩权待重新预览确认',
-      expansions: 2,
-      summary: [
-        { subjectId: 'held-new', status: 'active', outcome: 'held', blocked: true, add: [] },
-        {
-          subjectId: 'held-existing',
-          status: 'active',
-          userId: crypto.randomUUID(),
-          outcome: 'held',
-          blocked: true,
-          remove: ['old-rule'],
-        },
-        { subjectId: 'skipped', conflict: '账号被停用', outcome: 'skipped' },
-        {
-          subjectId: 'completed',
-          userId: crypto.randomUUID(),
-          outcome: 'applied',
-          status: 'active',
-        },
-        {
-          subjectId: 'incomplete',
-          add: [{ sourceId: 'planned', roleId: crypto.randomUUID(), departmentId }],
-        },
-      ],
-    }))
+    connected((action) =>
+      action === 'history'
+        ? { items: [], next: null }
+        : {
+            state: 'blocked',
+            reason: '批量扩权待重新预览确认',
+            expansions: 2,
+            summary: [
+              { subjectId: 'held-new', status: 'active', outcome: 'held', blocked: true, add: [] },
+              {
+                subjectId: 'held-existing',
+                status: 'active',
+                userId: crypto.randomUUID(),
+                outcome: 'held',
+                blocked: true,
+                remove: ['old-rule'],
+              },
+              { subjectId: 'skipped', conflict: '账号被停用', outcome: 'skipped' },
+              {
+                subjectId: 'completed',
+                userId: crypto.randomUUID(),
+                outcome: 'applied',
+                status: 'active',
+              },
+              {
+                subjectId: 'incomplete',
+                add: [{ sourceId: 'planned', roleId: crypto.randomUUID(), departmentId }],
+              },
+            ],
+          },
+    )
+    await workspace('同步记录').click()
     await button('手动核对').click()
     await button('复验并应用').click()
     await expect.element(page.getByText('批量扩权待重新预览确认')).toBeVisible()
@@ -451,6 +478,8 @@ test.skipIf(!departmentsInstalled)(
           }
         case 'departments':
           return { items: [{ id: child, name: '本地研发', code: 'rd' }] }
+        case 'getById':
+          return { id: roleId, name: '研发负责人', code: 'rd_lead', isSystem: false }
         case 'roles':
           return {
             items: [
@@ -499,12 +528,12 @@ test.skipIf(!departmentsInstalled)(
       action: 'inspect',
       input: { id, roots: ['1'], roleIds: ['ext-1'] },
     })
-    await button('展开或收起 总部').click()
+    await page.getByRole('img', { name: '展开或收起 总部' }).click()
     await expect
-      .element(page.getByRole('button', { name: '研发组 2', exact: true }))
+      .element(page.getByRole('treeitem', { name: '研发组 2', exact: true }))
       .not.toBeInTheDocument()
-    await button('展开或收起 总部').click()
-    await page.getByRole('button', { name: /研发组/ }).click()
+    await page.getByRole('img', { name: '展开或收起 总部' }).click()
+    await page.getByRole('treeitem', { name: /研发组/ }).click()
     await expect.element(page.getByRole('heading', { name: '总部 / 研发组' })).toBeVisible()
     await page.getByLabelText('对应本地部门', { exact: true }).fill('研发')
     await page.getByRole('option', { name: /本地研发/ }).click()
@@ -516,6 +545,7 @@ test.skipIf(!departmentsInstalled)(
     await expect.element(page.getByRole('option', { name: /研发负责人/ })).toBeVisible()
     expect(page.getByRole('option', { name: /全局授权/ }).query()).toBeNull()
     await page.getByRole('option', { name: /研发负责人/ }).click()
+    await workspace('成员管理').click()
     await button('处置成员').click()
     const dialog = page.getByRole('dialog')
     await dialog.getByLabelText('本地账号', { exact: true }).fill('member')
@@ -548,6 +578,10 @@ test.skipIf(!departmentsInstalled)(
       },
     })
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375)
+    await workspace('组织映射').click()
+    await expect
+      .element(page.getByLabelText('授予本地角色', { exact: true }))
+      .toHaveValue('研发负责人')
     await button('删除规则').click()
     await expect.element(button('确认同步')).not.toBeInTheDocument()
   },
@@ -605,12 +639,12 @@ test.skipIf(!departmentsInstalled)(
     await expect.element(page.getByText(/同步根部门 ID · 1/)).toBeVisible()
     await button('载入映射草稿').click()
     await page.getByRole('alertdialog').getByRole('button', { name: '载入映射草稿' }).click()
-    await button('高级 JSON').click()
+    await openJson()
     await expect
       .element(page.getByLabelText('映射 JSON'))
       .toHaveValue(JSON.stringify({ ...mapping, allowCreate: true }, null, 2))
     expect(calls.some((c) => c.action === 'confirm' || c.action === 'resume')).toBe(false)
-    await button('历史批次').click()
+    await workspace('同步记录').click()
     await button('恢复同步').click()
     await button('复验并应用').click()
     await expect.element(page.getByText('恢复完成')).toBeVisible()
@@ -652,7 +686,7 @@ test.skipIf(!departmentsInstalled)(
     expect(calls.find((c) => c.action === 'confirm')?.input).toMatchObject({
       mapping: { reactivate: ['returnee'] },
     })
-    await button('高级 JSON').click()
+    await openJson()
     const editor = page.getByLabelText('映射 JSON')
     await expect.element(editor).toBeVisible()
     const value = editor.element()
@@ -664,19 +698,23 @@ test.skipIf(!departmentsInstalled)(
   '按部门核对只接受已确认映射中的外部部门，忽略当前草稿',
   async () => {
     const calls = connected((action) => {
+      if (action === 'history') {
+        return { items: [], next: null }
+      }
       if (action === 'reconcile') {
         return { state: 'applied', reason: '部门核对完成' }
       }
       throw new Error(action)
     })
     await page.viewport(375, 720)
-    await button('高级 JSON').click()
+    await openJson()
     await page.getByLabelText('映射 JSON').fill(
       JSON.stringify({
         ...mapping,
         departments: [{ externalId: 'draft-only', departmentId }],
       }),
     )
+    await workspace('同步记录').click()
     await button('按部门核对').click()
     await expect.element(button('复验并应用')).toBeDisabled()
     await page.getByLabelText('选择已确认映射的外部部门').click()
@@ -685,7 +723,9 @@ test.skipIf(!departmentsInstalled)(
     expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(375)
     await button('复验并应用').click()
     await expect.element(page.getByText('部门核对完成')).toBeVisible()
-    expect(calls).toEqual([{ action: 'reconcile', input: { id, externalDepartmentId: '1' } }])
+    expect(calls.filter((item) => item.action !== 'history')).toEqual([
+      { action: 'reconcile', input: { id, externalDepartmentId: '1' } },
+    ])
   },
 )
 
@@ -696,7 +736,8 @@ test.skipIf(!departmentsInstalled)('同名应用属于其他企业时不允许�
     },
     [{ ...app, enterpriseId: 'another-org' }],
   )
-  await expect.element(button('手动核对')).toBeEnabled()
+  await workspace('连接设置').click()
+  await expect.element(button('高级 JSON')).toBeEnabled()
   expect(button('轮换凭证').query()).toBeNull()
 })
 
@@ -721,7 +762,7 @@ test.skipIf(!departmentsInstalled)(
       [app],
     )
     await page.viewport(375, 720)
-    await button('高级 JSON').click()
+    await openJson()
     const draft = JSON.stringify({ ...mapping, allowCreate: true })
     await page.getByLabelText('映射 JSON').fill(draft)
     await button('预览变更').click()
@@ -796,13 +837,12 @@ test.skipIf(!departmentsInstalled)(
       }
     })
     await page.viewport(375, 720)
-    await button('历史批次').click()
+    await workspace('同步记录').click()
     await button('查看成员明细 · 1 人').click()
     await expect.element(page.getByText('复职将恢复旧授权')).toBeVisible()
     expect(button('处置成员').query()).toBeNull()
     expect(page.getByRole('button', { name: /撤销授权 · retired_reader/ }).query()).toBeNull()
-    await button('历史批次').click()
-    await button('高级 JSON').click()
+    await openJson()
     await page.getByLabelText('映射 JSON').fill(draft)
     await button('预览变更').click()
     await button('处置成员').click()
@@ -918,36 +958,185 @@ test.skipIf(!departmentsInstalled)(
     })
     await page.viewport(375, 780)
     await button('读取组织与权限').click()
-    const toggle = button('展开或收起 总部')
+    const toggle = page.getByRole('img', { name: '展开或收起 总部' })
     await expect.element(toggle).toBeVisible()
     const list = toggle.element().closest('ul')!
     expect(list.querySelectorAll('li').length).toBeLessThan(32)
     const scroll = list.parentElement!
-    const control = toggle.element()
+    const root = page.getByRole('treeitem', { name: /^总部 1/ })
+    const control = root.element()
     if (!(control instanceof HTMLButtonElement)) {
       throw new Error('未找到折叠按钮')
     }
     control.focus()
+    await userEvent.keyboard('{ArrowRight}')
+    const first = page.getByRole('treeitem', { name: '研发组0 TEAM-0' })
+    await expect.element(first).toHaveFocus()
+    await expect.element(first).toHaveAttribute('aria-level', '2')
+    await expect.element(first).toHaveAttribute('aria-setsize', '5000')
+    await expect.element(root).toHaveAttribute('aria-selected', 'true')
+    await userEvent.keyboard('{ArrowLeft}')
+    await expect.element(root).toHaveFocus()
+    await userEvent.keyboard('{End}')
+    await expect.element(page.getByRole('treeitem', { name: '独立分部 outside' })).toHaveFocus()
+    await userEvent.keyboard('{Home}')
+    await expect.element(root).toHaveFocus()
     scroll.scrollTop = scroll.scrollHeight
     await expect
-      .element(page.getByRole('button', { name: '独立分部 outside', exact: true }))
+      .element(page.getByRole('treeitem', { name: '独立分部 outside', exact: true }))
       .toBeInTheDocument()
-    expect(document.activeElement).toBe(toggle.element())
+    expect(document.activeElement).toBe(root.element())
     expect(list.querySelectorAll('li').length).toBeLessThan(32)
     scroll.scrollTop = 0
     await toggle.click()
     await expect
-      .element(page.getByRole('button', { name: '研发组0 TEAM-0', exact: true }))
+      .element(page.getByRole('treeitem', { name: '研发组0 TEAM-0', exact: true }))
       .not.toBeInTheDocument()
     const search = page.getByLabelText('搜索部门名称或 ID')
     await search.fill('team-4999')
-    await page.getByRole('button', { name: /研发组4999/ }).click()
+    await page.getByRole('treeitem', { name: /研发组4999/ }).click()
     await expect.element(page.getByRole('heading', { name: '总部 / 研发组4999' })).toBeVisible()
     await search.fill('')
-    await expect.element(toggle).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(root).toHaveAttribute('aria-expanded', 'false')
     await toggle.click()
     await expect
-      .element(page.getByRole('button', { name: '研发组0 TEAM-0', exact: true }))
+      .element(page.getByRole('treeitem', { name: '研发组0 TEAM-0', exact: true }))
       .toBeVisible()
   },
 )
+
+test.skipIf(!departmentsInstalled)(
+  '预览只在控件旁提示，自动定位其他部门的错误并逐项清除',
+  async () => {
+    const calls = connected((action) => {
+      if (action === 'inspect') {
+        return {
+          complete: true,
+          departments: [
+            { externalId: '1', parentId: null, name: '总部' },
+            { externalId: '2', parentId: '1', name: '研发组' },
+          ],
+          members: [],
+          capabilities: [],
+        }
+      }
+      if (action === 'departments') {
+        return { items: [{ id: departmentId, name: '本地总部', code: 'hq' }] }
+      }
+      throw new Error(action)
+    })
+    await button('读取组织与权限').click()
+    await button('添加规则').click()
+    await page.getByLabelText('适用成员').click()
+    await page.getByRole('option', { name: '指定外部角色' }).click()
+    await page.getByRole('treeitem', { name: /研发组/ }).click()
+    await page.getByLabelText('对应本地部门', { exact: true }).fill('总部')
+    await page.getByRole('option', { name: /本地总部/ }).click()
+    await expect.element(page.getByText('该本地部门已关联「总部」，请选择其他部门。')).toBeVisible()
+    await button('预览变更').click()
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument()
+    await expect.element(page.getByLabelText('对应本地部门', { exact: true })).toHaveFocus()
+    await button('清除对应本地部门').click()
+    await button('预览变更').click()
+    const external = page.getByLabelText('外部角色 ID', { exact: true })
+    await expect.element(external).toHaveFocus()
+    await expect.element(page.getByText('请填写外部角色 ID，最多 256 个字符。')).toBeVisible()
+    await expect.element(page.getByText('请选择要授予的本地角色。')).toBeVisible()
+    await external.fill('601')
+    await expect
+      .element(page.getByText('请填写外部角色 ID，最多 256 个字符。'))
+      .not.toBeInTheDocument()
+    await expect
+      .element(page.getByLabelText('授予本地角色', { exact: true }))
+      .toHaveAttribute('aria-invalid', 'true')
+    expect(calls.some(({ action }) => action === 'preview')).toBe(false)
+  },
+)
+
+test.skipIf(!departmentsInstalled)(
+  '根部门失焦提示空项，修正后可预览，改动规则废弃确认凭证',
+  async () => {
+    const calls = connected((action) => {
+      if (action === 'preview') {
+        return { state: 'preview', proof: 'b'.repeat(64), summary: [] }
+      }
+      throw new Error(action)
+    })
+    const roots = page.getByLabelText('同步根部门 ID')
+    await expect.element(roots).toHaveAttribute('aria-invalid', 'false')
+    await roots.fill('1,')
+    await page.getByLabelText('要核验的外部角色 ID').click()
+    await expect.element(roots).toHaveAttribute('aria-invalid', 'true')
+    await expect.element(button('读取组织与权限')).toBeDisabled()
+    await button('预览变更').click()
+    expect(calls).toHaveLength(0)
+    await roots.fill('1')
+    await expect.element(page.getByRole('alert')).not.toBeInTheDocument()
+    await button('预览变更').click()
+    await expect.element(button('确认同步')).toBeEnabled()
+    await button('添加规则').click()
+    await expect.element(button('确认同步')).not.toBeInTheDocument()
+    await button('删除规则').click()
+    await button('预览变更').click()
+    await expect.element(button('确认同步')).toBeEnabled()
+  },
+)
+
+test.skipIf(!departmentsInstalled)(
+  '切换工作区保留映射和预览，成员编辑后自动定位跨区错误',
+  async () => {
+    const calls = connected((action) => {
+      if (action === 'history') {
+        return { items: [], next: null }
+      }
+      if (action === 'preview') {
+        return { state: 'preview', proof: 'c'.repeat(64), summary: [] }
+      }
+      throw new Error(action)
+    })
+    await expect.element(workspace('组织映射')).toHaveAttribute('aria-selected', 'true')
+    await expect.element(page.getByText('换绑验证器')).not.toBeInTheDocument()
+    await expect
+      .element(page.getByLabelText('对应本地部门', { exact: true }))
+      .toHaveValue('本地总部')
+    await button('预览变更').click()
+    await expect.element(button('确认同步')).toBeEnabled()
+    await workspace('同步记录').click()
+    await expect.element(page.getByText('核对使用最近确认的映射，不会应用当前草稿。')).toBeVisible()
+    await expect.element(button('确认同步')).not.toBeInTheDocument()
+    await workspace('连接设置').click()
+    await expect.element(page.getByText('换绑验证器')).toBeVisible()
+    await workspace('组织映射').click()
+    await expect.element(button('确认同步')).toBeEnabled()
+    await button('添加规则').click()
+    await workspace('成员管理').click()
+    await expect.element(button('确认同步')).not.toBeInTheDocument()
+    await button('预览变更').click()
+    await expect.element(workspace('组织映射')).toHaveAttribute('aria-selected', 'true')
+    await expect.element(page.getByLabelText('授予本地角色', { exact: true })).toHaveFocus()
+    expect(calls.filter((call) => call.action === 'preview')).toHaveLength(1)
+  },
+)
+
+test.skipIf(!departmentsInstalled)('无效 JSON 跨区保留，撤销后恢复可视化草稿', async () => {
+  const calls = connected((action) => {
+    if (action === 'history') {
+      return { items: [], next: null }
+    }
+    throw new Error(action)
+  })
+  const roots = page.getByLabelText('同步根部门 ID')
+  await roots.fill('3')
+  await openJson()
+  const editor = page.getByLabelText('映射 JSON')
+  await editor.fill('{')
+  await workspace('同步记录').click()
+  await workspace('成员管理').click()
+  await expect.element(workspace('连接设置')).toHaveAttribute('aria-selected', 'true')
+  await expect.element(editor).toHaveValue('{')
+  await expect.element(editor).toHaveFocus()
+  await button('撤销本次 JSON 编辑').click()
+  await expect.element(workspace('组织映射')).toHaveAttribute('aria-selected', 'true')
+  await expect.element(roots).toHaveValue('3')
+  expect(calls.every((item) => item.action === 'history')).toBe(true)
+})

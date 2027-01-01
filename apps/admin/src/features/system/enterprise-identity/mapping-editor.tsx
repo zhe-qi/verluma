@@ -6,7 +6,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import { useForm } from '@tanstack/react-form'
+import { Tabs } from '@base-ui/react/tabs'
+import { useStore } from '@tanstack/react-form'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Eye,
@@ -18,15 +19,12 @@ import {
   Network,
   KeyRound,
 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 
-import {
-  EnterpriseMappingSchema,
-  type EnterpriseMapping,
-  type EnterpriseStatus,
-} from '@verluma/contract'
+import { type EnterpriseMapping, type EnterpriseStatus } from '@verluma/contract'
 
+import { readMapping, useMappingForm } from './mapping-form'
 import {
   ManualGrantReview,
   MemberEditor,
@@ -34,6 +32,7 @@ import {
   type ReviewTarget,
 } from './member-editor'
 import { Organization } from './organization'
+import { RecoveryReview } from './recovery-review'
 import { RunHistory, type Batch } from './run-history'
 import { SyncReport, SyncSummary } from './sync-report'
 
@@ -44,27 +43,6 @@ const example: EnterpriseMapping = {
   links: [],
   allowCreate: false,
   rules: [],
-}
-
-function readMapping(draft: EnterpriseMapping | string) {
-  let value: unknown = draft
-  if (typeof draft === 'string') {
-    try {
-      value = JSON.parse(draft)
-    } catch {
-      return { error: m.enterprise_identity_invalid_json() }
-    }
-  }
-  const parsed = EnterpriseMappingSchema.safeParse(value)
-  if (!parsed.success) {
-    const field = parsed.error.issues[0]?.path.join('.')
-    return {
-      error: field
-        ? m.enterprise_identity_invalid_mapping({ field })
-        : m.enterprise_identity_invalid_rule(),
-    }
-  }
-  return { mapping: parsed.data }
 }
 
 const guide: Record<keyof EnterpriseMapping, string> = {
@@ -129,12 +107,24 @@ function confirmation(pending: Pending | null) {
   }
 }
 
+const sections = [
+  ['mapping', m.enterprise_identity_tab_mapping],
+  ['members', m.enterprise_identity_tab_members],
+  ['runs', m.enterprise_identity_tab_runs],
+  ['settings', m.enterprise_identity_tab_settings],
+] as const
+type Section = (typeof sections)[number][0]
+
 export function MappingEditor({
+  addConnection,
+  dirty,
   connector,
   disabled,
   rotationTarget,
   onDirtyChange,
 }: {
+  addConnection: ReactNode
+  dirty: boolean
   connector: EnterpriseStatus['connectors'][number]
   disabled: boolean
   rotationTarget?: string
@@ -143,7 +133,11 @@ export function MappingEditor({
   const client = useQueryClient()
   const [pending, setPending] = useState<Pending | null>(null)
   const [review, setReview] = useState<ReviewTarget | null>(null)
-  const [history, setHistory] = useState(false)
+  const [selectedDepartment, setSelectedDepartment] = useState('')
+  const [section, setSection] = useState<Section>('mapping')
+  const history = section === 'runs'
+  const settings = section === 'settings'
+  const members = section === 'members'
   const [advanced, setAdvanced] = useState(false)
   const [beforeJson, setBeforeJson] = useState<EnterpriseMapping>(connector.mapping ?? example)
   const id = connector.id
@@ -191,7 +185,7 @@ export function MappingEditor({
         delete next.reactivate
         delete next.releaseHold
         inspection.reset()
-        form.reset({ mapping: next })
+        form.reset({ mapping: next, json: null })
         setBeforeJson(next)
         onDirtyChange(false)
       }
@@ -240,31 +234,69 @@ export function MappingEditor({
     },
     onError: (error) => applyServerError(error),
   })
-  const form = useForm({
-    defaultValues: { mapping: (connector.mapping ?? example) as EnterpriseMapping | string },
-    onSubmit: ({ value }) => {
-      const { mapping } = readMapping(value.mapping)
-      if (mapping) {
-        revoke.reset()
-        sync.mutate({ mode: 'preview', mapping })
+  const focusInvalid = useRef<(() => void) | null>(null)
+  const form = useMappingForm(
+    connector.mapping ?? example,
+    (mapping) => {
+      revoke.reset()
+      sync.mutate({ mode: 'preview', mapping })
+    },
+    () => {
+      if (section === 'settings' && advanced) {
+        document.getElementById(inputId)?.focus()
+      } else {
+        setSection('mapping')
+        focusInvalid.current?.()
       }
     },
-  })
-  // 可视化编辑和 JSON 共用同一草稿。任何改动都必须先放弃旧预览和一次性确认摘要。
-  function change(value: EnterpriseMapping | string) {
+    markEdited,
+  )
+  const { mapping: visual, json } = useStore(form.store, (state) => state.values)
+  const submitted = useStore(form.store, (state) => state.submissionAttempts > 0)
+  const value = json ?? visual
+  const parsed =
+    typeof value === 'string' ? readMapping(value) : { mapping: value, error: undefined }
+  const mapping = parsed.mapping
+  const issue = parsed.error ?? (submitted && advanced ? readMapping(value).error : undefined)
+  function switchSection(next: Section) {
+    if (next === 'mapping' || next === 'members') {
+      if (json !== null) {
+        if (!mapping) {
+          setSection('settings')
+          requestAnimationFrame(() => document.getElementById(inputId)?.focus())
+          return
+        }
+        form.setFieldValue('mapping', mapping)
+        form.setFieldValue('json', null)
+      }
+      setAdvanced(false)
+    }
+    setSection(next)
+  }
+  // 切换编辑方式保留有效草稿，内容变更立即废弃旧预览和确认凭证。
+  function markEdited(next: EnterpriseMapping | string) {
     sync.reset()
     setPending(null)
-    const previous = form.getFieldValue('mapping')
     if (
-      typeof value === 'string' ||
-      typeof previous === 'string' ||
-      value.roots.join(',') !== previous.roots.join(',')
+      typeof next === 'string' ||
+      json !== null ||
+      next.roots.join(',') !== visual.roots.join(',')
     ) {
       inspection.reset()
     }
-    form.setFieldValue('mapping', value)
-    const draft = typeof value === 'string' ? (readMapping(value).mapping ?? value) : value
+    const draft = typeof next === 'string' ? (readMapping(next).mapping ?? next) : next
     onDirtyChange(JSON.stringify(draft) !== JSON.stringify(connector.mapping ?? example))
+  }
+  function change(next: EnterpriseMapping | string) {
+    markEdited(next)
+    if (typeof next === 'string') {
+      form.setFieldValue('json', next)
+    } else {
+      if (json !== null) {
+        form.setFieldValue('json', null)
+      }
+      form.setFieldValue('mapping', next)
+    }
   }
   const approved =
     sync.variables?.mode === 'preview' && sync.data?.state === 'preview' && sync.data.proof
@@ -301,138 +333,120 @@ export function MappingEditor({
   const reconcile = connector.mapping
     ? (subjectId: string) => setPending({ mode: 'reconcile', subjectId })
     : undefined
+  const editing = !history && (!settings || advanced)
   return (
-    <div className="grid min-w-0 items-start gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">{m.enterprise_identity_mapping()}</h2>
-        <div className="flex flex-wrap gap-2">
-          {rotationTarget && (
-            <Button
-              type="button"
-              disabled={busy}
-              variant="outline"
-              onClick={() => setPending({ mode: 'rotate', application: rotationTarget })}
+    <Tabs.Root value={section} onValueChange={switchSection} className="grid min-w-0 gap-4">
+      <Tabs.List
+        aria-label={m.enterprise_identity_mapping()}
+        className="flex min-w-0 gap-1 overflow-x-auto border-b @md/content:gap-4"
+      >
+        {sections.map(([key, label]) => (
+          <Tabs.Tab
+            key={key}
+            value={key}
+            className="text-muted-foreground hover:text-foreground data-active:text-foreground data-active:border-primary focus-visible:ring-ring flex min-h-10 flex-1 items-center justify-center border-b-2 border-transparent px-1 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset @md/content:flex-none @md/content:px-2"
+          >
+            {label()}
+          </Tabs.Tab>
+        ))}
+      </Tabs.List>
+      <Tabs.Panel value={section} tabIndex={-1} className="grid min-w-0 gap-4">
+        {settings && (
+          <>
+            {addConnection}
+            <Card className="gap-0 divide-y px-4 py-0">
+              {rotationTarget && (
+                <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+                  <p className="text-muted-foreground min-w-0 flex-1 basis-56">
+                    {m.enterprise_identity_rotate_hint()}
+                  </p>
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    variant="outline"
+                    onClick={() => setPending({ mode: 'rotate', application: rotationTarget })}
+                  >
+                    <KeyRound />
+                    {m.enterprise_identity_rotate()}
+                  </Button>
+                </div>
+              )}
+              <RecoveryReview connectorId={id} disabled={busy} />
+              <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+                <p className="text-muted-foreground min-w-0 flex-1 basis-56">
+                  {m.enterprise_identity_advanced_hint()}
+                </p>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  variant="outline"
+                  aria-expanded={advanced}
+                  onClick={() => {
+                    if (advanced) {
+                      switchSection('mapping')
+                      return
+                    }
+                    setBeforeJson(visual)
+                    setAdvanced(true)
+                  }}
+                >
+                  {advanced ? <Network /> : <FileJson />}
+                  {advanced ? m.enterprise_identity_visual() : m.enterprise_identity_advanced()}
+                </Button>
+              </div>
+            </Card>
+          </>
+        )}
+        {history && (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-muted-foreground min-w-0 flex-1 basis-52 text-sm">
+              {m.enterprise_identity_reconcile_hint()}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {mapped.length > 0 && (
+                <Button
+                  type="button"
+                  disabled={busy}
+                  variant="outline"
+                  onClick={() => setPending({ mode: 'department', externalDepartmentId: '' })}
+                >
+                  <Network />
+                  {m.enterprise_identity_by_department()}
+                </Button>
+              )}
+              <Button
+                type="button"
+                disabled={busy || !connector.mapping}
+                variant="outline"
+                onClick={() => setPending({ mode: 'reconcile' })}
+              >
+                <RefreshCw />
+                {m.enterprise_identity_reconcile()}
+              </Button>
+            </div>
+          </div>
+        )}
+        {editing && (
+          <Card className="min-w-0 gap-4 px-4">
+            <form
+              className="grid min-w-0 gap-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void form.handleSubmit()
+              }}
             >
-              <KeyRound />
-              {m.enterprise_identity_rotate()}
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            aria-expanded={history}
-            onClick={() => setHistory(!history)}
-          >
-            <History />
-            {m.enterprise_identity_history()}
-          </Button>
-          {mapped.length > 0 && (
-            <Button
-              type="button"
-              disabled={busy}
-              variant="outline"
-              onClick={() => setPending({ mode: 'department', externalDepartmentId: '' })}
-            >
-              <Network />
-              {m.enterprise_identity_by_department()}
-            </Button>
-          )}
-          <Button
-            type="button"
-            disabled={busy || !connector.mapping}
-            variant="outline"
-            onClick={() => setPending({ mode: 'reconcile' })}
-          >
-            <RefreshCw />
-            {m.enterprise_identity_reconcile()}
-          </Button>
-        </div>
-      </div>
-      {history && (
-        <RunHistory
-          id={id}
-          disabled={busy}
-          onReconcile={reconcile}
-          onRestore={(batch) => setPending({ mode: 'restore', batch })}
-          onResume={(version) => setPending({ mode: 'resume', version })}
-        />
-      )}
-      <Card className="min-w-0 gap-4 px-4">
-        <form
-          className="grid min-w-0 gap-4"
-          onSubmit={(event) => {
-            event.preventDefault()
-            void form.handleSubmit()
-          }}
-        >
-          <form.Field
-            name="mapping"
-            validators={{ onSubmit: ({ value }) => readMapping(value).error }}
-          >
-            {(field) => {
-              const value = field.state.value
-              const parsed =
-                typeof value === 'string'
-                  ? readMapping(value)
-                  : { mapping: value, error: undefined }
-              const issue = field.state.meta.errors[0] || parsed.error
-              const mapping = parsed.mapping
-              return (
+              {settings ? (
                 <>
-                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                    <div className="bg-muted flex max-w-full flex-wrap gap-1 rounded-lg p-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={advanced ? 'ghost' : 'secondary'}
-                        disabled={busy || !mapping}
-                        aria-pressed={!advanced}
-                        onClick={() => {
-                          if (mapping && typeof value === 'string') {
-                            form.setFieldValue('mapping', mapping)
-                          }
-                          setAdvanced(false)
-                        }}
-                      >
-                        <Network />
-                        {m.enterprise_identity_visual()}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={advanced ? 'secondary' : 'ghost'}
-                        disabled={busy}
-                        aria-pressed={advanced}
-                        onClick={() => {
-                          if (typeof value !== 'string') {
-                            setBeforeJson(value)
-                          }
-                          setAdvanced(true)
-                        }}
-                      >
-                        <FileJson />
-                        {m.enterprise_identity_advanced()}
-                      </Button>
-                    </div>
-                    <span className="text-muted-foreground text-xs tabular-nums">
-                      {mapping &&
-                        m.enterprise_identity_draft_summary({
-                          departments: mapping.departments.filter((item) => item.departmentId)
-                            .length,
-                          rules: mapping.rules.length,
-                        })}
-                    </span>
-                  </div>
-                  {advanced ? (
-                    <>
-                      <p
-                        id={inputId + '-hint'}
-                        className="text-muted-foreground text-sm leading-relaxed"
-                      >
-                        {connector.mapping
-                          ? m.enterprise_identity_mapping_hint()
-                          : m.enterprise_identity_sample()}
-                      </p>
+                  <p
+                    id={inputId + '-hint'}
+                    className="text-muted-foreground text-sm leading-relaxed"
+                  >
+                    {connector.mapping
+                      ? m.enterprise_identity_mapping_hint()
+                      : m.enterprise_identity_sample()}
+                  </p>
+                  <form.Field name="json">
+                    {(field) => (
                       <Textarea
                         id={inputId}
                         aria-label={m.enterprise_identity_json()}
@@ -445,103 +459,169 @@ export function MappingEditor({
                         onChange={(event) => change(event.target.value)}
                         onBlur={field.handleBlur}
                       />
-                      {!mapping && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={busy}
-                          onClick={() => {
-                            change(beforeJson)
-                            setAdvanced(false)
-                          }}
-                        >
-                          {m.enterprise_identity_discard_json()}
-                        </Button>
-                      )}
-                      <details>
-                        <summary className="cursor-pointer text-sm font-medium">
-                          {m.enterprise_identity_fields()}
-                        </summary>
-                        <dl className="mt-2 grid gap-3 text-sm leading-5 wrap-anywhere">
-                          {Object.entries(guide).map(([key, description]) => (
-                            <div className="space-y-1" key={key}>
-                              <dt className="font-mono text-xs font-semibold">{key}</dt>
-                              <dd className="text-muted-foreground">{description}</dd>
-                            </div>
-                          ))}
-                        </dl>
-                      </details>
-                    </>
-                  ) : (
-                    mapping && (
-                      <Organization
-                        id={id}
-                        data={inspection.data}
-                        mapping={mapping}
-                        inspecting={inspection.isPending}
-                        inspectedRoles={inspection.variables?.roleIds}
-                        disabled={busy}
-                        onInspect={(input) => {
-                          sync.reset()
-                          inspection.mutate(input)
-                        }}
-                        onChange={change}
-                        onReview={setReview}
-                      />
-                    )
-                  )}
-                  {!!mapping?.releaseHold?.length && (
-                    <p className="text-sm font-medium wrap-anywhere" role="status">
-                      {m.enterprise_identity_release_list({
-                        members: mapping.releaseHold.join(' · '),
-                      })}
-                    </p>
-                  )}
-                  {!!mapping?.reactivate?.length && (
-                    <p className="text-sm font-medium wrap-anywhere" role="status">
-                      {m.enterprise_identity_reactivation_list({
-                        members: mapping.reactivate.join(' · '),
-                      })}
-                    </p>
-                  )}
+                    )}
+                  </form.Field>
                   {issue && (
                     <p id={inputId + '-issue'} role="alert" className="text-destructive text-sm">
                       {issue}
                     </p>
                   )}
-                  {review && mapping && !manual && (
-                    <MemberEditor
-                      key={review.subjectId}
-                      target={review}
-                      inspection={inspection.data}
-                      mapping={mapping}
-                      onClose={() => setReview(null)}
-                      onSave={(next) => {
-                        change(next)
-                        setReview(null)
-                      }}
-                    />
+                  {!mapping && (
+                    <p className="text-muted-foreground text-xs">
+                      {m.enterprise_identity_json_return()}
+                    </p>
                   )}
+                  {!mapping && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => {
+                        change(beforeJson)
+                        setAdvanced(false)
+                        setSection('mapping')
+                      }}
+                    >
+                      {m.enterprise_identity_discard_json()}
+                    </Button>
+                  )}
+                  <details>
+                    <summary className="cursor-pointer text-sm font-medium">
+                      {m.enterprise_identity_fields()}
+                    </summary>
+                    <dl className="mt-2 grid gap-3 text-sm leading-5 wrap-anywhere">
+                      {Object.entries(guide).map(([key, description]) => (
+                        <div className="space-y-1" key={key}>
+                          <dt className="font-mono text-xs font-semibold">{key}</dt>
+                          <dd className="text-muted-foreground">{description}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </details>
                 </>
-              )
-            }}
-          </form.Field>
-          <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <Button type="submit" disabled={busy} variant={approved ? 'outline' : 'default'}>
-              {sync.isPending ? <Loader2 className="motion-safe:animate-spin" /> : <Eye />}
-              {m.enterprise_identity_preview()}
-            </Button>
-            <p className="text-muted-foreground min-w-0 flex-1 basis-56 text-xs leading-5">
-              {m.enterprise_identity_preview_hint()}
-            </p>
-          </div>
-          {revoke.isSuccess && !sync.data && (
-            <p role="status" className="text-sm">
-              {m.enterprise_identity_manual_revoked()}
-            </p>
-          )}
-        </form>
-      </Card>
+              ) : (
+                mapping && (
+                  <Organization
+                    selected={selectedDepartment}
+                    setSelected={setSelectedDepartment}
+                    members={members}
+                    onMapping={() => switchSection('mapping')}
+                    focusInvalid={focusInvalid}
+                    form={form}
+                    submitted={submitted}
+                    prefix={inputId}
+                    initial={!connector.mapping}
+                    id={id}
+                    data={inspection.data}
+                    mapping={mapping}
+                    inspecting={inspection.isPending}
+                    inspectedRoles={inspection.variables?.roleIds}
+                    disabled={busy}
+                    onInspect={(input) => {
+                      sync.reset()
+                      inspection.mutate(input)
+                    }}
+                    onChange={change}
+                    onReview={setReview}
+                  />
+                )
+              )}
+              {!!mapping?.releaseHold?.length && (
+                <p className="text-sm font-medium wrap-anywhere" role="status">
+                  {m.enterprise_identity_release_list({
+                    members: mapping.releaseHold.join(' · '),
+                  })}
+                </p>
+              )}
+              {!!mapping?.reactivate?.length && (
+                <p className="text-sm font-medium wrap-anywhere" role="status">
+                  {m.enterprise_identity_reactivation_list({
+                    members: mapping.reactivate.join(' · '),
+                  })}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-3 border-t pt-4">
+                <div className="grid min-w-0 flex-1 basis-48 gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {dirty && (
+                      <span className="text-xs font-medium">{m.enterprise_identity_changed()}</span>
+                    )}
+                    <span className="text-muted-foreground text-xs tabular-nums">
+                      {mapping &&
+                        m.enterprise_identity_draft_summary({
+                          departments: mapping.departments.filter((item) => item.departmentId)
+                            .length,
+                          rules: mapping.rules.length,
+                        })}
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground text-xs leading-5">
+                    {m.enterprise_identity_preview_hint()}
+                  </p>
+                </div>
+                <Button
+                  className="w-full @md/content:w-auto"
+                  type="submit"
+                  disabled={busy}
+                  variant={approved ? 'outline' : 'default'}
+                >
+                  {sync.isPending ? <Loader2 className="motion-safe:animate-spin" /> : <Eye />}
+                  {m.enterprise_identity_preview()}
+                </Button>
+              </div>
+              {revoke.isSuccess && !sync.data && (
+                <p role="status" className="text-sm">
+                  {m.enterprise_identity_manual_revoked()}
+                </p>
+              )}
+            </form>
+          </Card>
+        )}
+        {sync.data && (history ? sync.variables.mode !== 'preview' : editing) && (
+          <SyncReport
+            result={sync.data}
+            disabled={busy}
+            onReview={setReview}
+            onReconcile={reconcile}
+          >
+            {approved && (
+              <Button type="button" disabled={busy} onClick={() => setPending(approved)}>
+                <ShieldCheck />
+                {m.enterprise_identity_apply()}
+              </Button>
+            )}
+            {(sync.data.state === 'blocked' || sync.data.state === 'failed') && !history && (
+              <Button type="button" variant="outline" onClick={() => setSection('runs')}>
+                <History />
+                {m.enterprise_identity_open_history()}
+              </Button>
+            )}
+          </SyncReport>
+        )}
+
+        {history && (
+          <RunHistory
+            id={id}
+            disabled={busy}
+            onReconcile={reconcile}
+            onRestore={(batch) => setPending({ mode: 'restore', batch })}
+            onResume={(version) => setPending({ mode: 'resume', version })}
+          />
+        )}
+      </Tabs.Panel>
+      {review && mapping && !manual && (
+        <MemberEditor
+          key={review.subjectId}
+          target={review}
+          inspection={inspection.data}
+          mapping={mapping}
+          onClose={() => setReview(null)}
+          onSave={(next) => {
+            change(next)
+            setReview(null)
+          }}
+        />
+      )}
       {manual && (
         <ManualGrantReview
           {...manual}
@@ -555,22 +635,6 @@ export function MappingEditor({
             revoke.mutate({ userId: manual.userId, grant })
           }}
         />
-      )}
-      {sync.data && (
-        <SyncReport result={sync.data} disabled={busy} onReview={setReview} onReconcile={reconcile}>
-          {approved && (
-            <Button type="button" disabled={busy} onClick={() => setPending(approved)}>
-              <ShieldCheck />
-              {m.enterprise_identity_apply()}
-            </Button>
-          )}
-          {(sync.data.state === 'blocked' || sync.data.state === 'failed') && !history && (
-            <Button type="button" variant="outline" onClick={() => setHistory(true)}>
-              <History />
-              {m.enterprise_identity_open_history()}
-            </Button>
-          )}
-        </SyncReport>
       )}
       <ConfirmDialog
         open={pending !== null}
@@ -612,7 +676,7 @@ export function MappingEditor({
               change(pending.batch.mapping)
               inspection.reset()
               setAdvanced(false)
-              setHistory(false)
+              setSection('mapping')
             }
             return
           }
@@ -640,6 +704,6 @@ export function MappingEditor({
           />
         )}
       </ConfirmDialog>
-    </div>
+    </Tabs.Root>
   )
 }

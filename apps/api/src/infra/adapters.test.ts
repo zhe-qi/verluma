@@ -287,7 +287,6 @@ describe('Step 7 幂等底座与对称 Stub 外部适配层', () => {
       HATCHET_CLIENT_TOKEN: '',
       OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
       OTEL_SERVICE_NAME: 'verluma-api',
-      LOG_LEVEL: 'info',
     })
 
     const authLayer = AuthService.layerLive(testEnv).pipe(

@@ -9,7 +9,11 @@ import type { ProposalFormatSpec } from '#shared/ai/write-proposal'
 import type { DataScopePlan } from '#shared/data-scope/plan'
 import { appError, type AppError, type CapacityUnavailable } from '#shared/errors'
 import type { CoreRouterServices, ModuleRegistry } from '#shared/module-manifest'
-import type { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+import type {
+  AuthenticatedUser,
+  CurrentActor,
+  CurrentRequestContext,
+} from '#shared/request-context'
 import {
   type AiActionableToolError,
   type AiWriteProposal,
@@ -87,6 +91,8 @@ type ReadPermissions = readonly [Permission, ...Permission[]]
 export interface AiReadToolCapability {
   readonly name: string
   readonly description: string
+  /** 仅限预先选择的业务步骤，按当前权限复核版本化技能。普通文档不得在这里作为指令。 */
+  readonly stepGuide?: (allowed: ReadonlySet<Permission>) => string | undefined
   readonly fallbackPermission: Permission
   /** 仅固定权限且无自定义可见性分支的工具能作为业务技能的必要能力。 */
   readonly fixedReadPermissions?: ReadPermissions
@@ -122,6 +128,8 @@ export interface AiWriteToolCapability {
   readonly proposalSpec: ProposalFormatSpec
   readonly createFieldProjection?: AiCreateFieldProjection
   readonly readPermissions?: (args?: unknown) => readonly Permission[] | null
+  /** 写入范围由业务定义。审批时必须与预览完全一致，扩权也须重新确认。 */
+  readonly confirmationScope?: (actor: AuthenticatedUser, args: AiJson) => DataScopePlan | undefined
   /** 同时涉及多个账号时，须在审批框架单独锁操作者之前按统一顺序锁定。 */
   readonly lockApprovalUsers?: (args: AiJson) => Effect.Effect<void, AppError, AiToolServices>
   readonly normalizeArgs?: (
@@ -354,6 +362,7 @@ export function defineWriteTool<S extends z.ZodType>(config: {
   proposalSpec: ProposalFormatSpec
   createFieldProjection?: AiCreateFieldProjection
   readPermissions?: AiWriteToolCapability['readPermissions']
+  confirmationScope?: AiWriteToolCapability['confirmationScope']
   lockApprovalUsers?: (input: z.output<S>) => Effect.Effect<void, AppError, AiToolServices>
   normalizeArgs?: AiWriteToolCapability['normalizeArgs']
   buildProposal: (

@@ -8,12 +8,14 @@ import {
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
   notExists,
   or,
   sql,
 } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { Effect } from 'effect'
 
 import { DbService, type DrizzleDb } from '#infra/db.layer'
@@ -38,6 +40,7 @@ import {
   auditLogs,
 } from '@verluma/db/schema'
 
+import type { TaskRule } from './ai.logic.ts'
 import { AI_APPROVAL_TRANSITIONS, type AiApprovalTrigger } from './logic.ts'
 
 const conversationSort = {
@@ -402,8 +405,92 @@ export const archiveAiConversationRepo = Effect.fnUntraced(function* (id: string
   )
 })
 
+// 用户消息只接受纯文本输入。第二个部件由服务端生成，独立于发送给模型的消息窗口。
+export const latestTaskRuleRepo = Effect.fnUntraced(function* (
+  conversationId: string,
+  departmentId: string | null,
+) {
+  const db = yield* DbService
+  const [latest] = yield* db.use((d) =>
+    d
+      .select({ rule: sql<unknown>`${aiMessages.parts}->1` })
+      .from(aiMessages)
+      .where(
+        and(
+          eq(aiMessages.conversationId, conversationId),
+          eq(aiMessages.role, 'user'),
+          sql`${aiMessages.departmentId} IS NOT DISTINCT FROM ${departmentId}`,
+        ),
+      )
+      .orderBy(desc(aiMessages.sequence))
+      .limit(1),
+  )
+  return latest?.rule
+})
+
+// 只有原页面的待答指针通过会话、登录和草稿版本核验后才能补读用户明确提供的字段。
+export const formRequestRepo = Effect.fnUntraced(function* (
+  conversationId: string,
+  departmentId: string | null,
+  source: string,
+) {
+  const [row] = yield* (yield* DbService).use((d) =>
+    d
+      .select({ text: sql<string | null>`${aiMessages.parts}->0->>'text'` })
+      .from(aiMessages)
+      .where(
+        and(
+          eq(aiMessages.id, source),
+          eq(aiMessages.conversationId, conversationId),
+          eq(aiMessages.role, 'user'),
+          sql`${aiMessages.departmentId} IS NOT DISTINCT FROM ${departmentId}`,
+        ),
+      ),
+  )
+  return row?.text ?? undefined
+})
+
+// 首次回复可能尚未产生卡片。以首次操作号查同一会话所有重试，只认已经生成审批提案的记录。
+const hasPriorApproval = Effect.fnUntraced(function* (
+  conversationId: string,
+  actorId: string,
+  operation: string,
+) {
+  const db = yield* DbService
+  const request = alias(aiMessages, 'request')
+  const [row] = yield* db.use((d) =>
+    d
+      .select({ id: aiToolExecutions.id })
+      .from(aiToolExecutions)
+      .innerJoin(aiMessages, assistantSource)
+      .innerJoin(
+        request,
+        and(
+          eq(request.conversationId, aiMessages.conversationId),
+          eq(request.role, 'user'),
+          sql`${request.sequence} + 1 = ${aiMessages.sequence}`,
+        ),
+      )
+      .where(
+        and(
+          eq(aiToolExecutions.conversationId, conversationId),
+          eq(aiToolExecutions.actorId, actorId),
+          eq(aiToolExecutions.riskTier, 'write'),
+          isNotNull(aiToolExecutions.proposalJson),
+          sql`${request.parts}->1->>'operation' = ${operation}`,
+        ),
+      )
+      .limit(1),
+  )
+  return !!row
+})
+
 export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
   conversationId?: string
+  expectedMessages?: number
+  taskRule?: TaskRule
+  supersede?: boolean
+  clearPending?: boolean
   userId: string
   departmentId: string | null
   modelId: string
@@ -433,6 +520,9 @@ export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
               .where(
                 and(
                   eq(aiConversations.id, conversationId),
+                  input.expectedMessages === undefined
+                    ? undefined
+                    : eq(aiConversations.messageCount, input.expectedMessages),
                   personalConversationFilter(userId),
                   sql`${aiConversations.departmentId} IS NOT DISTINCT FROM ${departmentId}`,
                   eq(aiConversations.status, 'active'),
@@ -473,7 +563,10 @@ export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
               id: input.messageId,
               role: 'user',
               sequence: conversation.messageCount - 1,
-              parts: [{ type: 'text', text: input.text }],
+              parts: [
+                { type: 'text', text: input.text },
+                ...(input.taskRule ? [input.taskRule] : []),
+              ],
               searchText: input.text,
             },
             {
@@ -491,7 +584,45 @@ export const startAiTurnRepo = Effect.fnUntraced(function* (input: {
       if (inserted.length !== 2 || !assistant) {
         return yield* appError('CONFLICT', { resource: 'AI 消息' }, { message: '消息 ID 已提交' })
       }
-      return { conversation, assistantId: assistant.id }
+      // 不能依赖客户端传回旧指针或供应商成功调用取消工具。会话锁与待答保存、领取使用相同次序。
+      if (input.clearPending && conversationId) {
+        yield* db.use((d) =>
+          d
+            .delete(aiRuns)
+            .where(
+              and(
+                eq(aiRuns.actorId, userId),
+                sql`${aiRuns.state}->>'type' = 'clarification'`,
+                sql`${aiRuns.state}->>'conversationId' = ${conversationId}`,
+              ),
+            ),
+        )
+      }
+      if (input.supersede) {
+        yield* db.use((d) =>
+          d
+            .update(aiToolExecutions)
+            .set({
+              approvalStatus: 'rejected',
+              executionStatus: 'cancelled',
+              errorMessage: '用户已变更目标，请按当前目标重新核对。',
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(aiToolExecutions.conversationId, conversation.id),
+                eq(aiToolExecutions.actorId, userId),
+                eq(aiToolExecutions.riskTier, 'write'),
+                eq(aiToolExecutions.approvalStatus, 'pending'),
+                eq(aiToolExecutions.executionStatus, 'pending'),
+              ),
+            ),
+        )
+      }
+      const repeatedApproval = input.taskRule?.repeatOf
+        ? yield* hasPriorApproval(conversation.id, userId, input.taskRule.repeatOf)
+        : false
+      return { conversation, assistantId: assistant.id, repeatedApproval }
     }),
   )
 })
@@ -585,8 +716,13 @@ export const insertPendingApprovalRepo = Effect.fnUntraced(function* (
   input: typeof aiToolExecutions.$inferInsert & { messageId: string },
   source: Omit<(typeof AiToolProjectionSourceSchema)['_output'], 'executionId'>,
   sourceExecutionIds: string[],
+  operation?: string,
 ) {
   const db = yield* DbService
+  // 发卡前仍持有会话锁。同一轮不同工具调用号也只能为该业务目标生成一次审批。
+  if (operation && (yield* hasPriorApproval(input.conversationId, input.actorId, operation))) {
+    return yield* appError('CONFLICT', { resource: 'AI 审批' })
+  }
   const execution = yield* insertToolExecutionRepo(input)
   const part = { type: `tool-${input.toolName}`, executionId: execution.id, ...source }
   const [updated] = yield* db.use((d) =>

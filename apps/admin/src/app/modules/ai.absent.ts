@@ -44,7 +44,14 @@ export function useAiFormRun(_path: string, _page: AiFormPage) {
   return { finish: (_saved?: SavedForm) => {} }
 }
 export function useDictRun(_page: DictRunPage) {
-  return { control: null, finishDraft: (_id?: string) => {} }
+  return {
+    control: null,
+    finishDraft: (_id?: string) => {},
+    beginSave: (_code: string) => undefined,
+    failSave: (_error: unknown) => {},
+    notice: null,
+    lockCode: false,
+  }
 }
 export const ProposalHint = (_props: { id: string }) => null
 

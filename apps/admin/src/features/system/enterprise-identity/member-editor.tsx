@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { m } from '@/paraglide/messages.js'
+import { useForm, useStore } from '@tanstack/react-form'
 import { useState } from 'react'
 
 import type {
@@ -157,24 +158,63 @@ export function MemberEditor({
   const isRelease = target.canReleaseHold || mapping.releaseHold?.includes(subjectId)
   const command = isRelease ? 'releaseHold' : 'reactivate'
   const requested = mapping[command]?.includes(subjectId) ?? false
-  const [excluded, setExcluded] = useState(mapping.excluded?.includes(subjectId) ?? false)
-  const [reactivate, setReactivate] = useState(requested)
   const member = inspection?.members.find((item) => item.subjectId === subjectId)
   const boundUserId = target.boundUserId ?? member?.boundUserId
   const canUnlink = target.canUnlink ?? member?.canUnlink
-  const [account, setAccount] = useState(
-    mapping.links.find((link) => link.subjectId === subjectId)?.userId ?? '',
-  )
-  const [primary, setPrimary] = useState(
-    mapping.primaryOverrides.find((item) => item.subjectId === subjectId)?.externalId ?? '',
-  )
+  const form = useForm({
+    defaultValues: {
+      excluded: mapping.excluded?.includes(subjectId) ?? false,
+      reactivate: requested,
+      account: mapping.links.find((link) => link.subjectId === subjectId)?.userId ?? '',
+      primary:
+        mapping.primaryOverrides.find((item) => item.subjectId === subjectId)?.externalId ?? '',
+    },
+    validators: {
+      onChange: ({ value }) =>
+        !value.excluded &&
+        value.account &&
+        mapping.links.some((item) => item.subjectId !== subjectId && item.userId === value.account)
+          ? m.enterprise_identity_duplicate_account()
+          : undefined,
+    },
+    onSubmit: ({ value: { account, primary, excluded, reactivate } }) => {
+      const links = mapping.links.filter((item) => item.subjectId !== subjectId)
+      if (account && !excluded) {
+        links.push({ subjectId, userId: account })
+      }
+      const primaryOverrides = mapping.primaryOverrides.filter(
+        (item) => item.subjectId !== subjectId,
+      )
+      if (primary) {
+        primaryOverrides.push({ subjectId, externalId: primary })
+      }
+      const next = { ...mapping, links, primaryOverrides }
+      const exclusions = mapping.excluded?.filter((id) => id !== subjectId) ?? []
+      if (excluded) {
+        exclusions.push(subjectId)
+      }
+      if (exclusions.length) {
+        next.excluded = exclusions
+      } else {
+        delete next.excluded
+      }
+      const requests = mapping[command]?.filter((id) => id !== subjectId) ?? []
+      if (reactivate && !excluded) {
+        requests.push(subjectId)
+      }
+      if (requests.length) {
+        next[command] = requests
+      } else {
+        delete next[command]
+      }
+      onSave(next)
+    },
+  })
+  const { account, primary, excluded, reactivate } = useStore(form.store, (state) => state.values)
+  const duplicate = useStore(form.store, (state) => state.errors[0])
   const departments = mapping.departments.filter(
     (item) => !member || member.departmentIds.includes(item.externalId),
   )
-  const duplicate =
-    !excluded &&
-    account &&
-    mapping.links.some((item) => item.subjectId !== subjectId && item.userId === account)
   const options = departments.map(({ externalId }) => {
     const name = inspection?.departments.find((item) => item.externalId === externalId)?.name
     return { value: externalId, label: name ? name + ' · ' + externalId : externalId }
@@ -205,7 +245,10 @@ export function MemberEditor({
         {(canUnlink || mapping.excluded?.includes(subjectId)) && (
           <div className="space-y-2 rounded-md border p-3">
             <label className="flex items-center gap-2 text-sm font-medium">
-              <Switch checked={excluded} onCheckedChange={setExcluded} />
+              <Switch
+                checked={excluded}
+                onCheckedChange={(value) => form.setFieldValue('excluded', value)}
+              />
               {m.enterprise_identity_unlink()}
             </label>
             <p className="text-muted-foreground text-xs leading-relaxed">
@@ -217,16 +260,21 @@ export function MemberEditor({
           <div className="grid min-w-0 gap-2 text-sm">
             <span className="font-medium">{m.enterprise_identity_user()}</span>
             {(!boundUserId || !!account) && (
-              <LocalPicker kind="account" value={account} onChange={setAccount} clearable />
+              <form.Field name="account">
+                {(field) => (
+                  <LocalPicker
+                    kind="account"
+                    value={field.state.value}
+                    onChange={field.handleChange}
+                    error={duplicate}
+                    clearable
+                  />
+                )}
+              </form.Field>
             )}
             <p className="text-muted-foreground text-xs leading-relaxed">
               {m.enterprise_identity_binding_note()}
             </p>
-            {duplicate && (
-              <p role="alert" className="text-destructive">
-                {m.enterprise_identity_duplicate_account()}
-              </p>
-            )}
             <p className="text-muted-foreground text-xs leading-relaxed">
               {m.enterprise_identity_link_hint()}
             </p>
@@ -243,7 +291,7 @@ export function MemberEditor({
               className="w-full min-w-0"
               aria-label={m.enterprise_identity_primary()}
               value={primary}
-              onValueChange={setPrimary}
+              onValueChange={(value) => form.setFieldValue('primary', value)}
               options={[{ value: '', label: m.enterprise_identity_no_override() }, ...options]}
               fallbackLabel={primary}
               placeholder={m.enterprise_identity_no_override()}
@@ -253,10 +301,13 @@ export function MemberEditor({
             {m.enterprise_identity_primary_hint()}
           </p>
         </div>
-        {(target.canReactivate || isRelease || requested) && (
+        {!excluded && (target.canReactivate || isRelease || requested) && (
           <div className="space-y-2 rounded-md border p-3">
             <label className="flex items-center gap-2 text-sm font-medium">
-              <Switch checked={reactivate} onCheckedChange={setReactivate} />
+              <Switch
+                checked={reactivate}
+                onCheckedChange={(value) => form.setFieldValue('reactivate', value)}
+              />
               {isRelease ? m.enterprise_identity_release() : m.enterprise_identity_reactivate()}
             </label>
             <p className="text-muted-foreground text-xs leading-relaxed">
@@ -273,38 +324,7 @@ export function MemberEditor({
           <Button
             type="button"
             disabled={Boolean(duplicate)}
-            onClick={() => {
-              const links = mapping.links.filter((item) => item.subjectId !== subjectId)
-              if (account && !excluded) {
-                links.push({ subjectId, userId: account })
-              }
-              const primaryOverrides = mapping.primaryOverrides.filter(
-                (item) => item.subjectId !== subjectId,
-              )
-              if (primary) {
-                primaryOverrides.push({ subjectId, externalId: primary })
-              }
-              const next = { ...mapping, links, primaryOverrides }
-              const exclusions = mapping.excluded?.filter((id) => id !== subjectId) ?? []
-              if (excluded) {
-                exclusions.push(subjectId)
-              }
-              if (exclusions.length) {
-                next.excluded = exclusions
-              } else {
-                delete next.excluded
-              }
-              const requests = mapping[command]?.filter((id) => id !== subjectId) ?? []
-              if (reactivate) {
-                requests.push(subjectId)
-              }
-              if (requests.length) {
-                next[command] = requests
-              } else {
-                delete next[command]
-              }
-              onSave(next)
-            }}
+            onClick={() => void form.handleSubmit()}
           >
             {m.enterprise_identity_save_draft()}
           </Button>

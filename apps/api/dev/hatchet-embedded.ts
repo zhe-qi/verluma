@@ -31,7 +31,6 @@ export function selectDevHatchet(env: NodeJS.ProcessEnv) {
       .filter(Boolean)
       .join(',')
     env.HATCHET_CLIENT_TOKEN = ''
-    env.HATCHET_DASHBOARD_URL = ''
   }
 }
 

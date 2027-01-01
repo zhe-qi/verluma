@@ -33,7 +33,6 @@ const testEnv = parseEnv({
   HATCHET_CLIENT_TOKEN: '',
   OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
   OTEL_SERVICE_NAME: 'verluma-api',
-  LOG_LEVEL: 'info',
 })
 
 function makeStubRuntimeHarness() {

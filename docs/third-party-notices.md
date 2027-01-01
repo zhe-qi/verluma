@@ -2,6 +2,14 @@
 
 本项目的默认头像、登录背景和 README 横幅由维护者使用 AI 生成。以下声明适用于仓库内随附或改造的第三方源码与素材。通过 npm 安装的运行时依赖（如 React、TanStack、Tiptap）随包附带上游许可，不在此逐条列出。
 
+<!-- module:context-engine -->
+
+## 上下文检索
+
+含上下文模块的 API 和 Worker 镜像使用 [Tantivy 0.27.0](https://crates.io/crates/tantivy/0.27.0) 与 [jieba-rs 0.12.1](https://crates.io/crates/jieba-rs/0.12.1)，两者声明为 MIT 许可。构建时收集 Rust 依赖包根目录随附的许可、作者和声明文件，位于镜像的 `/app/share/context-engine/licenses/`。直接从源码分发或更换依赖时，请按两份 Cargo 锁文件复核各包及词典的许可。模型权重与 PostgreSQL 扩展不包含在镜像中。
+
+<!-- endmodule -->
+
 <!-- module:printing -->
 
 ## PDF 打印
@@ -409,7 +417,7 @@ SOFTWARE.
 
 ## Supabase Splinter
 
-`scripts/splinter.sql` 从 [上游规则](https://github.com/supabase/splinter/tree/cc529aa9d3eeffd2e64576c7591e60b22abd205c/lints) 提取 0001、0004、0006、0007、0008、0009、0011、0018、0030 的查询体，合并执行并调整输出字段和中文提示。0001 按外键等值条件匹配索引前缀，排除 `INCLUDE` 列，部分索引仅自动识别外键列上的单个 `IS NOT NULL` 条件。0009 比较索引定义时只去掉开头的索引名。
+`scripts/dev/splinter.sql` 从 [上游规则](https://github.com/supabase/splinter/tree/cc529aa9d3eeffd2e64576c7591e60b22abd205c/lints) 提取 0001、0004、0006、0007、0008、0009、0011、0018、0030 的查询体，合并执行并调整输出字段和中文提示。0001 按外键等值条件匹配索引前缀，排除 `INCLUDE` 列，部分索引仅自动识别外键列上的单个 `IS NOT NULL` 条件。0009 比较索引定义时只去掉开头的索引名。
 
 ```text
 The PostgreSQL License

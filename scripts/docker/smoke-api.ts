@@ -213,7 +213,6 @@ const main = Effect.gen(function* () {
     '-e',
     'S3_SECRET_ACCESS_KEY=smoke',
     '-e',
-    'CAPTCHA_PROVIDER=cap',
     '-e',
     'HATCHET_PROVIDER=real',
     '-e',

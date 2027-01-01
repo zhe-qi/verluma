@@ -1,12 +1,13 @@
+import { documentReadPermissions } from '@/app/modules/context-engine.gen'
 import type { ReadingPosition } from '@/components/ai-elements/conversation'
 import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
-import { evaluateUserPermission } from '@/components/can'
+import { canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAiAssistantStore, type AiTableTarget } from '@/stores/ai-assistant-store'
 import { useAuthStore } from '@/stores/auth-store'
 import { useChat } from '@ai-sdk/react'
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInfiniteQuery, useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -51,8 +52,6 @@ import { captureDisableSelection } from './use-disable-selection'
 import { captureFormRun } from './use-form-run'
 import { captureUserSelection } from './user-selection'
 import { useWorkbenchTurn } from './workbench-turn'
-
-const diagnosisPermissions = ['ai:use', 'user:read', 'role:read'] as const
 
 // 这些交互只能由当前可写轮次的瞬时事件触发，历史回放不能再次执行。
 const interactiveParts = new Set<string>([
@@ -377,6 +376,7 @@ export function useAssistantRuntime({
         chat.setMessages((messages) => messages.filter(({ id }) => id !== request.id))
       }
       if (responseError?.status === 409 && responseError.code === 'CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: orpc.ai.getConversation.key() })
         if (error.message === '此模型需要新建对话') {
           setConflict(true)
           return
@@ -502,7 +502,10 @@ export function useAssistantRuntime({
         (authority.data.user.id !== user?.id ||
           authority.data.user.mustChangePassword ||
           authority.data.twoFactorRequired ||
-          !evaluateUserPermission(authority.data, diagnosisPermissions, 'all'))))
+          ![
+            ...localTurn.diagnosis.permissions,
+            ...(localTurn.diagnosis.documents.length ? documentReadPermissions : []),
+          ].every((permission) => canUseOptionalAction(authority.data, permission)))))
   if (
     localTurn &&
     (!open || localTurn.owner !== user || archived || detailError || historyError || lostAccess)
@@ -516,7 +519,16 @@ export function useAssistantRuntime({
     setRechecking(false)
   }
   const loadingHistory = historyId === undefined || (open && Boolean(activeId) && !replayReady)
-  const disabled = archived || conflict || loadingHistory || !model
+  const taskPreferences = replayReady ? detail.data.taskPreferences : undefined
+  const modelChanged = model?.id !== detail.data?.modelId
+  const savingPreference = useIsMutating({ mutationKey: orpc.ai.setTaskPreferences.mutationKey() })
+  const disabled =
+    archived ||
+    conflict ||
+    loadingHistory ||
+    !model ||
+    savingPreference > 0 ||
+    Boolean(taskPreferences?.preferences && modelChanged)
   const title = detailReady ? (renamedTitle ?? detail.data.title) : m.ai_title()
   const persisted = finishedAfter !== null && history.dataUpdatedAt > finishedAfter
   const showRound =
@@ -528,6 +540,7 @@ export function useAssistantRuntime({
     }
   }, [busy, showRound, messages.length, setMessages])
   const storedMessages = replayReady ? history.data.pages.flatMap((page) => page.items) : []
+  const lastUserMessage = storedMessages.find(({ role }) => role === 'user')
   // 预览只用于渲染，不能参与审批、续写、诊断或上下文计算。
   const previewMessages =
     home &&
@@ -794,6 +807,7 @@ export function useAssistantRuntime({
             pageProtocol: model.supportsTools ? 2 : undefined,
             pageView: model.supportsTools && route.success ? { tabId, viewVersion: 1 } : undefined,
             clarification: pending?.pointer,
+            taskPreferences: taskPreferences?.preferences ? taskPreferences.pointer : undefined,
           },
         },
       )
@@ -922,6 +936,16 @@ export function useAssistantRuntime({
       retryReceipt: workbench.lookupFailed ? workbench.retry : null,
     },
     composer: {
+      task:
+        activeId && !archived && lastUserMessage?.content.visibility === 'visible'
+          ? {
+              conversationId: activeId,
+              messageId: lastUserMessage.id,
+              modelChanged,
+              taskPreferences,
+              canReconcile: evaluateUserPermission(user, 'ai:mutate'),
+            }
+          : undefined,
       undo:
         undoTask && !busy && !archived && canUndoAiPageFilters(undoTask)
           ? () => {

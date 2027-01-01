@@ -4,6 +4,7 @@ import { Context, Redacted } from 'effect'
 import { z } from 'zod'
 
 import { allowsStub, parseEnvSchema, RuntimeModeSchema } from '../env.ts'
+import { configuredSource, secretValue } from '../runtime-config.ts'
 
 const AiProviderSchema = z.enum(['stub', 'openai-compatible', 'openai', 'anthropic'])
 const AiIdSchema = z.string().trim().min(1).max(128)
@@ -96,7 +97,7 @@ function resolveAiModel(model: z.output<typeof AiModelSchema>, redactFields: str
 
 export type AiModelConfig = NonNullable<ReturnType<typeof resolveAiModel>>
 
-const AiEnvSchema = z
+export const AiEnvSchema = z
   .object({
     NODE_ENV: RuntimeModeSchema,
     AI_PROVIDER: AiProviderSchema.default('stub'),
@@ -205,6 +206,19 @@ const AiEnvSchema = z
         })
         return z.NEVER
       }
+      if (
+        !allowsStub(env) &&
+        (config.apiKey === 'replace-with-provider-key' ||
+          config.apiKey === 'CHANGE_ME' ||
+          config.apiKey?.startsWith('dev-only-'))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: modelsJson ? ['AI_MODELS_JSON', index, 'apiKey'] : ['AI_API_KEY'],
+          message: '生产环境禁止使用示例模型密钥',
+        })
+        return z.NEVER
+      }
       const model = resolveAiModel(config, redactFields)
       if (!model || ids.has(config.id)) {
         ctx.addIssue({
@@ -255,7 +269,30 @@ const AiEnvSchema = z
 export type AiEnv = z.output<typeof AiEnvSchema>
 
 export function parseAiEnv(source: Record<string, string | undefined>): AiEnv {
-  return parseEnvSchema(AiEnvSchema, source)
+  const config = configuredSource(source)
+  const apiKey = secretValue(source, 'AI_API_KEY')
+  const input = { ...config, AI_API_KEY: apiKey }
+  // 旧环境清单继续兼容。文件清单只允许引用模型专用密钥，不能读取其他服务凭证。
+  if (config.AI_MODELS_JSON && source.AI_MODELS_JSON === undefined) {
+    const models = z
+      .array(z.record(z.string(), z.unknown()))
+      .parse(JSON.parse(config.AI_MODELS_JSON))
+    const resolved = models.map(({ apiKeyEnv, ...model }) => {
+      if (apiKeyEnv === undefined) {
+        return model
+      }
+      if (typeof apiKeyEnv !== 'string' || !/^AI_(?:[A-Z0-9_]+_)?API_KEY$/.test(apiKeyEnv)) {
+        throw new Error('ai.models.apiKeyEnv 必须引用已设置的 AI_API_KEY 或 AI_*_API_KEY')
+      }
+      const value = apiKeyEnv === 'AI_API_KEY' ? apiKey : secretValue(source, apiKeyEnv)
+      if (!value?.trim()) {
+        throw new Error('ai.models.apiKeyEnv 引用的密钥未设置')
+      }
+      return { ...model, apiKey: value }
+    })
+    return parseEnvSchema(AiEnvSchema, { ...input, AI_MODELS_JSON: JSON.stringify(resolved) })
+  }
+  return parseEnvSchema(AiEnvSchema, input)
 }
 
 export class AiEnvService extends Context.Service<AiEnvService, AiEnv>()(

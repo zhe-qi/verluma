@@ -257,6 +257,13 @@ const verify = Effect.fnUntraced(function* (
       import { createAppHatchetTasks } from './apps/api/src/composition/tasks.ts'
       import { ACTIONS, adminContract } from './libs/contract/src/index.ts'
       const installed = moduleRegistry.installedModuleIds
+      const hasContext = installed.includes('context-engine')
+      assert.equal(Object.hasOwn(adminContract, 'contextEngine'), hasContext)
+      for (const action of ['context:read', 'context:write']) {
+        assert.equal(Object.hasOwn(ACTIONS, action), hasContext)
+      }
+      assert.equal(createAppHatchetTasks().some(task => task.name === 'context-engine.build'), hasContext)
+      assert.equal(createAppHatchetTasks(false, {}).some(task => task.name === 'context-engine.build'), false)
       const hasEnterprise = installed.includes('enterprise-identity')
       assert.equal(Object.hasOwn(adminContract, 'enterpriseIdentity'), hasEnterprise)
       const enterpriseEnv = {
@@ -369,6 +376,7 @@ const verify = Effect.fnUntraced(function* (
     ...(enterprise ? ['apps/admin/src/features/system/enterprise-identity/access.test.ts'] : []),
     'apps/api/src/features/dashboard/core.test.ts',
     ...(selected.includes('external') ? ['apps/api/src/http/plugins/external.plugin.test.ts'] : []),
+    ...(selected.includes('context-engine') ? ['libs/db/src/context-engine/policy.test.ts'] : []),
     ...(selected.includes('ai')
       ? [
           'apps/api/src/features/dict-health/ai.test.ts',
@@ -383,7 +391,7 @@ const verify = Effect.fnUntraced(function* (
   yield* pnpm('--filter', '@verluma/db', 'db:check-ddl')
   yield* pnpm('--filter', '@verluma/authz', 'authz:validate')
   yield* pnpm('check:static')
-  yield* pnpm('exec', 'node', 'scripts/agent/check.ts', '--guides-only')
+  yield* pnpm('exec', 'node', 'scripts/verify/agent-check.ts', '--guides-only')
   yield* pnpm('--filter', '@verluma/api', 'build')
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing-check.js')), printing)
   assert.equal(existsSync(join(cwd, 'apps/api/dist/printing')), printing)

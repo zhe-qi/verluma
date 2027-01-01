@@ -53,7 +53,7 @@ export function ciChecks(changes, matrix) {
     tools:
       !changes ||
       has(
-        /^(?:scripts\/(?:mcp|dev|verify|upgrade|experiments|codegen|template)\/|libs\/registry-plugin\/|(?:pnpm-|package\.json)|\.github\/workflows\/ci\.yml)/,
+        /^(?:scripts\/(?:mcp|dev|verify|upgrade|codegen|template|tests)\/|libs\/registry-plugin\/|(?:pnpm-|package\.json)|\.github\/workflows\/ci\.yml)/,
       ),
     // 核心与跨域回归可能通过真实文件接口间接使用引擎。
     buildNative: !scopes || scopes.core || matrixNative || !!scopes.extra?.length,

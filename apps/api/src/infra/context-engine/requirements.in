@@ -1,0 +1,9 @@
+defusedxml
+onnxruntime
+openpyxl
+pdfplumber
+pillow
+pypdfium2
+python-docx
+python-pptx
+rapidocr

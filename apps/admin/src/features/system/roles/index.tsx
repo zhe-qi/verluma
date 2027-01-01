@@ -1,4 +1,5 @@
 import { approvalPermissionMessages } from '@/app/modules/approvals.gen'
+import { contextEnginePermissionMessages } from '@/app/modules/context-engine.gen'
 import {
   useDepartmentOptions,
   installed as departmentsInstalled,
@@ -132,6 +133,7 @@ const permissionMessages: Readonly<
   'ops:read': [m.permission_group_ops, m.permission_ops_read],
   'ops:write': [m.permission_group_ops, m.permission_ops_write],
   ...approvalPermissionMessages,
+  ...contextEnginePermissionMessages,
 }
 
 const PERMISSION_GROUPS = Object.entries(ACTIONS).reduce<

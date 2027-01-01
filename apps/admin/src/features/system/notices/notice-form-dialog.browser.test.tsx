@@ -132,7 +132,9 @@ test('旧稿中已不在候选列表的角色可以独立移除，保存时只�
   let payload: unknown
   const fetcher = vi.spyOn(window, 'fetch').mockImplementation(async (url, init) => {
     if ((url instanceof Request ? url.url : String(url)).includes('roles/list')) {
-      return Response.json({ json: { items: [{ id: active, name: '有效角色', code: 'active' }] } })
+      const keyword = typeof init?.body === 'string' && JSON.parse(init.body).json.keyword
+      const items = keyword ? [] : [{ id: active, name: '有效角色', code: 'active' }]
+      return Response.json({ json: { items } })
     }
     payload = typeof init?.body === 'string' ? JSON.parse(init.body).json : undefined
     return Response.json({ json: { ...draft, targetRoleIds: [active] } })
@@ -159,7 +161,13 @@ test('旧稿中已不在候选列表的角色可以独立移除，保存时只�
       </LayoutProvider>
     </QueryClientProvider>,
   )
-  const remove = page.getByRole('button', { name: '移除已选角色 ' + previous })
+  const selected = page.getByRole('group', { name: '目标角色' })
+  const remove = selected.getByRole('button', { name: '移除已选角色 ' + previous })
+  const keep = selected.getByRole('button', { name: '移除已选角色 有效角色' })
+  await expect.element(keep).toBeVisible()
+  await selected.getByRole('textbox').fill('其他角色')
+  await expect.element(page.getByRole('checkbox', { name: /有效角色/ })).not.toBeInTheDocument()
+  await expect.element(keep).toBeVisible()
   await expect.element(remove).toBeVisible()
   await remove.click()
   await page.getByRole('button', { name: '保存草稿' }).click()

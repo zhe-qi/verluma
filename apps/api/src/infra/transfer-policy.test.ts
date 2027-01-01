@@ -18,9 +18,12 @@ afterEach(() => vi.unstubAllEnvs())
 it('开发模板提供可装载的文件预算，不依赖测试环境兜底值', async () => {
   const env = parseEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
   vi.stubEnv('NODE_ENV', 'development')
-  vi.stubEnv('VERLUMA_TRANSFER_BUDGET', env['VERLUMA_TRANSFER_BUDGET'])
+  vi.stubEnv('VERLUMA_CONFIG_FILE', env['VERLUMA_CONFIG_FILE'])
+  vi.stubEnv('VERLUMA_TRANSFER_BUDGET', undefined)
   vi.stubEnv('HATCHET_WORKER_SLOTS', env['HATCHET_WORKER_SLOTS'])
-  expect(deploymentBudget()).toBeDefined()
+  expect(deploymentBudget()?.slotCost).toBe(4)
+  vi.stubEnv('VERLUMA_DEV_LITE', '1')
+  expect(deploymentBudget()).toBeUndefined()
 })
 
 it('缺失安全预算不准入，非法或永远无法调度的部署在启动时失败', () => {

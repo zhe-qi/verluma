@@ -1,7 +1,7 @@
 import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
-import { DeleteResultSchema } from '#core/primitives'
+import { DeleteResultSchema, UuidSchema } from '#core/primitives'
 
 import {
   CreateDictItemInputSchema,
@@ -50,7 +50,10 @@ export const contract = {
 
   create: audited(
     adminProcedure('dict:write')
-      .errors(dictWriteErrors)
+      .errors({
+        ...dictWriteErrors,
+        ...pickOrpcErrors(['IDEMPOTENCY_IN_FLIGHT', 'IDEMPOTENCY_KEY_MISMATCH']),
+      })
       .meta(
         contractRoute({
           method: 'POST',
@@ -60,7 +63,14 @@ export const contract = {
           successStatus: 201,
         }),
       )
-      .input(CreateDictTypeInputSchema)
+      .input(
+        CreateDictTypeInputSchema.extend({
+          runId: UuidSchema.optional().describe('已确认本次提交的表单任务'),
+          operationId: UuidSchema.optional().describe(
+            '人工提交的稳定操作号，同一操作不可修改请求内容或切换登录会话',
+          ),
+        }).refine((input) => !input.runId || !!input.operationId, '任务提交必须指定操作号'),
+      )
       .output(DictTypeSchema),
     { resource: 'dict_type' },
   ),

@@ -7,6 +7,21 @@
 # - 发布前置迁移：node apps/api/dist/migrate.js
 # ==============================================================================
 
+# module:context-engine
+FROM rust:1.92.0-slim-bookworm AS context-builder
+RUN apt-get update && apt-get install -y --no-install-recommends clang llvm \
+    && rustup target add wasm32-unknown-unknown
+WORKDIR /segmenter
+COPY apps/api/src/infra/context-engine/ ./
+RUN cargo build --release --locked --target wasm32-unknown-unknown \
+    && cargo build --release --locked --manifest-path tantivy/Cargo.toml --target-dir /segmenter/target
+# 保留构建实际下载的 Rust 包随附许可及声明，按包名与版本分目录。
+RUN mkdir /segmenter/licenses && cd "$CARGO_HOME/registry/src" \
+    && find . -mindepth 3 -maxdepth 3 -type f \
+      \( -iname 'license*' -o -iname 'copying*' -o -iname 'notice*' -o -iname 'authors*' \) \
+      -exec cp --parents -t /segmenter/licenses {} +
+# endmodule
+
 # module:exports
 FROM golang:1.27.5-bookworm AS excelize-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -84,6 +99,12 @@ ENV APP_PORT=3000
 
 WORKDIR /app
 COPY LICENSE ./LICENSE
+# module:context-engine
+ENV CONTEXT_SEGMENTER_WASM=/app/bin/context_segmenter.wasm
+COPY --from=context-builder /segmenter/target/wasm32-unknown-unknown/release/context_segmenter.wasm /app/bin/context_segmenter.wasm
+COPY --from=context-builder --chmod=0555 /segmenter/target/release/context-benchmark /app/bin/context-search
+COPY --from=context-builder --chmod=a=rX /segmenter/licenses/ /app/share/context-engine/licenses/
+# endmodule
 # module:exports
 ENV EXCELIZE_BIN_PATH=/app/bin/verluma-excelize
 ENV VERLUMA_CSV_ASSET_DIR=/app/apps/api/dist/csv
@@ -113,6 +134,13 @@ COPY --from=builder --chown=node:node /app/apps/api/dev/state-transfer.mjs ./app
 COPY --from=builder --chown=node:node /app/libs/db/migrations ./libs/db/migrations
 
 USER node
+# module:context-engine
+RUN --network=none index=$(mktemp -d) \
+    && /app/bin/context-search --index-v3 "$index" </dev/null \
+    && test -s "$index/meta.json" \
+    && /app/bin/context-search --index-v3 "$index" </dev/null \
+    && rm -r "$index"
+# endmodule
 # module:exports
 RUN --mount=type=bind,from=excelize-check,source=/check-excelize,target=/check-excelize \
     test -x "$EXCELIZE_BIN_PATH" && test -w /tmp \

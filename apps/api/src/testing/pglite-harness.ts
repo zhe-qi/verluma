@@ -1,5 +1,3 @@
-import { openAsBlob } from 'node:fs'
-
 import { PGlite } from '@electric-sql/pglite'
 import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
@@ -10,18 +8,6 @@ import { CurrentTx, DbService, type TransactionOptions } from '#infra/db.layer'
 import { createPgliteTemplate, TEST_APP_ROLE } from './pglite-harness-template.ts'
 
 let templateSnapshotPromise: Promise<Blob> | undefined
-
-async function getPgliteTemplateSnapshot(): Promise<Blob> {
-  // 仅接受 Vitest 主进程当次注入的文件，普通测试和独立脚本保留进程内模板。
-  if (process.env['VITEST_WORKER_ID']) {
-    const { inject } = await import('vitest')
-    const path = inject('pgliteTrialSnapshot')
-    if (path) {
-      return openAsBlob(path)
-    }
-  }
-  return createPgliteTemplate()
-}
 
 interface RollbackTxControl {
   /** 在外层测试事务回滚模式下，显式触发已排队的 `onAfterCommit` 副作用钩子 */
@@ -55,7 +41,7 @@ export async function createPgliteTestHarness(options?: {
   readonly rollbackIsolationLevel?: TransactionOptions['isolationLevel']
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
-  const snapshot = await (templateSnapshotPromise ??= getPgliteTemplateSnapshot())
+  const snapshot = await (templateSnapshotPromise ??= createPgliteTemplate())
   const pg = await PGlite.create({ extensions: { btree_gist, pg_trgm }, loadDataDir: snapshot })
   const defaultLocalRole = options?.defaultLocalRole ?? TEST_APP_ROLE
   const dbLayer = DbService.layerPglite(pg, { defaultLocalRole })

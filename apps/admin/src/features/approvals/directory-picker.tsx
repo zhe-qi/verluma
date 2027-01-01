@@ -8,11 +8,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { TagSearchInput } from '@/components/ui/multi-combobox'
 import { InboxList } from '@/features/system/notifications/inbox-list'
 import { orpc } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Check, UsersRound, X } from 'lucide-react'
+import { Check, UsersRound } from 'lucide-react'
 import { useState } from 'react'
 
 type Choice = { id: string; name: string }
@@ -52,13 +53,23 @@ function DirectoryChoices({
 
   return (
     <>
-      <TableSearchInput
-        value={keyword}
-        onChange={setKeyword}
-        placeholder={
-          kind === 'role' ? m.approval_flow_role_search() : m.approvals_workflow_user_search()
-        }
-      />
+      {kind === 'role' ? (
+        <TableSearchInput
+          value={keyword}
+          onChange={setKeyword}
+          placeholder={m.approval_flow_role_search()}
+        />
+      ) : (
+        <TagSearchInput
+          label={m.approvals_workflow_people_selected()}
+          value={Array.from(selected, ([value, label]) => ({ value, label }))}
+          query={keyword}
+          onSearchChange={setKeyword}
+          placeholder={m.approvals_workflow_user_search()}
+          removeLabel={(item) => m.approvals_workflow_people_remove({ person: item.label })}
+          onRemove={(item) => onSelect({ id: item.value, name: item.label })}
+        />
+      )}
       <InboxList<Choice>
         active
         query={kind === 'role' ? listRoles : listUsers}
@@ -147,43 +158,19 @@ export function DirectoryPicker(props: DirectoryProps) {
               </DialogHeader>
               <DirectoryChoices kind={kind} selected={selected} onSelect={pick} />
               {kind === 'people' && (
-                <>
-                  {selected.size > 0 && (
-                    <div className="space-y-1">
-                      <p className="text-muted-foreground text-xs">
-                        {m.approvals_workflow_people_selected()}
-                      </p>
-                      <div className="max-h-32 overflow-y-auto">
-                        {[...selected].map(([id, name]) => (
-                          <Button
-                            key={id}
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            aria-label={m.approvals_workflow_people_remove({ person: name })}
-                            onClick={() => pick({ id, name })}
-                          >
-                            <X />
-                            <span className="truncate">{name}</span>
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <DialogFooter>
-                    <Button
-                      type="button"
-                      disabled={selected.size > 250}
-                      onClick={() => {
-                        setLabels(selected)
-                        props.onChange([...selected.keys()])
-                        setOpen(false)
-                      }}
-                    >
-                      {m.approval_flow_reviewer_apply()}
-                    </Button>
-                  </DialogFooter>
-                </>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    disabled={selected.size > 250}
+                    onClick={() => {
+                      setLabels(selected)
+                      props.onChange([...selected.keys()])
+                      setOpen(false)
+                    }}
+                  >
+                    {m.approval_flow_reviewer_apply()}
+                  </Button>
+                </DialogFooter>
               )}
             </DialogContent>
           </Dialog>

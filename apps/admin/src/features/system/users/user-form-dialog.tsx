@@ -1,11 +1,11 @@
 import { useDepartmentOptions } from '@/app/modules/departments.gen'
 import { EditorDialog } from '@/components/editor-dialog'
 import { PasswordInput } from '@/components/password-input'
-import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { MultiCombobox } from '@/components/ui/multi-combobox'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
@@ -15,7 +15,6 @@ import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -33,6 +32,16 @@ import { PasswordActions } from './password-field'
 
 const NONE_DEPT_VALUE = '__none__'
 const HIDDEN_DEPT_VALUE = '__hidden__'
+
+function departmentOption({ id, name, code }: AdminUser['memberships'][number]) {
+  const chipLabel = displayDepartmentName({ name, code })
+  return {
+    value: id,
+    label: m.users_department_option({ name: chipLabel, code }),
+    chipLabel,
+    department: { id, name, code },
+  }
+}
 
 const userFormSchema = CreateUserInputSchema.pick({ name: true })
   .extend({
@@ -201,10 +210,9 @@ export function UserFormDialog({
     },
   })
 
-  const formDepartmentOptions = (formDepartmentsQuery.data?.items ?? EMPTY_ARRAY).map((dept) => ({
-    value: dept.id,
-    label: m.users_department_option({ name: displayDepartmentName(dept), code: dept.code }),
-  }))
+  const formDepartmentOptions = (formDepartmentsQuery.data?.items ?? EMPTY_ARRAY).map(
+    departmentOption,
+  )
   return (
     <EditorDialog
       open
@@ -369,50 +377,21 @@ export function UserFormDialog({
           form={form}
           name="secondary"
           render={({ field }) => (
-            <FormItem>
+            <FormItem className="min-w-0">
               <FormLabel>{m.users_secondary_departments()}</FormLabel>
               <FormControl>
-                <Combobox
-                  value=""
-                  searchable
+                <MultiCombobox
+                  label={m.users_secondary_departments()}
+                  value={selectedSecondary.map(departmentOption)}
+                  options={formDepartmentOptions.filter(({ value }) => value !== selectedPrimary)}
+                  onValueChange={(next) => field.handleChange(next.map((item) => item.department))}
+                  removeLabel={(item) => m.users_remove_secondary({ name: item.chipLabel })}
                   onSearchChange={setDepartmentSearch}
                   loading={formDepartmentsQuery.isFetching}
                   placeholder={m.users_add_secondary()}
                   emptyMessage={m.users_no_matching_department()}
-                  options={formDepartmentOptions.filter(
-                    ({ value }) =>
-                      value !== selectedPrimary &&
-                      !selectedSecondary.some(({ id }) => id === value),
-                  )}
-                  onValueChange={(value) => {
-                    const item = formDepartmentsQuery.data?.items.find(({ id }) => id === value)
-                    if (item) {
-                      field.handleChange([
-                        ...selectedSecondary,
-                        { id: item.id, name: item.name, code: item.code },
-                      ])
-                    }
-                    setDepartmentSearch('')
-                  }}
                 />
               </FormControl>
-              <div className="flex flex-wrap gap-1">
-                {selectedSecondary.map((dept) => (
-                  <Button
-                    key={dept.id}
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    aria-label={m.users_remove_secondary({ name: displayDepartmentName(dept) })}
-                    onClick={() =>
-                      field.handleChange(selectedSecondary.filter(({ id }) => id !== dept.id))
-                    }
-                  >
-                    {displayDepartmentName(dept)}
-                    <X className="size-3" />
-                  </Button>
-                ))}
-              </div>
               {editingUser && (
                 <p className="text-muted-foreground text-xs">{m.users_secondary_hint()}</p>
               )}

@@ -438,6 +438,7 @@ export interface AiContextGroup {
   readonly sourceIds: readonly string[]
   readonly summary?: string
   readonly older?: boolean
+  readonly listKey?: string
 }
 
 const utf8 = new TextEncoder()
@@ -608,8 +609,18 @@ export function buildModelContextWindow(input: {
   let dropped = 0
   let foldedTools = 0
   function select(groups: readonly AiContextGroup[]) {
-    const accepted: AiContextGroup[] = []
-    for (const group of groups.toReversed()) {
+    const accepted = new Map<number, AiContextGroup>()
+    const lists = new Set<string>()
+    // 仅把可重查的列表后置，并在恢复原顺序前去掉完全相同的重复快照。
+    const priority = Array.from(groups.keys())
+      .reverse()
+      .sort((a, b) => Number(!!groups[a]!.listKey) - Number(!!groups[b]!.listKey))
+    for (const index of priority) {
+      const group = groups[index]!
+      if (group.listKey && lists.has(group.listKey)) {
+        dropped += group.messages.length
+        continue
+      }
       const needsSummary = group.older || !input.supportsTools
       const candidate: AiContextGroup =
         needsSummary && group.summary !== undefined
@@ -629,7 +640,10 @@ export function buildModelContextWindow(input: {
       if (tokens + size <= budget && count + candidate.messages.length <= input.maxMessages) {
         tokens += size
         count += candidate.messages.length
-        accepted.push(candidate)
+        accepted.set(index, candidate)
+        if (group.listKey) {
+          lists.add(group.listKey)
+        }
         if (candidate !== group) {
           foldedTools++
         }
@@ -637,7 +651,7 @@ export function buildModelContextWindow(input: {
         dropped += group.messages.length
       }
     }
-    return accepted.reverse()
+    return groups.flatMap((_, i) => (accepted.has(i) ? [accepted.get(i)!] : []))
   }
 
   const followups = select(input.followups ?? [])
@@ -680,7 +694,12 @@ export function aiToolContext(
     ],
     sourceIds: [executionId],
     summary: `当前可见查询结果（${toolName}）：${JSON.stringify(summarizeAiToolProjection(output))}`,
-    older: older && typeof output === 'object' && output !== null && 'items' in output,
+    ...(typeof output === 'object' &&
+      output !== null &&
+      'items' in output && {
+        older,
+        listKey: JSON.stringify([toolName, input, output]),
+      }),
   }
 }
 
@@ -743,6 +762,20 @@ export function projectReplayHistory(
   decisions: ReadonlyMap<string, AiReplayDecision>,
 ) {
   const history: AiContextGroup[] = []
+  // 写入只复用经核验的字段投影。工具依据缺失时也不能从原始请求恢复审批正文或受众 ID。
+  const projectedRequests = new Set<number>()
+  for (const row of rows) {
+    if (row.role !== 'assistant') {
+      continue
+    }
+    const restricted = toolReferences(row.parts).some((reference) => {
+      const decision = reference.success && decisions.get(reference.data.executionId)
+      return !decision || decision.hasFieldProjection
+    })
+    if (restricted) {
+      projectedRequests.add(row.sequence - 1)
+    }
+  }
   let newerTurns = 0
   for (const row of rows) {
     if (row.departmentId !== departmentId || row.role === 'system') {
@@ -750,6 +783,9 @@ export function projectReplayHistory(
     }
     if (row.role === 'user') {
       newerTurns += 1
+      if (projectedRequests.has(row.sequence)) {
+        continue
+      }
     }
     const text = replayText(row, decisions)
     if (text === null) {

@@ -174,12 +174,30 @@ pnpm verify --changed --json > /tmp/verify.json
 
 ### 改了开发脚本或文档
 
-- `pnpm verify --scripts --json` 单独检查 TypeScript 脚本，也可以把 `--scripts` 加到现有验证命令中。它在临时目录建立项目，检查 `scripts/**/*.ts` 和存在时的 `apps/api/dev/experiments/**/*.ts`。JavaScript 文件本身不做类型检查。`verify-database.ts` 需要放在派生工程的数据库包中执行，因此单独排除。
+初始化环境用 `pnpm setup`，检查环境和数据库用 `pnpm doctor`，两者都在 `scripts/dev/`。常用命令在根目录 `package.json` 中定义。
+
+| 任务                           | 目录                 | 常用入口                              |
+| ------------------------------ | -------------------- | ------------------------------------- |
+| 启动服务、查日志、生成业务切片 | `dev/`               | `pnpm dev`、`pnpm logs`、`pnpm slice` |
+| 查领域、契约和调用关系         | `context/`           | `pnpm context`                        |
+| 检查指引与 TypeScript 工具     | `verify/`、`mcp/`    | `pnpm agent:check`                    |
+| 选测、检查依赖边界             | `verify/`            | `pnpm verify`、`pnpm arch`            |
+| 批量改代码、检查测试质量       | `codegen/`           | `pnpm codemod`、`pnpm mutation`       |
+| 部署、容器初始化               | `deploy/`、`docker/` | `pnpm deployment`                     |
+| 查看上游修复                   | `upgrade/`           | `pnpm verluma updates --json`         |
+
+<!-- template:start -->
+
+源仓的 `template/` 负责生成派生工程和验证模块组合。`tests/` 集中存放源仓专用的装配和开发工具测试，使用 `pnpm template:check` 运行。
+
+<!-- template:end -->
+
+- `pnpm verify --scripts --json` 单独检查 TypeScript 脚本，也可以把 `--scripts` 加到现有验证命令中。它在临时目录建立项目，检查 `scripts/**/*.ts`。JavaScript 文件本身不做类型检查。`verify-database.ts` 需要放在派生工程的数据库包中执行，因此单独排除。
 - `pnpm agent:check` 检查本地链接和章节、组件示例、关键依赖版本、日志查询、结构化搜索、选测、切片预览，以及 MCP 跨文件诊断和重命名预览。pnpm 12 会直接转发参数，测试路径紧跟 `pnpm test` 即可。
 - `pnpm context --toolchain --json` 列出本机 Node、pnpm、安装包版本和锁文件摘要，按精确版本核对信任例外。来源只显示主机名。发布者身份和线上镜像版本需要另行核实。
 - TypeScript MCP 能刷新同一项目中已打开的依赖。无参诊断只汇总当前连接打开过且仍存在的文件。未打开或读取失败的文件不会因此得到验证，最终以编译结果为准。
 
-本指南和 `agent-check` 列出的核心 Skill（含已安装的 AI 扩展指南）中，TypeScript 围栏须注明示例类别。用 `node scripts/agent/check.ts --guides-only` 可单独复查指南，错误会指向原文行列。
+本指南和 `agent-check` 列出的核心 Skill（含已安装的 AI 扩展指南）中，TypeScript 围栏须注明示例类别。用 `node scripts/verify/agent-check.ts --guides-only` 可单独复查指南，错误会指向原文行列。
 
 - `ts api` 和 `ts admin` 是独立模块，分别在 `apps/api/src` 和 `apps/admin/src` 下用项目配置检查语法和类型。写全导入，直接使用真实契约和函数。检查不会执行示例。
 - `ts fragment` 用于依赖外部上下文的片段，只检查语法。请说明省略了哪些上下文。
@@ -271,93 +289,21 @@ pnpm logs --min-duration 500 --json
 
 修订审查指南时，可以从历史缺陷里挑一对修复前后的改动，在新对话中分别交给审查助手，不提前告诉它答案。记录漏报和误报，才能判断指南是否真的有帮助。
 
-## 可选的 Effect 诊断
-
-把 [@effect/tsgo 0.80.0](https://github.com/Effect-TS/tsgo/blob/%40effect%2Ftsgo%400.80.0/README.md) 的 `effect-tsgo` 放进 PATH，或用 `EFFECT_TSGO_BIN` 指向可执行文件。在仓库根目录运行 `node scripts/dev/effect-diagnostics.ts --json`。命令不会安装依赖。
-
-脚本用本地 TypeScript 文件清单核对 Effect 4 插件覆盖，报告三个用正反样本验证过的规则，分别是 `missingEffectContext`、`floatingEffectInVitest` 和 `missingStarInYieldEffectGen`。退出码 `0` 表示覆盖完整且没有命中，`1` 表示发现问题，`2` 表示工具或覆盖检查失败。遇到 `2` 先看 `coverage` 和 `error`，遇到 `1` 看 `findings`。交付前仍需类型检查和行为测试。
-
-## 开发任务评测
-
-`pnpm agent:eval` 用来比较开发助手完成同一任务的表现。它不调用模型。开发者只接收 `--prompt` 输出的需求和固定接口约定。省略该选项时，验收人可以看到范围和验收点。
-
-```bash
-pnpm agent:eval --json
-pnpm agent:eval --task filter --prompt
-```
-
-每轮使用同一基线的独立工程和新对话。验收人从固定版本的独立工程运行断言，保存测试输出与差异。题库随仓库交付，需要盲测时在开发副本中隔离题库与验收脚本。裁剪任务使用最小模板。验收一次记一次尝试，失败也计入。每次人工纠正记一次干预。没有采集到 token 用量时填 `null`。
-
-### 开发完成后单独验收
-
-`--accept` 接受已安装依赖的候选工程根目录。自测可用 `.`。在验收端运行下列命令即可复跑，不依赖开发者写的测试或 `verify` 报告。
-
-```bash
-pnpm agent:eval --task notice-push --accept . --json
-pnpm agent:eval --task filter --accept ../candidate --json
-pnpm agent:eval --task crud --accept ../candidate --json
-```
-
-- `notice-push` 需要公告模块。两套独立的 PGlite 实例分别验证有无推送服务。先读未读数预热缓存，推送时通过另一个账号的请求立即读取。这里观察推送服务边界，未覆盖真实网络或跨实例送达。
-- `filter` 检查三态、组合筛选、本人范围和总数，再在 Chromium 中从第二页切换和清空条件，检查实际请求。
-- `crud` 检查商品写入、启停、分页和重复编码。只读账号写入被拒后核对商品表和审计表快照。浏览器切换中英文，核对列表内容和编辑入口。
-
-后两题需要 Playwright Chromium。API 使用候选工程的迁移、oRPC 路由和权限拦截器，管理台使用候选页面和模拟接口。题目所要求的新功能在基线缺席时应失败。验收会在子进程执行候选代码并按需启动本机管理台，仅在隔离环境对可信副本运行。不要提供生产凭证。验收脚本可与候选分开维护，无法防御恶意代码篡改执行过程。
-
-成功退出码为 0。断言失败或运行不完整返回非零，标准输出保留 JSON，具体诊断在标准错误流。每项 `reason` 为 `null` 表示通过。环境缺失、超时或断言清单不全会记为 `incomplete`。
-
-要衡量操作查询是否有帮助，可用 `role-cap`、`notice-push`、`site-name` 和 `printing` 分别检查跨入口授权、公告推送时序、参数写入和独立 HTTP 插件。两组使用相同的故障变体和验收断言。比如在隔离副本里让角色上限恰好满额时也被拒绝，先确认角色服务回归确实失败，比较助手能否找到两个入口、选对测试并恢复边界行为。保留正常实现作为对照，避免把无须修改的代码当成缺陷。
-
-将每轮结果保存成 JSON 数组中的一行。例如，助手加好了筛选，但清空筛选后仍停留在第二页，就可以这样记录。
-
-```json
-[
-  {
-    "task": "filter",
-    "passed": false,
-    "attempts": 1,
-    "tokens": null,
-    "interventions": 0,
-    "misses": ["清空筛选未重置页码"],
-    "evidence": "第 2 页清空后仍请求 page=2"
-  }
-]
-```
-
-用 `pnpm agent:eval --report results.json --json` 查看通过率、首次无干预通过率、平均尝试次数、已知 token 均值、人工干预和遗漏项。先看 `missingTasks` 还有哪些任务没测，再查 `byTask` 的样本量与结果。做得多的任务会更影响 `passRate`。若希望每个已测任务权重一样，看 `coveredTaskPassRate`。最低的单项通过率见 `lowestTaskPassRate`。
-
-### 记录证据与前后配对
-
-在候选工程运行第一条命令，回到固定的验收工程运行第二条。以下假设候选工程在同级目录 `candidate`，且 `--changed` 覆盖了本轮全部改动。
-
-```bash
-pnpm verify --changed --json > /tmp/verify-filter.json
-pnpm agent:eval --task filter --variant v1 --artifact /tmp/verify-filter.json --accept ../candidate --json
-```
-
-把第二条命令返回的完整对象放进对应结果行的 `receipt`。前后两份报告用相同的任务和变体编号，每组各一行。准备好后再比较。
-
-```bash
-pnpm agent:eval --report candidate.json --baseline baseline.json --json
-```
-
-带 `--accept` 的回执分别记录工程验证 `verification` 和业务验收 `business.status`，任一未通过都不能将结果行标为通过。汇总分别查看 `engineering.passRate` 与 `business.passRate`。功能与隐含约束按断言统计，见 `featurePassRate`、`constraintPassRate` 和 `failures`。未完成计入分母，单列 `incomplete`。配对中的 `businessRegressions` 列出从通过变成失败的断言。
-
-省略 `--accept` 时沿用人工独立验收，生成回执时在候选工程中运行命令。人工判定的行统计在 `manualRuns`，保留原有总体通过率，不计入自动业务通过率。两种模式不能互相配对。自动验收还会核对断言清单及脚本摘要，断言变化后需用同一版本复跑两组。
-
-比较时会核对 Git 基线或派生锁、Node、依赖锁摘要、已安装领域和任务定义。结果列出哪些组进步或退步，以及尝试次数、人工干预、验证步骤和耗时的变化。差值按候选减基线计算。没有 `receipt` 的旧报告只能单独汇总。
-
-显式传入的参数值不能为空。计划、缺少有效 `changes` 的报告、执行状态矛盾或单测摘要与步骤不符的报告会被拒绝。`execution` 记录命令是否成功。题目中每个 `scope` 模式至少要匹配一个未删除的验证路径，缺少的模式列在 `missingScope` 中。例如只验证用户服务，不能证明已为 `scope` 题补了拒绝回归。
-
-即使执行成功，缺少指定范围、未运行单测或界面测试、根单测有跳过、TODO 或缺少应有结果时，`verification` 也会标为 `incomplete`。验证失败或不完整的行不能填通过。旧版回执缺少范围证据，需用原始验证报告重新生成。
-
-记录保留原报告的 SHA-256，不复制日志，也不执行报告中的命令。环境信息采集自当时的工程，无法证明未提交内容相同或报告来源可信。请保留原报告、代码差异和业务断言，并单独检查权限、持久化、界面和模块裁剪结果。
-
 <!-- module:ai -->
+
+## 在业务切片接入 AI Agent
+
+1. 从 `pnpm context users --json` 和相邻切片的 `ai.ts` 开始。读工具用 `defineReadTool` 声明执行权限、允许展示或发送的字段和受控结论。用户态即时诊断用 `currentTurnOnly`，业务查询仍要自己检查对象、操作和范围。
+2. 把用户原问解析成服务端可重核的目标。条件用 `Need` 声明类型、依赖和失败处理，按当前主体、范围、时间和目标版本调用 `assessNeeds`。查阅制度通过可选的 `StepContextProvider`。必须读原文时参照 `dictReview`、`noticeReview` 和 `checkRequirement`，不要把工具检索词当作必要条件。
+3. 新的模型调用复用 `prepareStep` 与现有配额。直接检索通过本轮预算先预留再按实际用量结算，业务前提由 `withStepBudget` 接入同一份额度。等待人工确认时保存任务版本与校验凭据。服务端只保留核验所需的摘要，不保存当轮原文或引用。
+4. 写入前重查当前业务权限和必要凭据，绑定本人确认过的完整输入。使用原业务事务和唯一操作号。恢复时只查该号的业务收据并核实实际记录。用 `assessCreationReceipt` 区分查重时的历史事实、最新观察与收据，无法证实就保留未明并禁止重复提交。
+5. 仿照字典和公告的回执测试，先让模型跳过工具，再试中途取消、改目标、资料换版、撤权、并发重复提交和丢回包。核对模型实际输入、业务记录、审计和重新打开的历史。若派生项目不安装资料模块，普通业务保持可用，带必要资料条件的场景必须停下。
 
 ## AI 评估与 OTel 链路
 
-要评估管理台里的 AI 助手，使用 `pnpm ai:eval`。若要比较开发助手改代码的效果，见[开发任务评测](#开发任务评测)。完整模板还有随 `pnpm test` 运行的 `apps/api/src/features/ai/eval.test.ts`。裁剪部门或导出模块后，这份跨模块用例不会交付。
+2026-12-24 的页面协议离线检查中，工具目录符合预期的轮数从 188/440 提升到 440/440，预设动作从 562/590 提升到 590/590。主要修复了保留筛选条件时打开页面、公告表单预填和工作台布局候选缺失。检查使用合成权限和页面状态，不衡量模型选择、浏览器执行或数据库写入成功率。后续改动应分别验证工具可见性、实际页面变化和业务回执。
+
+要评估管理台里的 AI 助手，使用 `pnpm ai:eval`。完整模板还有随 `pnpm test` 运行的 `apps/api/src/features/ai/eval.test.ts`。裁剪部门或导出模块后，这份跨模块用例不会交付。
 
 **多轮对话**用 `pnpm ai:eval --dialogues --dry-run` 查看 [24 组场景](../scripts/ai/ai-eval-dialogues.ts)及合成数据。用 `pnpm ai:eval --dialogues --replay observations.json` 离线核对实际观测。输入为非空 JSON 数组，每项的 `id` 必须匹配场景且不能重复，`turns` 按顺序提供该场景每一轮的观测。按[回放测试](../scripts/ai/ai-eval-dialogues.test.mjs)准备合成样本和脱敏事件，核对会话延续、工具调用、页面效果及回执。预览结果不能直接回放。多轮模式只支持预览或回放，不调用真实模型，也不支持自定义单轮用例、裁判或基线。
 

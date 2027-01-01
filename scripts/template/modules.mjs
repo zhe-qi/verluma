@@ -54,6 +54,7 @@ const testRequirements = {
     'external',
     'ai',
     'approvals',
+    'context-engine',
     'departments',
     'enterprise-identity',
     'exports',
@@ -92,6 +93,7 @@ export function selectedModules(excluded) {
 }
 
 const regeneratedFiles = new Map([
+  [templateOutputPaths.guards, 'registry'],
   ...registryOutputPaths.map((path) => [path, 'registry']),
   ['apps/admin/src/routeTree.gen.ts', 'routes'],
   ['libs/authz/cedar.schema.json', 'cedar'],
@@ -174,6 +176,11 @@ const bindingOwners = new Map(bindingSources)
 
 export function anyOfModules(path) {
   const file = bindingOwners.get(path) ?? path
+  if (
+    matchesGlob(file, 'apps/api/src/shared/{context-provider,context-needs,context-needs.test}.ts')
+  ) {
+    return ['ai', 'context-engine']
+  }
   if (file === 'libs/db/src/migrated-test-db.ts') {
     return ['external', 'exports']
   }
@@ -291,6 +298,7 @@ const generatedPaths = new Set([...regeneratedFiles.keys(), ...Object.values(tem
 function isAssemblySource(file) {
   return (
     file.startsWith('scripts/template/') ||
+    file.startsWith('scripts/tests/') ||
     file.startsWith('libs/registry-plugin/') ||
     file.startsWith('apps/api/src/composition/') ||
     file === 'apps/api/src/shared/module-manifest.ts' ||
@@ -321,7 +329,7 @@ export function planTemplateMatrix(changes) {
       /^(?:\.agents\/skills\/|(?:apps\/admin\/)?AGENTS\.md$|llms\.txt$|apps\/admin\/component-manifest\.json$|\.gitleaksignore$|\.gitleaks\.toml$)/.test(
         path,
       ) ||
-      /^(?:libs\/dev-console\/|scripts\/(?:mcp\/|(?:agent\/check|dev\/dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
+      /^(?:libs\/dev-console\/|scripts\/(?:mcp\/|(?:verify\/agent-check|dev\/dev-console[^/]*)\.ts$)|\.github\/workflows\/dev-console\.yml$)/.test(
         path,
       ) ||
       path.startsWith('docs/audits/') ||
@@ -378,15 +386,4 @@ export function planTemplateMatrix(changes) {
       ...(extra.length ? { extra } : {}),
     },
   }
-}
-
-/** 与 `libs/registry-plugin/src/generate.ts` 的 `renderInitialGuards()` 共用同一占位符。 */
-export function renderInitialGuards(template, exemptTables) {
-  const clause = exemptTables.length
-    ? `      AND table_name NOT IN (${[...new Set(exemptTables)]
-        .sort(compareIds)
-        .map((table) => `'${table}'`)
-        .join(', ')})`
-    : ''
-  return template.replace('{{GUARD_EXEMPT_CLAUSE}}', clause)
 }

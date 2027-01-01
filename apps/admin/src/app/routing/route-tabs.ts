@@ -1,4 +1,5 @@
 import { getApprovalTabRoute } from '@/app/modules/approvals.gen'
+import { getContextEngineTabRoute } from '@/app/modules/context-engine.gen'
 import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { flattenNavLeaves } from '@/components/layout/navigation'
 import { m } from '@/paraglide/messages.js'
@@ -47,9 +48,9 @@ export function resolveTabMeta(pathname: string): RouteTabMeta {
   if (matched) {
     return matched
   }
-  const approvalTab = getApprovalTabRoute(key)
-  if (approvalTab) {
-    return { title: approvalTab.title(), icon: approvalTab.icon }
+  const standalone = getApprovalTabRoute(key) ?? getContextEngineTabRoute(key)
+  if (standalone) {
+    return { title: standalone.title(), icon: standalone.icon }
   }
   return {
     title: FALLBACK_TITLES[key] ?? (key.split('/').filter(Boolean).pop() || m.nav_untitled()),

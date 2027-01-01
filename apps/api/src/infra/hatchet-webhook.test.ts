@@ -72,7 +72,6 @@ describe('Hatchet v1 Effect 任务包装与 Webhook 幂等收单/兜底补漏闭
     HATCHET_CLIENT_TOKEN: '',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
     OTEL_SERVICE_NAME: 'verluma-api',
-    LOG_LEVEL: 'info',
   })
 
   beforeAll(async () => {

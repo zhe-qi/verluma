@@ -24,14 +24,13 @@ import { templateBaseline } from '../upgrade/verluma.ts'
 import {
   adminComponentManifest,
   adminLocaleFiles,
+  isContextEngineSource,
   isProjectFile,
   isTransferSource,
 } from './delivery.ts'
 import {
   excludedModules,
   fixtureModules,
-  guardExemptTables,
-  renderInitialGuards,
   selectedModules,
   selectTemplateFiles,
 } from './modules.mjs'
@@ -55,22 +54,27 @@ function sourceFiles() {
       file === 'apps/api/src/features/printing/examples/README.md' ||
       file === 'apps/admin/e2e/printing.spec.ts' ||
       isTransferSource(file) ||
+      isContextEngineSource(file) ||
       (file.startsWith('apps/api/dev/deployment-check/') && fixtureModules(file).length > 0) ||
       /^apps\/api\/dev\/(?:(?:state|state-transfer|deployment|storage)-check|state-transfer)\.mjs$/.test(
         file,
       ) ||
       file === '.github/workflows/ci.yml' ||
       file === '.vite-hooks/pre-commit' ||
+      file === 'apps/api/config/runtime.example.json' ||
       file === 'vite.config.ts' ||
       file === 'apps/api/vite.config.ts' ||
       file === 'scripts/oxlint-verluma-plugin.test.mjs' ||
       file === 'scripts/dev/pty.py' ||
-      file === 'scripts/splinter.sql' ||
+      file === 'scripts/dev/splinter.sql' ||
+      file === 'libs/db/src/sql/initial-guards.sql' ||
+      /^libs\/db\/src\/context-engine\/sql\/[a-z-]+\.sql$/.test(file) ||
       /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
         file,
       ) ||
       file === 'docs/third-party-notices.md' ||
       file === 'apps/api/src/features/approvals/README.md' ||
+      file === 'apps/api/src/features/context-engine/README.md' ||
       /^apps\/api\/src\/features\/(?:[a-z][a-z0-9-]*\/){1,2}skills\/[a-z][a-z0-9-]*\/SKILL\.md$/.test(
         file,
       ) ||
@@ -82,13 +86,12 @@ function sourceFiles() {
       /^apps\/admin\/e2e\/(?:user-email|detail-navigation|editor-dialog|list-navigation)\.spec\.ts$/.test(
         file,
       ) ||
-      /^scripts\/(?:check-secrets|doctor|effect-script|setup)\.ts$/.test(file) ||
+      file === 'scripts/effect-script.ts' ||
       /^scripts\/ai\/ai-eval(?:-dialogues)?(?:\.test\.mjs|\.ts)$/.test(file) ||
       file === 'scripts/ai/ai-eval-cases.json' ||
-      file === 'scripts/ai/ai-eval-probe.mjs' ||
       file === 'apps/admin/scripts/generate-routes.ts' ||
       file === 'scripts/docker/smoke-api.ts' ||
-      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:agent|context|dev|verify|upgrade|experiments|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
+      /^(?:(?:apps|libs)\/[^/]+\/(?:package\.json|(?:src|dev)\/.+\.(?:ts|tsx))|scripts\/(?:context|dev|verify|upgrade|mcp|codegen)\/[^/]+\.(?:ts|mjs))$/.test(
         file,
       ),
   )
@@ -224,6 +227,7 @@ const create = Effect.gen(function* () {
     // 裁剪依赖时优先使用缓存，允许新环境补齐缺失的包元数据。正式安装仍要求冻结。
     if (
       !selected.has('ai') ||
+      !selected.has('context-engine') ||
       !selected.has('approvals') ||
       !selected.has('exports') ||
       !selected.has('external') ||
@@ -246,42 +250,7 @@ const create = Effect.gen(function* () {
     run('install', '--frozen-lockfile')
     run('gen')
     run('--filter', '@verluma/authz', 'authz:sync')
-    // 只在暂存目录分两次生成，让 SQL 和快照都在启用 pg_trgm 后才引入搜索索引。
-    const authPath = join(stage, 'libs/db/src/schema/auth.ts')
-    const auth = await readFile(authPath, 'utf8')
-    const init = auth.replace(/^ *\/\/ migration:custom\r?\n[\s\S]*?^ *\/\/ endmigration\r?\n/m, '')
-    if (init === auth) {
-      throw new Error('未找到依赖 pg_trgm 的搜索索引声明')
-    }
-    await writeFile(authPath, init)
-    run('--filter', '@verluma/db', 'db:generate', '--name', 'init')
-    await writeFile(authPath, auth)
-    run('--filter', '@verluma/db', 'db:generate', '--name', 'custom')
-    const migrations = join(stage, 'libs/db/migrations')
-    const custom = (await readdir(migrations)).find((name) => name.endsWith('_custom'))
-    if (!custom) {
-      throw new Error('未生成搜索索引迁移')
-    }
-    const guards = renderInitialGuards(
-      projectTemplateFile(
-        'scripts/template/initial-guards.sql',
-        await readFile(join(import.meta.dirname, 'initial-guards.sql')),
-        selected,
-      ).toString('utf8'),
-      guardExemptTables(selected),
-    )
-    const customSql = join(migrations, custom, 'migration.sql')
-    await writeFile(
-      customSql,
-      [
-        'CREATE EXTENSION IF NOT EXISTS pg_trgm;',
-        '-- 搜索索引依赖上一步安装的扩展，此时初始迁移中的用户表仍为空表。\n' +
-          '-- squawk-ignore require-concurrent-index-creation\n' +
-          (await readFile(customSql, 'utf8')),
-        guards,
-      ].join('\n--> statement-breakpoint\n'),
-    )
-    run('--filter', '@verluma/db', 'db:comments:generate')
+    run('--filter', '@verluma/db', 'db:baseline')
     run('--filter', '@verluma/admin', 'routes:generate')
     // pnpm 的本地 bin 与缓存记录了暂存路径，只交付可独立安装的源码。
     const dependencyDirs = [

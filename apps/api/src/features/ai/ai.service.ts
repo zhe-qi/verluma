@@ -2,20 +2,24 @@ import { Clock, Effect, Option, Exit } from 'effect'
 import { z } from 'zod'
 
 import {
+  readTaskPreference,
   takeClarification,
   type ClarificationBinding,
   type ClarificationPointer,
   type ClarificationGoal,
 } from '#features/ai-runs/queries'
-import { APPLY_FILTERS } from '#http/ai-page-action'
+import { invalidateEmbeddedProposal } from '#features/proposals/service'
+import { APPLY_FILTERS, OPEN_PAGE } from '#http/ai-page-action'
 import { aiActionDisabled, describeAiTools, fitAiTools, aiToolTokens } from '#http/ai-tools'
 import { AiService } from '#infra/ai/ai.layer'
 import type { AiEnv, AiModelConfig } from '#infra/ai/env'
 import { acquireAiStream } from '#infra/ai/quota'
+import { DbService } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
 import { AI_SKILL_READ_TOOL } from '#shared/ai/skills'
+import { toolScope } from '#shared/ai/task-target'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope/access'
@@ -38,6 +42,7 @@ import {
 } from '@verluma/contract'
 import { CurrentWideEvent } from '@verluma/runtime'
 
+import { nextTaskRule, taskIntent, taskRestriction, taskRuleSchema } from './ai.logic.ts'
 import {
   estimateAiTokens,
   measuredAiTokens,
@@ -61,6 +66,8 @@ import {
   findConversationRepo,
   archiveAiConversationRepo,
   finishAiTurnRepo,
+  formRequestRepo,
+  latestTaskRuleRepo,
   startAiTurnRepo,
 } from './repo.ts'
 
@@ -373,12 +380,21 @@ export const predictMessage = Effect.fn('ai.predictMessage')(function* (
 })
 
 export const assertCurrentAiTurn = Effect.fnUntraced(function* (
-  turn: Pick<AiChatTurn, 'conversation'>,
+  turn: Pick<AiChatTurn, 'conversation' | 'taskPreferences'>,
 ) {
   const conversation = yield* requireActiveConversation(turn.conversation.id)
   if (conversation.messageCount !== turn.conversation.messageCount) {
     return yield* conflictChat('会话已开始新一轮任务，请重新发起请求')
   }
+  yield* readTaskPreference(
+    conversation,
+    turn.taskPreferences,
+    {
+      id: conversation.modelId,
+      egressPolicyId: conversation.egressPolicyId,
+    },
+    true,
+  )
 })
 
 export type TurnPage = Pick<
@@ -463,17 +479,21 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   if (conversation && model.egressPolicyId !== conversation.egressPolicyId) {
     return yield* conflictChat('此模型需要新建对话')
   }
-
+  if (input.taskPreferences && !conversation) {
+    return yield* invalidChat('请在原对话中使用已确认的任务偏好')
+  }
+  const confirmed = conversation
+    ? yield* readTaskPreference(conversation, input.taskPreferences, model)
+    : undefined
+  const preference = confirmed?.preferences
+  const intent = input.message.text
+  const plan = taskIntent(intent)
   const { allowed, redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(
     input,
     env,
   )
   const current = makeAiUserContext(input.message.text, runtimeContextBlock)
   const registry = yield* AiCapabilityRegistry
-  const dictTask =
-    sourcePathname === '/system/dicts' && input.dictView
-      ? { ...input.dictView, intent: input.message.text }
-      : undefined
   const selectionTask =
     sourcePathname === '/system/users' && input.selectionView
       ? { ...input.selectionView, intent: input.message.text }
@@ -488,59 +508,136 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
           egressPolicyId: model.egressPolicyId,
         }
       : undefined
-  const reply = yield* resolveClarification(
-    pageView && conversation
-      ? { ...pageView, conversationId: conversation.id, messageCount: conversation.messageCount }
-      : undefined,
-    input.clarification,
-    input.formView?.draftRevision,
-  )
+  const reply = plan.independent
+    ? undefined
+    : yield* resolveClarification(
+        pageView && conversation
+          ? {
+              ...pageView,
+              conversationId: conversation.id,
+              messageCount: conversation.messageCount,
+            }
+          : undefined,
+        input.clarification,
+        input.formView?.draftRevision,
+      )
   // 兼容旧客户端的显式只读约束。过期任务不可继续执行。
-  const answerOnly = Boolean(input.answerOnly || reply?.type === 'expired')
+  const formReply = reply?.type === 'form' && plan.formReply
+  const preview = plan.previewOnly || formReply
+  const cancelled = plan.cancelled && !formReply
+  // 即使工具未安装、窗口装不下定义或模型跳过查询，也不能把猜测当成已核对的结论。
+  const documentQuestion =
+    !cancelled &&
+    !plan.needsReceipt &&
+    !preview &&
+    /资料|文档|手册|制度|条款|政策|知识库|集合\s*[0-9a-f-]{36}|(?:枚举|逐行列出).*(?:去重|逐行)|统计.*单位.*位小数|\b(?:documents?|policies|manuals?)\b/iu.test(
+      intent,
+    )
+  const onlyRead = Boolean(
+    documentQuestion ||
+    input.answerOnly ||
+    preference?.answerOnly ||
+    reply?.type === 'expired' ||
+    plan.checkMenu ||
+    plan.checkAccess ||
+    plan.checkExport ||
+    cancelled,
+  )
   const disableTask = sourcePathname === '/system/users' ? input.disableView : undefined
   const formTask =
     input.formView && sourcePathname ? { ...input.formView, pathname: sourcePathname } : undefined
   const modules = yield* ModuleRegistry
-  const definitions = model.supportsTools
-    ? fitAiTools(
-        describeAiTools(
-          registry,
-          allowed,
-          input.browserPageRead,
-          Boolean(dictTask),
-          Boolean(selectionTask),
-          {
-            pageProtocol: protocol,
-            answerOnly,
-            pending: Boolean(reply),
-            approvals: Boolean(modules.approvalRequirement),
-            preview: Boolean(disableTask),
-            formPath: formTask?.pathname,
-          },
-        ),
-        model.contextWindowTokens - model.maxOutputTokens,
-      )
-    : []
-  const limits = {
-    instructions: definitions.length
-      ? [
-          definitions.some(({ name }) => name === APPLY_FILTERS)
-            ? AI_FILTER_PROMPT
-            : AI_SYSTEM_PROMPT,
-          pendingInstructions(reply),
-        ]
-          .filter(Boolean)
-          .join('\n')
-      : AI_TEXT_PROMPT,
-    current,
-    supportsTools: model.supportsTools,
-    contextWindowTokens: model.contextWindowTokens,
-    maxOutputTokens: model.maxOutputTokens,
-    maxInputTokens: env.AI_CONTEXT_MAX_TOKENS,
-    maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
-    toolTokens: aiToolTokens(definitions),
+  // 先按本轮已知的动作和工具预检配额，额度不足时不读取上轮消息或工具记录。
+  const assemble = (
+    condition: typeof plan.condition,
+    forbidden = plan.forbidden,
+    verifyNotice = plan.checkNotice,
+  ) => {
+    const readOnly = onlyRead || verifyNotice
+    const blocked = forbidden.includes('all') || forbidden.includes(plan.scope)
+    const restriction = taskRestriction(condition) ?? (blocked ? '本任务已禁止该操作。' : undefined)
+    const answerOnly = readOnly || !!restriction || preview
+    const dictTask =
+      sourcePathname === '/system/dicts' && input.dictView
+        ? {
+            ...input.dictView,
+            intent,
+            ...(condition === 'document' && { requireReference: true as const }),
+          }
+        : undefined
+    const pageReview =
+      !readOnly &&
+      !blocked &&
+      condition === 'document' &&
+      (!!dictTask || (preview && formTask?.pathname === '/system/notices'))
+    const definitions = model.supportsTools
+      ? fitAiTools(
+          describeAiTools(
+            registry,
+            allowed,
+            input.browserPageRead,
+            Boolean(dictTask),
+            Boolean(selectionTask),
+            {
+              pageProtocol: protocol,
+              answerOnly,
+              allowPreview: preview && !readOnly && !restriction,
+              allowReferenceCheck: pageReview,
+              pending: Boolean(reply),
+              cancelPending: cancelled,
+              approvals: Boolean(modules.approvalRequirement),
+              preview: Boolean(disableTask),
+              formPath: formTask?.pathname,
+            },
+          ).filter(({ name }) => {
+            // 需要本人核对的页面任务由原工具发起，查询及复核均走相同的任务声明。
+            if (
+              (name === 'queryDocuments' && pageReview && (preview || plan.needsReceipt)) ||
+              (name === 'diagnoseUserAccess' && !plan.checkAccess) ||
+              (name === 'getExportStatus' && !plan.checkExport)
+            ) {
+              return false
+            }
+            const scope = toolScope(name)
+            if ((name === APPLY_FILTERS && plan.noFilter) || (name === OPEN_PAGE && plan.noJump)) {
+              return false
+            }
+            if (name === 'proposeChange') {
+              return !forbidden.length || (plan.scope !== 'all' && !blocked)
+            }
+            return scope === 'all' || !forbidden.includes(scope)
+          }),
+          model.contextWindowTokens - model.maxOutputTokens,
+        )
+      : []
+    const basePrompt = definitions.length
+      ? definitions.some(({ name }) => name === APPLY_FILTERS)
+        ? AI_FILTER_PROMPT
+        : AI_SYSTEM_PROMPT
+      : AI_TEXT_PROMPT
+    const limits = {
+      instructions: [
+        basePrompt,
+        pendingInstructions(reply),
+        restriction,
+        preference &&
+          (preference.style === 'brief' ? '本任务先给简短结论。' : '本任务请分步骤说明。'),
+        preference?.answerOnly && '本任务仅回答，不执行操作。',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      current,
+      supportsTools: model.supportsTools,
+      contextWindowTokens: model.contextWindowTokens,
+      maxOutputTokens: model.maxOutputTokens,
+      maxInputTokens: env.AI_CONTEXT_MAX_TOKENS,
+      maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
+      toolTokens: aiToolTokens(definitions),
+    }
+    return { dictTask, answerOnly, definitions, limits, restriction }
   }
-  const precheck = buildModelContextWindow({ ...limits, history: [] })
+  const requested = assemble(plan.condition)
+  const precheck = buildModelContextWindow({ ...requested.limits, history: [] })
   if (!precheck) {
     return yield* invalidChat('当前请求超出模型上下文容量，请缩短输入或减少页面筛选条件')
   }
@@ -558,6 +655,32 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     precheck.windowStats.estInput + model.maxOutputTokens,
   )
   const started = yield* Clock.currentTimeMillis
+  const previous = conversation
+    ? yield* latestTaskRuleRepo(conversation.id, actor.departmentId)
+    : null
+  const priorRule = taskRuleSchema.safeParse(previous).data
+  if (previous != null && !priorRule) {
+    return yield* conflictChat('任务约束无法复核，请新建对话')
+  }
+  const formSource =
+    formReply && conversation && priorRule?.subject === 'notice'
+      ? yield* formRequestRepo(conversation.id, actor.departmentId, priorRule.source)
+      : undefined
+  const { rule, supersede } = nextTaskRule(
+    priorRule,
+    plan,
+    input.message.id,
+    plan.goal ? digestAiModelProjection(z.json().parse(plan.goal)) : null,
+    Boolean(formReply || (sourcePathname === '/system/dicts' && input.dictView)),
+  )
+  const condition = rule?.condition ?? null
+  const checkNotice =
+    plan.checkNotice ||
+    (!plan.independent && plan.noticeFollowup && priorRule?.subject === 'notice')
+  const { dictTask, answerOnly, definitions, limits, restriction } =
+    condition === plan.condition && !rule?.forbidden?.length && checkNotice === plan.checkNotice
+      ? requested
+      : assemble(condition, rule?.forbidden, checkNotice)
   const { history, replayStats, hiddenSources } = conversation
     ? yield* loadChatHistory(conversation.id, env, model)
     : { history: [], replayStats: emptyReplayStats(), hiddenSources: 0 }
@@ -565,8 +688,15 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   if (!window) {
     return yield* invalidChat('当前请求超出模型上下文容量')
   }
-  const turn = yield* startAiTurnRepo({
+  const changed =
+    !rule?.repeatOf && Boolean(supersede || plan.cancel || plan.condition || plan.independent)
+  const clearPending = changed && !formReply
+  const start = startAiTurnRepo({
     conversationId: conversation?.id,
+    expectedMessages: conversation?.messageCount,
+    taskRule: rule,
+    supersede: changed,
+    clearPending,
     userId: actor.id,
     departmentId: actor.departmentId,
     modelId: model.id,
@@ -577,21 +707,44 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     text: input.message.text,
     traceId: requestContext.traceId,
   })
+  const turn = supersede
+    ? yield* (yield* DbService).withTransaction(
+        Effect.tap(start, () => invalidateEmbeddedProposal(supersede)),
+      )
+    : yield* start
   return {
     ...turn,
+    intent,
+    chatSource: rule && {
+      conversationId: turn.conversation.id,
+      source: rule.source,
+      version: rule.version,
+    },
+    checkDocuments: rule?.condition === 'document' || documentQuestion,
+    checkNotice,
+    checkMenu: plan.checkMenu,
+    checkAccess: plan.checkAccess,
+    checkExport: plan.checkExport,
+    cancelPending: clearPending && !!input.clarification,
+    restriction,
+    needsReceipt: plan.needsReceipt || formReply,
     model,
     reasoningEffort: input.reasoningEffort,
     approvals: Boolean(modules.approvalRequirement),
-    suppliedIds:
-      input.message.text.toLowerCase().match(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g) ??
-      [],
-    proposalRequest: definitions.some((d) => d.name === 'proposeChange')
-      ? { key: input.message.id }
-      : undefined,
+    suppliedIds: plan.ids,
+    proposalRequest:
+      plan.goal && rule?.operation && definitions.some((d) => d.name === 'proposeChange')
+        ? { key: rule.operation, intent, forbidden: rule.forbidden }
+        : undefined,
     dictTask,
     selectionTask,
     disableTask,
-    formTask,
+    formTask: formTask && {
+      ...formTask,
+      ...(condition === 'document' &&
+        formTask.pathname === '/system/notices' && { requireReference: true as const }),
+    },
+    formSource,
     navigationTaskId: protocol ? input.message.id : undefined,
     pageBinding: pageView && {
       ...pageView,
@@ -600,6 +753,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     },
     reply,
     pointer: input.clarification,
+    taskPreferences: confirmed?.pointer,
     answerOnly,
     definitions,
     limits: { ...limits, hiddenSources },

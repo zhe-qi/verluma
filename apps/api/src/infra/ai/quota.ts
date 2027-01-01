@@ -120,13 +120,13 @@ local requestId = ARGV[3]
 if redis.call('SISMEMBER', KEYS[3], stepId) == 1 then
   return 0
 end
-redis.call('HDEL', KEYS[2], stepId, requestId .. ':precheck')
 local raw = redis.call('GET', KEYS[1])
 if raw ~= false then
   if not string.match(raw, '^%d+$') then return -1 end
   local used = tonumber(raw)
   if used == nil or used < 0 or math.floor(used) ~= used then return -1 end
 end
+redis.call('HDEL', KEYS[2], stepId, requestId .. ':precheck')
 if actual > 0 then
   redis.call('INCRBY', KEYS[1], actual)
   redis.call('EXPIRE', KEYS[1], 172800, 'NX')
@@ -139,6 +139,8 @@ return 0
 const RELEASE_STREAM = `
 local requestId = ARGV[1]
 redis.call('ZREM', KEYS[1], requestId)
+redis.call('HDEL', KEYS[2], requestId .. ':precheck')
+if ARGV[2] == '1' then return 0 end
 local prefix = requestId .. ':'
 local fields = redis.call('HKEYS', KEYS[2])
 for i = 1, #fields do
@@ -349,13 +351,41 @@ export function createInMemoryAiQuotaContext(): Context.Context<never> {
   return Context.makeUnsafe(new Map([[AiQuotaBackend.key, backend]]))
 }
 
+// 出站步骤与短期活跃槽分开。结算失败时按原步骤号补记一次，仍未明则保留当天额度。
+// 只有预检、未出站取消和已明确结算的步骤可以在关闭流时直接清理。
+const stepTtl = 48 * 60 * 60 * 1000
+type QuotaBackendHandle = Omit<AiQuotaHandle, 'release'> & {
+  release: (pending?: boolean) => Effect.Effect<void, AppError>
+}
 export const acquireAiStream = Effect.fnUntraced(function* (
+  ...args: Parameters<typeof acquireHandle>
+): Effect.fn.Return<AiQuotaHandle, AppError, RedisService> {
+  const handle = yield* acquireHandle(...args)
+  const pending = new Set<number>()
+  return {
+    ...handle,
+    settleStep: (step, tokens) =>
+      Effect.suspend(() => {
+        pending.add(step)
+        return handle.settleStep(step, tokens).pipe(
+          Effect.retry({ times: 1 }),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              pending.delete(step)
+            }),
+          ),
+        )
+      }),
+    release: () => Effect.suspend(() => handle.release(pending.size > 0)),
+  }
+})
+const acquireHandle = Effect.fnUntraced(function* (
   userId: string,
   timeoutMs: number,
   budget: number,
   estimatedTokens = 0,
   lane?: 'prediction',
-): Effect.fn.Return<AiQuotaHandle, AppError, RedisService> {
+): Effect.fn.Return<QuotaBackendHandle, AppError, RedisService> {
   const override = yield* AiQuotaBackend
   if (override !== undefined) {
     return yield* override.acquire(userId, timeoutMs, budget, estimatedTokens, lane)
@@ -432,7 +462,7 @@ export const acquireAiStream = Effect.fnUntraced(function* (
                 inflightKey,
                 settledKey,
                 stepNow,
-                ttl,
+                stepTtl,
                 safeBudget,
                 requestId,
                 stepId,
@@ -479,10 +509,10 @@ export const acquireAiStream = Effect.fnUntraced(function* (
           })
         }
       }),
-    release: () =>
+    release: (pending) =>
       Effect.tryPromise({
         try: async () => {
-          await client.eval(RELEASE_STREAM, 2, activeKey, inflightKey, requestId)
+          await client.eval(RELEASE_STREAM, 2, activeKey, inflightKey, requestId, pending ? 1 : 0)
         },
         catch: () =>
           appError('INTERNAL_SERVER_ERROR', undefined, { message: 'AI 配额服务暂不可用' }),
@@ -498,7 +528,7 @@ const postgresQuota = Effect.fnUntraced(function* (
   budget: number,
   estimated: number,
   lane?: 'prediction',
-): Effect.fn.Return<AiQuotaHandle, AppError> {
+): Effect.fn.Return<QuotaBackendHandle, AppError> {
   const requestId = randomUUID()
   const ttl = timeoutMs + 5000
   const cap = sanitizeTokenCount(budget)
@@ -521,7 +551,7 @@ const postgresQuota = Effect.fnUntraced(function* (
   const reserve = async (tx: TransactionSql, key: string, subject: string, units: number) => {
     if (units > 0) {
       await tx`insert into state_usage (key,subject,kind,units,expires_at) values
-     (${key},${subject},'reserved',${units},clock_timestamp()+${ttl}*interval '1 millisecond')`
+     (${key},${subject},'reserved',${units},clock_timestamp()+${key === precheck ? ttl : stepTtl}*interval '1 millisecond')`
     }
   }
   const { subject, retry } = yield* stateOperation(() =>
@@ -600,11 +630,11 @@ const postgresQuota = Effect.fnUntraced(function* (
           }
         }),
       ),
-    release: () =>
+    release: (pending) =>
       stateOperation(() =>
         state.sql.begin(async (tx) => {
           await lock(tx)
-          await tx`delete from state_usage where key=${requestId} or (subject=${subject} and kind='reserved' and starts_with(key,${requestId + ':'}) )`
+          await tx`delete from state_usage where key=${requestId} or key=${precheck} or (${!pending} and subject=${subject} and kind='reserved' and starts_with(key,${requestId + ':'}) )`
         }),
       ),
   }

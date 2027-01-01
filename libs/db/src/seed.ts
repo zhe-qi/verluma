@@ -547,8 +547,7 @@ async function seedParams<TRelations extends AnyRelations>(tx: SeedDb<TRelations
  * 演示种子 CLI 环境白名单守卫（纯函数，便于单测）：
  * 仅当 `NODE_ENV` 为 `development` 或 `test` 时允许直接执行；
  * 未设置、`production` 或其他值一律 fail-closed 拒绝，
- * 除非显式传入 `--allow-demo-seed`，
- * 或设置环境变量 `ALLOW_DEMO_SEED=true`。
+ * 除非本次命令显式传入 `--allow-demo-seed`。
  */
 export function assertDemoSeedCliAllowed(
   env: Readonly<Record<string, string | undefined>>,
@@ -558,14 +557,12 @@ export function assertDemoSeedCliAllowed(
   if (nodeEnv === 'development' || nodeEnv === 'test') {
     return
   }
-  const explicitlyAllowed = argv.includes('--allow-demo-seed') || env.ALLOW_DEMO_SEED === 'true'
-  if (explicitlyAllowed) {
+  if (argv.includes('--allow-demo-seed')) {
     return
   }
   throw new Error(
     `演示种子脚本默认仅允许在 NODE_ENV=development 或 test 下执行（当前 NODE_ENV=${nodeEnv ?? '未设置'}）；` +
-      '如确需向非开发库写入演示数据，请显式传入 --allow-demo-seed，' +
-      '或设置环境变量 ALLOW_DEMO_SEED=true。',
+      '如确需向非开发库写入演示数据，请在本次命令显式传入 --allow-demo-seed。',
   )
 }
 

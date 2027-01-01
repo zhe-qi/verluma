@@ -69,7 +69,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 
 | 排除项 | 生成结果 |
 | --- | --- |
-| `ai` | 移除内置助手、模型适配器、AI 审计和 `pnpm ai:eval`。开发助手仍可用 `pnpm context`、`pnpm verify` 和 `pnpm agent:eval` |
+| `ai` | 移除内置助手、模型适配器、AI 审计和 `pnpm ai:eval`。开发助手仍可用 `pnpm context` 和 `pnpm verify` |
 | `external` | 移除外部助手的管理端 MCP。公开 MCP 保留。与 `ai` 都移除时不再交付共享提案模块 |
 | `approvals` | 移除流程设计器、审批中心和业务流程引擎。保留的助手写提案仍需用户确认 |
 | `departments` | 移除部门树和组织负责人指派，企业身份入口、同步和登录不可用。超管或显式全量角色保留全量范围，其他范围收窄为本人 |
@@ -91,21 +91,9 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 
 ## 配置环境变量
 
-根目录的 `.env.example` 提供本地运行所需的配置和开发示例值。首次执行 `pnpm run setup` 会生成 `.env` 和随机认证密钥。已有 `.env` 时，脚本会沿用它。如果你在文件里改了端口却没生效，先看终端是否也设置了 `APP_PORT`。进程环境变量优先于 `.env`，两处均未设置的可选项才使用后端默认值。
+首次运行 `pnpm run setup` 会根据根目录的 `.env.example` 生成 `.env` 和随机认证密钥。已有文件会保留，执行前请确认连接的是开发库。轻量体验可直接运行 `pnpm dev:lite`。
 
-| 配置 | 用途 |
-| --- | --- |
-| `APP_PUBLIC_URL`、`ADMIN_ORIGIN`、`BETTER_AUTH_URL` | 分别设置 API 对外地址、管理台来源和认证地址。 |
-| `DATABASE_URL` | API 与 Worker 的数据库连接，使用无 DDL 权限的运行账号。 |
-| `DATABASE_MIGRATE_URL` | 迁移和本地初始化使用的数据库连接。生产环境仅向独立迁移任务注入。 |
-| `STATE_PROVIDER` | 默认 `redis`。选 `postgres` 时使用业务库保存共享状态，所有角色须一致。 |
-| `REDIS_URL` | Redis 或 Valkey 的连接地址，仅默认状态后端必填。 |
-| `BETTER_AUTH_SECRET` | 认证密钥，至少 32 位。生产环境独立生成。 |
-| `S3_ENDPOINT`、`S3_BUCKET`、`S3_ACCESS_KEY_ID`、`S3_SECRET_ACCESS_KEY` | 配置对象存储服务、私有桶与访问凭证。 |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OpenTelemetry 导出端点。 |
-| `APP_PORT`、`APP_ROLE`、`LOG_LEVEL` | 可选覆盖监听端口、进程角色和日志级别。 |
-
-通用配置见 `apps/api/src/infra/env.ts`。已安装的助手模块另查 `ai-env.ts`、`external-config.ts`。更新配置后，可以运行 `pnpm run doctor` 检查本地环境。上线时参照[生产部署](/docs/deployment)配置 API、Worker 和独立迁移任务。
+按[环境变量](/docs/environment)核对基础连接和可选模块。需要调整会话期限、模型或文件预算时，参照[运行策略文件](/docs/environment#运行策略文件)设置 `VERLUMA_CONFIG_FILE`。改完后用 `pnpm run doctor` 检查基础服务，发布前再看[生产部署](/docs/deployment)。
 
 ## 选择性采纳上游修复
 

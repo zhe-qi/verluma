@@ -54,7 +54,7 @@ const prompt = () => page.getByRole('textbox', { name: m.ai_prompt() })
 const button = (name: string) => page.getByRole('button', { name, exact: true })
 const ok = (json: unknown) => Response.json({ json })
 
-async function mount({ approval = false, failFirstChat = false } = {}) {
+async function mount({ approval = false, failFirstChat = false, task = false } = {}) {
   const auth = useAuthStore.getState().auth
   const host = document.createElement('div')
   document.body.append(host)
@@ -74,8 +74,10 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
     },
   ])
   const store = useAiAssistantStore.getState()
-  useAuthStore.setState({ auth: { ...auth, user: profile } })
-  store.selectConversation(approval ? conversationId : null)
+  useAuthStore.setState({
+    auth: { ...auth, user: task ? { ...profile, permissions: ['ai:use', 'ai:mutate'] } : profile },
+  })
+  store.selectConversation(approval || task ? conversationId : null)
   let showHome: (visible: boolean) => void
   function Probe() {
     const [home, setHome] = useState(true)
@@ -106,7 +108,17 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
   let hold: Promise<Response> | null = null
   let historyHold: Promise<void> | undefined
   let historyReads = 0
-  let history: unknown[] = []
+  const taskCalls: unknown[] = []
+  const taskChecks: unknown[] = []
+  let taskPreferences: unknown
+  const taskSource = {
+    id: executionId,
+    role: 'user',
+    sequence: 1,
+    content: { visibility: 'visible', parts: [{ type: 'text', text: '上一轮用户消息' }] },
+    toolCards: [],
+  }
+  let history: unknown[] = task ? [taskSource] : []
   const frame = (data: unknown) => stream.enqueue('data: ' + JSON.stringify(data) + '\n\n')
   const pending = {
     visibility: 'current',
@@ -148,6 +160,25 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
         { headers: { 'content-type': 'text/event-stream' } },
       )
     }
+    if (url.endsWith('/ai/setTaskPreferences')) {
+      const input = payload().json
+      taskCalls.push(input)
+      const pointer = {
+        messageId: input.messageId,
+        version: input.version + 1,
+        callId: crypto.randomUUID(),
+      }
+      taskPreferences = {
+        pointer,
+        preferences: input.preferences,
+        expiresAt: '2099-01-01T00:00:00Z',
+      }
+      return ok(pointer)
+    }
+    if (url.endsWith('/ai/reconcileProposal')) {
+      taskChecks.push(payload().json)
+      return ok({ status: 'unknown' })
+    }
     if (url.endsWith('/ai/getConversation')) {
       const ids = payload().json.approvalExecutionIds
       if (ids) {
@@ -158,6 +189,7 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
         ok({
           title: '会话',
           modelId,
+          taskPreferences,
           status: 'active',
           pendingApprovals: approval && !chatCalls.length ? [pending] : [],
           approvalOutcomes: [],
@@ -213,6 +245,8 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
     host,
     store,
     chatCalls,
+    taskCalls,
+    taskChecks,
     pending,
     approvalLookups,
     restoreCalls,
@@ -252,6 +286,59 @@ async function mount({ approval = false, failFirstChat = false } = {}) {
     disconnect: () => stream.error(new TypeError('模拟断网')),
   }
 }
+
+test('窄屏任务偏好可核对、纠正或撤销，查无原提案不重提，发送仅含版本指针', async () => {
+  await page.viewport(360, 740)
+  onTestFinished(() => page.viewport(1024, 720))
+  const app = await mount({ task: true })
+  const settings = button(m.ai_task_settings())
+  const active = button(m.ai_task_active())
+  await expect.element(settings).toBeVisible()
+  ;(settings.element() as HTMLButtonElement).focus()
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText(m.ai_task_scope())).toBeVisible()
+  const panel = page
+    .getByText(m.ai_task_scope())
+    .element()
+    .closest('[data-slot="popover-content"]')!
+  expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(0)
+  expect(panel.getBoundingClientRect().right).toBeLessThanOrEqual(window.innerWidth)
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth)
+  await button(m.ai_task_check()).click()
+  await expect.element(page.getByText(m.ai_task_check_unknown())).toBeVisible()
+  expect(app.taskChecks).toEqual([{ conversationId, messageId: executionId }])
+  expect(app.chatCalls).toHaveLength(0)
+  await button(m.ai_task_apply()).click()
+  await expect.element(active).toBeEnabled()
+  expect(app.taskCalls[0]).toEqual({
+    conversationId,
+    messageId: executionId,
+    version: 0,
+    preferences: { style: 'brief', answerOnly: true },
+  })
+  await active.click()
+  await page.getByRole('radio', { name: m.ai_task_steps() }).click()
+  await button(m.ai_task_apply()).click()
+  await expect.poll(() => app.taskCalls.length).toBe(2)
+  await expect.element(active).toBeEnabled()
+  expect(app.taskCalls[1]).toMatchObject({ version: 1, preferences: { style: 'steps' } })
+  await active.click()
+  await button(m.ai_task_revoke()).click()
+  await expect.element(settings).toBeEnabled()
+  expect(app.taskCalls[2]).toMatchObject({ version: 2, preferences: null })
+  await settings.click()
+  await button(m.ai_task_apply()).click()
+  await expect.element(active).toBeEnabled()
+  await prompt().fill('继续说明')
+  await userEvent.keyboard('{Enter}')
+  await expect.element(page.getByText('处理中间结果')).toBeVisible()
+  expect(app.chatCalls).toHaveLength(1)
+  expect(app.chatCalls[0]).toMatchObject({
+    taskPreferences: { messageId: executionId, version: 4, callId: expect.any(String) },
+  })
+  expect(JSON.stringify(app.chatCalls)).not.toContain('answerOnly')
+  app.finish()
+})
 
 test('离开空白新对话不弹出助手，清空草稿后也不弹出', async () => {
   const app = await mount()

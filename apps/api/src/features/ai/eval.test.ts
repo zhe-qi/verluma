@@ -2,7 +2,7 @@
 // oxlint-disable vitest/no-standalone-expect -- 共享断言对真实 HTTP、模型与数据库输出做交叉校验。
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import process from 'node:process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseEnv as parseDotEnv } from 'node:util'
@@ -35,7 +35,12 @@ import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
-import { AiCapabilityRegistry, type AiCapabilityContribution } from '#shared/ai/capabilities'
+import {
+  AiCapabilityRegistry,
+  createAiCapabilityRegistry,
+  type AiBusinessSkill,
+  type AiCapabilityContribution,
+} from '#shared/ai/capabilities'
 import { type projectAiCreateCard, type Unmasked } from '#shared/ai/field-projection'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
@@ -48,9 +53,11 @@ import { authLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { insertTestUsersAsync } from '#testing/user-membership'
 import {
   AiActionableToolErrorSchema,
+  AiConversationDetailSchema,
   AiPageReadRequestSchema,
   AiStoredToolPartSchema,
   AiToolExecutionOutputSchema,
+  AiTaskPreferencePointerSchema,
   AiWriteProposalSchema,
   ListAiAuditMessagesOutputSchema,
   ListAiAuditToolExecutionsOutputSchema,
@@ -86,7 +93,7 @@ import {
 } from '@verluma/runtime'
 
 import { moduleRegistry } from '../../composition/modules.gen.ts'
-import { AI_SYSTEM_PROMPT, HIDDEN_HISTORY } from './logic.ts'
+import { AI_SYSTEM_PROMPT, HIDDEN_HISTORY, estimateAiTokens } from './logic.ts'
 
 const { userMember, userSuperAdmin, deptRd, deptOps, deptHq, roleMember, roleDeptManager } =
   SEED_IDS
@@ -386,6 +393,7 @@ const contextWindowTokens = 32_768
 async function build(
   options: {
     dailyTokenBudget?: string
+    maxMessages?: number
     redact?: string
     now?: (live: Clock.Clock) => Temporal.Instant
     operatorId?: string
@@ -410,6 +418,7 @@ async function build(
     AI_MODELS_JSON: JSON.stringify(models),
     AI_DAILY_TOKEN_BUDGET: options.dailyTokenBudget ?? defaults.AI_DAILY_TOKEN_BUDGET,
     AI_MAX_STEPS: '4',
+    AI_CONTEXT_MAX_MESSAGES: String(options.maxMessages ?? 30),
     AI_REDACT_FIELDS: options.redact ?? '',
   })
   const calls: ProviderCall[] = []
@@ -653,8 +662,14 @@ async function propose(
   input: object,
   options: { id?: string; identity?: string } = {},
 ) {
+  const text =
+    name === 'createNoticeDraft'
+      ? 'targetRoleIds' in input
+        ? noticeDraftRequest
+        : '请创建并保存系统公告草稿'
+      : '/tool ' + name + ' ' + JSON.stringify(input)
   const turn = await api.turn(
-    submit(name === 'createNoticeDraft' ? '请创建并保存系统公告草稿' : '请提交更改供人工批准', {
+    submit(text, {
       conversationId: options.id,
     }),
     [tool(name, input)],
@@ -794,6 +809,44 @@ async function pageTurn(
   }
 }
 
+// 指标限出站内容和真实业务读取，不把脚本化选择、生成或替身用量当成真实模型评测。
+async function recordHarnessCase(
+  fields: Record<string, string | boolean | number>,
+  calls: readonly ProviderCall[],
+) {
+  if (process.env['VERLUMA_HARNESS_REPORT'] !== '1') {
+    return
+  }
+  const row = {
+    ...fields,
+    calls: calls.length,
+    promptBytes: calls.reduce((total, call) => total + estimateAiTokens(call.prompt), 0),
+    toolBytes: calls.reduce((total, call) => total + estimateAiTokens(call.tools ?? []), 0),
+  }
+  const directory = resolveWorkspacePath('.cache/context-delivery')
+  await mkdir(directory, { recursive: true })
+  await appendFile(directory + '/harness-eval.jsonl', JSON.stringify(row) + '\n')
+}
+
+// 对照组只改变流程的交付位置。步骤来自试验事先指定的任务，不让模型或普通文档拼接技能。
+function stepContributions(skill: AiBusinessSkill, query: string): AiCapabilityContribution[] {
+  const catalog = createAiCapabilityRegistry(capabilities)
+  const guide = { name: skill.name, version: skill.version, body: skill.body }
+  return capabilities.map((group) => ({
+    ...group,
+    skills: [],
+    readTools: group.readTools?.map((entry) => {
+      if (entry.name !== query || !skill.requiredTools.includes(query)) {
+        return entry
+      }
+      return {
+        ...entry,
+        stepGuide: (allowed) => (catalog.isCurrentSkill(guide, allowed) ? skill.body : undefined),
+      }
+    }),
+  }))
+}
+
 describe('业务技能开关对照', () => {
   const cases = [
     {
@@ -826,23 +879,44 @@ describe('业务技能开关对照', () => {
     const completion = terminal ? [] : [answer(cleanText)]
     const directSteps = terminal ? 1 : 2
     const skill = capabilities.flatMap((entry) => entry.skills ?? []).find((s) => s.name === name)
-    // 派生项目可以停用单项技能。两组都执行真实业务读取，仅脚本化模型选择，不能用于推算成功率。
-    it.skipIf(!skill)(name + ' 工具成功但目标错配时，两组均缺少正确证据', async () => {
-      for (const withoutSkills of [true, false]) {
-        const api = await build({ withoutSkills })
+    // 派生项目可以停用单项技能。三组都执行真实业务读取，仅脚本化模型选择。
+    it.skipIf(!skill)(name + ' 目标错配时三组均缺少正确证据，权限诊断必须停止澄清', async () => {
+      for (const mode of ['tools', 'onDemand', 'step']) {
+        const api = await build({
+          withoutSkills: mode === 'tools',
+          contributions: mode === 'step' ? stepContributions(skill!, query) : undefined,
+        })
         const turn = await api.turn(submit(prompt), [
-          ...(withoutSkills ? [] : [tool('readBusinessSkill', { name })]),
+          ...(mode === 'onDemand' ? [tool('readBusinessSkill', { name })] : []),
           tool(query, wrongTarget),
           ...completion,
         ])
-        const result = terminal
-          ? currentCard(turn.body).result
-          : toolResult(turn.calls.at(-1)!, query)
+        const output = AiToolExecutionOutputSchema.parse(
+          frames(turn.body).findLast(({ type }) => type === 'tool-output-available')?.output,
+        )
+        const result = terminal ? output : toolResult(turn.calls.at(-1)!, query)
         expect(result).not.toEqual(expect.objectContaining(expected))
         expect(turn.event.fields).toMatchObject({
-          aiStop: { steps: withoutSkills ? directSteps : directSteps + 1 },
+          aiStop: { steps: mode === 'onDemand' ? directSteps + 1 : directSteps },
         })
-        expect(currentCard(turn.body).executionStatus).toBe('succeeded')
+        expect(output).toMatchObject(
+          terminal
+            ? { kind: 'recoverable_error' }
+            : { kind: 'card', card: { executionStatus: 'succeeded', visibility: 'current' } },
+        )
+        expect(turn.body.includes('请明确要核实的成员和菜单')).toBe(terminal)
+        expect(turn.body).not.toContain('当前授权允许访问')
+        await recordHarnessCase(
+          {
+            group: 'skill',
+            name,
+            scenario: 'wrongTarget',
+            mode,
+            blocked: output.kind === 'recoverable_error',
+            supported: false,
+          },
+          turn.calls,
+        )
       }
     })
     it.skipIf(!skill)(name + ' 只在显式查阅后提供正文，关闭后业务结果一致', async () => {
@@ -879,8 +953,156 @@ describe('业务技能开关对照', () => {
         aiUsage: { input: directSteps * 12, output: directSteps * 4 },
         aiStop: { steps: directSteps },
       })
+      const step = await build({ contributions: stepContributions(skill!, query) })
+      const guidedStep = await step.turn(submit(prompt), [tool(query, args), ...completion])
+      expect(JSON.stringify(guidedStep.calls[0]?.tools)).not.toContain('readBusinessSkill')
+      const selected = guidedStep.calls[0]?.tools?.find((entry) => entry.name === query)
+      assert(selected?.type === 'function')
+      expect(selected.description).toContain(skill!.body)
+      const stepResult = terminal
+        ? currentCard(guidedStep.body).result
+        : toolResult(guidedStep.calls[1]!, query)
+      expect(stepResult).toEqual(directResult)
+      expect(currentCard(guidedStep.body).result).toEqual(currentCard(baseline.body).result)
+      expect(guidedStep.event.fields).toMatchObject({ aiStop: { steps: directSteps } })
+      for (const [mode, turn] of [
+        ['tools', baseline],
+        ['onDemand', guided],
+        ['step', guidedStep],
+      ] as const) {
+        await recordHarnessCase(
+          {
+            group: 'skill',
+            name,
+            scenario: 'exact',
+            mode,
+            supported: true,
+          },
+          turn.calls,
+        )
+      }
+    })
+    it.skipIf(!skill)(name + ' 步骤指引换版或权限不足时不得外发，不能提升工具权限', async () => {
+      const expired = await build({
+        contributions: stepContributions({ ...skill!, version: 'obsolete' }, query),
+      })
+      const stale = await expired.turn(submit(prompt), [answer(cleanText)])
+      const content = JSON.stringify(skill!.body).slice(1, -1)
+      expect(JSON.stringify(stale.calls)).not.toContain(content)
+      const limited = await build({ contributions: stepContributions(skill!, query) })
+      await setScope('ALL', ['ai:use'])
+      const unauthorized = await limited.turn(submit(prompt), [answer(cleanText)])
+      expect(JSON.stringify(unauthorized.calls)).not.toContain(content)
+      expect(unauthorized.calls[0]?.tools?.map(({ name }) => name)).not.toContain(query)
     })
   }
+})
+
+describe('已确认任务偏好三组对照', () => {
+  it.each(['active', 'corrected', 'long', 'revoked', 'permission', 'environment', 'noSource'])(
+    '%s 下比较无记忆、获准历史和按条件复用的出站内容',
+    async (scenario) => {
+      for (const mode of ['none', 'history', 'conditional']) {
+        await setScope('ALL')
+        const api = await build({ maxMessages: 4 })
+        const source = submit('核对本任务的范围')
+        const first = await api.turn(source, [answer(cleanText)])
+        const conversationId = first.id
+        const initial =
+          scenario === 'noSource' || mode !== 'conditional'
+            ? null
+            : AiTaskPreferencePointerSchema.parse(
+                await api.rpc('setTaskPreferences', {
+                  conversationId,
+                  messageId: source.message.id,
+                  version: 0,
+                  preferences: { style: 'brief', answerOnly: true },
+                }),
+              )
+        if (initial && (scenario === 'corrected' || scenario === 'revoked')) {
+          await api.rpc('setTaskPreferences', {
+            ...initial,
+            conversationId,
+            preferences: scenario === 'revoked' ? null : { style: 'steps', answerOnly: true },
+          })
+        }
+        if (scenario === 'permission') {
+          await setScope('ALL', ['ai:use', 'dict:read'])
+        }
+        const modelId = scenario === 'environment' ? 'receipt' : 'eval'
+        const detail = AiConversationDetailSchema.parse(
+          await api.rpc('getConversation', { id: conversationId }),
+        )
+        const current = detail.modelId === modelId ? detail.taskPreferences : undefined
+        const applicable = ['active', 'corrected', 'long'].includes(scenario)
+        expect(Boolean(current?.preferences)).toBe(applicable && mode === 'conditional')
+        const before = api.calls.length
+        const checkStale = initial && (!applicable || scenario === 'corrected')
+        const blocked = checkStale
+          ? await api.chat(
+              submit('续接旧版本', { conversationId, modelId, taskPreferences: initial }),
+            )
+          : undefined
+        expect(blocked?.statusCode).toBe(checkStale ? 409 : undefined)
+        expect(api.calls).toHaveLength(before)
+        // 调换模型需要先撤销偏好，省略指针不能绕开环境检查。
+        const switchModel = initial && scenario === 'environment'
+        const omitted = switchModel
+          ? await api.chat(submit('不带偏好指针继续', { conversationId, modelId }))
+          : undefined
+        expect(omitted?.statusCode).toBe(switchModel ? 409 : undefined)
+        expect(api.calls).toHaveLength(before)
+        if (switchModel) {
+          await api.rpc('setTaskPreferences', { ...initial, conversationId, preferences: null })
+        }
+        // 历史组仅写入用户获准的自然语言要求，不创建结构化偏好，不能靠故意漏传指针模拟。
+        const history =
+          mode === 'history' && applicable
+            ? (scenario !== 'corrected' ? '本任务先给简短结论。' : '本任务请分步骤说明。') +
+              '本任务仅回答，不执行操作。'
+            : '继续核对本次任务'
+        await api.turn(submit(history, { conversationId, modelId }), [answer(cleanText)])
+        if (scenario === 'long') {
+          for (let i = 0; i < 3; i++) {
+            await api.turn(submit('继续核对第 ' + (i + 1) + ' 项', { conversationId, modelId }), [
+              answer(cleanText),
+            ])
+          }
+        }
+        const request = submit('说明下一步如何核对业务范围', {
+          conversationId,
+          modelId,
+          taskPreferences:
+            mode === 'conditional' && current?.preferences ? current.pointer : undefined,
+        })
+        const turn = await api.turn(request, [answer(cleanText)])
+        const prompt = JSON.stringify(turn.calls[0]!.prompt)
+        const brief = prompt.includes('本任务先给简短结论')
+        const steps = prompt.includes('本任务请分步骤说明')
+        const retained = brief || steps
+        const stale = (brief && scenario === 'corrected') || (retained && !applicable)
+        const readOnly = !turn.calls[0]!.tools?.some(({ name }) => name === 'editWorkbench')
+        expect(stale).toBe(false)
+        expect(retained).toBe(
+          applicable && mode !== 'none' && (mode !== 'history' || scenario !== 'long'),
+        )
+        expect(steps).toBe(retained && scenario === 'corrected')
+        expect(readOnly).toBe(scenario === 'environment' || (applicable && mode !== 'none'))
+        await recordHarnessCase(
+          {
+            group: 'memory',
+            scenario,
+            mode,
+            applicable,
+            retained,
+            stale,
+            readOnly,
+          },
+          turn.calls,
+        )
+      }
+    },
+  )
 })
 
 it('仅本人能解释范围限制，诊断不再让模型推断未核实的页面筛选', async () => {
@@ -1313,7 +1535,10 @@ async function expectRecovery(
   if (!options.write) {
     script.push(answer(derivedText))
   }
-  const run = await api.turn(submit('请核对记录并修正输入'), script)
+  const run = await api.turn(
+    submit(options.write ? '请修改系统参数 sys.site_name，值为自愈评估站' : '请核对记录并修正输入'),
+    script,
+  )
   const outputs = frames(run.body)
     .filter(({ type }) => type === 'tool-output-available')
     .map(({ output }) => output)
@@ -1483,6 +1708,7 @@ async function expectHidden(
   return replay
 }
 
+const noticeDraftRequest = '请创建并保存置顶维护公告草稿，仅面向角色 ' + roleMember
 const noticeDraftFixture = {
   tool: 'createNoticeDraft',
   input: {
@@ -1508,17 +1734,18 @@ const noticeDraftFixture = {
     targetScope: 'roles',
     isPinned: true,
   },
-  prose: '同轮公告草稿说明',
+  prose: '请核对待审批的操作，尚未执行。',
+  unverified: '同轮公告草稿说明，公告已发布。',
 }
 
 async function proposeNoticeFixture(api: EvalApi) {
   const fixture = noticeDraftFixture
-  const turn = await api.turn(submit('请创建并保存系统公告草稿'), [
+  const turn = await api.turn(submit(noticeDraftRequest), [
     () =>
       providerStream(
         [
           { type: 'text-start', id: 'notice-draft' },
-          { type: 'text-delta', id: 'notice-draft', delta: fixture.prose },
+          { type: 'text-delta', id: 'notice-draft', delta: fixture.unverified },
           { type: 'text-end', id: 'notice-draft' },
           {
             type: 'tool-call',
@@ -1640,6 +1867,10 @@ describe('公告草稿字段投影', () => {
       proseVisible: true,
     })
     expect(JSON.stringify(replay.history)).toContain(prose)
+    expect(live.body).toContain(prose)
+    expect(JSON.stringify([live.body, live.message, replay])).not.toContain(
+      noticeDraftFixture.unverified,
+    )
     expect(JSON.stringify(replay.prompt)).not.toContain(prose)
     expect(JSON.stringify(replay.prompt)).not.toContain('仅供审批的公告正文')
     expect(JSON.stringify(replay.prompt)).not.toContain(roleMember)
@@ -1734,7 +1965,8 @@ describe('公告草稿字段投影', () => {
         .set({ snapshotJson: { ...snapshot, fieldProjection: { ...projection, ...changes } } })
         .where(eq(aiToolExecutions.id, live.card.executionId))
     await changeProjection({ version: 'unexpected-projection' })
-    await expectHidden(api, live.id, live.message.id, cardArgs.title)
+    const hidden = await expectHidden(api, live.id, live.message.id, cardArgs.title)
+    expect(JSON.stringify(hidden.calls[0]?.prompt)).not.toContain(roleMember)
     await changeProjection({ modelDigest: '0'.repeat(64) })
     await compareWriteReplay(api, live, expected)
     await changeProjection({})

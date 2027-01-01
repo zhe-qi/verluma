@@ -72,7 +72,6 @@ pnpm verify apps/api/src/features/users/repo.ts --explain --json
 | Locate the implementation | [context](scripts/context/context.ts) links the [page](apps/admin/src/features/system/users), [contract](libs/contract/src/domains/users), permissions, tests and [agent skills](.agents/skills). The local TypeScript MCP server supports reference searches and rename previews. |
 | Enforce dependencies      | [no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) flags direct Drizzle imports in `service.ts`. Services orchestrate the operation. Queries belong in `repo.ts`.                                                                                                              |
 | Select regression tests   | [verify](scripts/verify/verify.ts) selects user tests and, when departments are installed, additional checks for permissions, concurrent updates and query costs.                                                                                                                  |
-| Evaluate behavior         | `pnpm agent:eval --task filter` lists acceptance criteria for three filter states, pagination reset and consistent scope across rows and counts.                                                                                                                                   |
 
 `--explain` only plans checks. After editing, run `pnpm verify --changed --json` to inspect results, failures, skipped tests and rerun commands. New behavior still needs explicit assertions.
 
@@ -85,8 +84,6 @@ Verluma organizes code by business domain. Within each domain, it separates pure
 - **Module composition.** Generated registries connect optional modules to the core. `pnpm gen:check` detects stale output. Template tests generate temporary projects to check module combinations.
 
 <!-- template:start -->
-
-The [agent evaluation tool](scripts/agent/eval.ts) compares first-attempt success without intervention, attempt counts and missed requirements across models or skills. It summarizes supplied execution records without calling a model.
 
 Derived projects record their baseline and module selection in `verluma.lock`. Teams can [review and adopt individual upstream fixes](#adopt-individual-upstream-fixes) as their code evolves.
 
@@ -140,7 +137,7 @@ Setup creates `.env` if missing, starts PostgreSQL 18, VersityGW, Hatchet Lite, 
 
 User imports and business exports support CSV and Excel (`.xlsx`). Download the import template, review validation issues and confirm the valid rows. Download exports from the task center. Full user exports may require approval. See the [file guide](https://zheqi.mom/docs/files-and-async#导入与导出) (Chinese).
 
-> **Optional module: imports and exports (`exports` / `imports`).** With a transfer budget, full development starts with cached engines or downloads verified binaries. If downloads fail, automatic source builds require Go 1.27.5 and Rust 1.92.0 with the WASM target. Install it with `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`. Use `pnpm build:transfers` to rebuild manually. Keep `VERLUMA_TRANSFER_BUDGET` identical on the API and workers. See `.env.example` for a local profile. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
+> **Optional module: imports and exports (`exports` / `imports`).** With a transfer budget, full development starts with cached engines or downloads verified binaries. If downloads fail, automatic source builds require Go 1.27.5 and Rust 1.92.0 with the WASM target. Install it with `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`. Use `pnpm build:transfers` to rebuild manually. Keep `transfers.budget` identical on the API and workers. See `apps/api/config/runtime.example.json`. New file jobs require a configured budget. Verify [capacity and recovery](docs/testing.md) on your deployment hardware before release.
 
 <!-- endmodule -->
 

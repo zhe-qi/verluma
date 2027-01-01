@@ -28,6 +28,7 @@ test('企业身份映射在标签关闭和刷新时保护未保存的草稿', as
     }),
   )
   await page.goto('/system/enterprise-identity')
+  await page.getByRole('tab', { name: '连接设置', exact: true }).click()
   await page.getByRole('button', { name: '高级 JSON' }).click()
   const editor = page.getByLabel('映射 JSON')
   const draft = '{"roots":["8"]}'

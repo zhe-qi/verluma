@@ -5,6 +5,8 @@ import {
   AiFormViewSchema,
   AiPathnameSchema,
   AiRunViewSchema,
+  IsoDateTimeSchema,
+  SetAiTaskPreferencesSchema,
   UuidSchema,
   WorkbenchCardIdSchema,
   WorkbenchViewSchema,
@@ -55,3 +57,17 @@ export type ClarificationBinding = z.infer<typeof clarificationBinding>
 export type ClarificationGoal = z.infer<typeof clarificationGoal>
 export type ClarificationPointer = z.infer<typeof AiClarificationPointerSchema>
 export type ClarificationState = z.infer<typeof clarificationState>
+
+// 只允许显式勾选的结构化偏好，禁止由聊天、工具、文档或模型自动抽取正文。
+export const taskPreferenceState = z.strictObject({
+  type: z.literal('taskPreferences'),
+  // 首版用任务主键指向原消息。不同登录可各有一行，仍向客户端交付原消息指针。
+  messageId: UuidSchema.optional(),
+  modelId: modelKey,
+  egressPolicyId: modelKey,
+  session: z.string().length(64),
+  sourceAt: IsoDateTimeSchema,
+  confirmedAt: IsoDateTimeSchema,
+  preferences: SetAiTaskPreferencesSchema.shape.preferences,
+})
+export type TaskPreferenceState = z.infer<typeof taskPreferenceState>

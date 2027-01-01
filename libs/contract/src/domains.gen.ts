@@ -7,6 +7,7 @@ import { contract as approvals_admin } from './domains/approvals/admin.ts'
 import { contract as auditLogs_admin } from './domains/audit-logs/admin.ts'
 import { contract as auth_admin } from './domains/auth/admin.ts'
 import { contract as auth_client } from './domains/auth/client.ts'
+import { contract as contextEngine_admin } from './domains/context-engine/admin.ts'
 import { contract as dashboard_admin } from './domains/dashboard/admin.ts'
 import { contract as departments_admin } from './domains/departments/admin.ts'
 import { contract as dicts_admin } from './domains/dicts/admin.ts'
@@ -33,6 +34,7 @@ export * from './domains/ai/schema.ts'
 export * from './domains/approvals/schema.ts'
 export * from './domains/audit-logs/schema.ts'
 export * from './domains/auth/schema.ts'
+export * from './domains/context-engine/schema.ts'
 export * from './domains/dashboard/schema.ts'
 export * from './domains/departments/schema.ts'
 export * from './domains/dicts/schema.ts'
@@ -56,6 +58,7 @@ export type AdminContract = {
   approvals: typeof approvals_admin,
   auditLogs: typeof auditLogs_admin,
   auth: typeof auth_admin,
+  contextEngine: typeof contextEngine_admin,
   dashboard: typeof dashboard_admin,
   departments: typeof departments_admin,
   dicts: typeof dicts_admin,
@@ -78,6 +81,7 @@ export const adminContract: AdminContract = {
   approvals: approvals_admin,
   auditLogs: auditLogs_admin,
   auth: auth_admin,
+  contextEngine: contextEngine_admin,
   dashboard: dashboard_admin,
   departments: departments_admin,
   dicts: dicts_admin,

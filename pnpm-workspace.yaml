@@ -145,10 +145,8 @@ catalog:
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1
   tailwind-merge: ^3.7.3
-  # shadcn Chart 依赖的图表渲染底层（3.11.x 的 reselect 依赖带 provenance）
   recharts: 3.11.3
   '@base-ui/react': ^1.10.0
-  # Cap.js 官方预编译 SHA-256 PoW 求解器（wasm，仅导出 solve_pow，前端不附带可读 JS 解法）
   '@cap.js/wasm': 0.0.8
   '@playwright/test': 1.66.1
   playwright: 1.66.1
@@ -172,7 +170,6 @@ catalog:
   # 可观测性（OpenTelemetry SDK 3.x 线 + Effect v4 适配）
   '@effect/opentelemetry': 4.2.3
   '@opentelemetry/api': 1.10.0
-  # SDK 3.x 已将 sdk-trace-base/node/web 合并进 sdk-trace
   '@opentelemetry/sdk-trace': 3.2.0
   '@opentelemetry/sdk-logs': 3.2.0
   '@opentelemetry/resources': 3.2.0
@@ -183,6 +180,7 @@ catalog:
   # 轻量工具替换项（content-disposition 3.x 自带 ESM 类型，无需 @types）
   safe-stable-stringify: 3.0.1
   content-disposition: 3.1.0
+  csv-parse: 7.0.3
   # 表格 ZIP 测试样本
   fflate: 0.8.4
   saxes: 6.0.0

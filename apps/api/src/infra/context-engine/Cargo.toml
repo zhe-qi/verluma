@@ -1,0 +1,16 @@
+[package]
+name = "context-segmenter"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+jieba-rs = "=0.12.1"
+
+[profile.release]
+panic = "abort"
+strip = true
+lto = true

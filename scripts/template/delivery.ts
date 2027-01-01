@@ -67,7 +67,21 @@ export function isTransferSource(file: string) {
   )
 }
 
+export function isContextEngineSource(file: string) {
+  return (
+    /^apps\/api\/src\/infra\/context-engine\/(?:Cargo\.(?:toml|lock)|[\w.-]+\.ts|(?:parser|embed)(?:_test)?\.py|(?:requirements|embeddings)\.(?:in|lock)|src\/lib\.rs)$/.test(
+      file,
+    ) ||
+    /^apps\/api\/src\/infra\/context-engine\/tantivy\/(?:Cargo\.(?:toml|lock)|src\/(?:main|disk|groups)\.rs)$/.test(
+      file,
+    )
+  )
+}
+
 export function isProjectFile(file: string) {
+  if (file.startsWith('apps/api/src/infra/context-engine/')) {
+    return isContextEngineSource(file)
+  }
   if (file.startsWith('libs/typst/')) {
     return /^libs\/typst\/(?:package\.json|LICENSES\.md|scripts\/prepare\.ts|src\/[\w-][\w.-]*\.ts)$/.test(
       file,
@@ -105,12 +119,13 @@ export function isProjectFile(file: string) {
     file.startsWith('libs/dev-console/') ||
     file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
-    file === 'scripts/ai/page-protocol-baseline.md' ||
-    file === 'scripts/experiments/pg-trials.ts' ||
-    file.startsWith('apps/api/dev/experiments/') ||
+    file.startsWith('scripts/tests/') ||
     file.startsWith('scripts/temp/') ||
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
     file.startsWith('docs/audits/') ||
+    // 设计与隔离实验引用原仓库路径，正式接入指南随切片交付。
+    /^docs\/context-engine[-./]/.test(file) ||
+    file === 'docs/ai-harness-task-design.md' ||
     file === 'docs/deployment-plan.md' ||
     file === 'docs/external-agent-plan.md' ||
     file.startsWith('apps/docs/')
@@ -141,6 +156,7 @@ export function isProjectFile(file: string) {
       /^(?:apps|libs)\/[^/]+\/(?:package|tsconfig(?:\.[a-z]+)?)\.json$/.test(file) ||
       [
         'apps/admin/components.json',
+        'apps/api/config/runtime.example.json',
         adminComponentManifest,
         'libs/db/skills-lock.json',
         'scripts/ai/ai-eval-cases.json',

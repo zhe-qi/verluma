@@ -19,7 +19,8 @@ import {
 import { PermissionSchema } from '#permissions'
 
 import { CreateDictTypeInputSchema } from '../dicts/schema.ts'
-import { DisableDiffSchema } from '../proposals/schema.ts'
+import { CreateNoticeInputSchema } from '../notices/schema.ts'
+import { DisableDiffSchema, ProposalCardSchema } from '../proposals/schema.ts'
 
 const { code, name } = CreateDictTypeInputSchema.shape
 const runView = {
@@ -64,28 +65,92 @@ export const VerifiedUserSelectionSchema = z.strictObject({ count: z.int().min(0
 export const StartAiRunInputSchema = z.strictObject({
   ...runView,
   intent: z.string().trim().min(1).max(500),
+  requireReference: z.literal(true).optional(),
 })
 export type StartAiRunInput = z.infer<typeof StartAiRunInputSchema>
 
 export const ContinueAiRunInputSchema = z.strictObject({
   ...runCursor,
   receipt: z.discriminatedUnion('type', [
-    z.strictObject({ type: z.literal('resume') }),
+    z.strictObject({ type: z.literal('resume'), operationId: UuidSchema.optional() }),
+    z.strictObject({ type: z.literal('inspectReference') }),
+    z.strictObject({ type: z.literal('confirmReference') }),
+    z.strictObject({ type: z.literal('waiveReference') }),
+    z.strictObject({ type: z.literal('confirmWaiver') }),
     z.strictObject({ type: z.literal('clarified'), code, name }),
+    z.strictObject({ type: z.literal('changeGoal'), code, name, prefill: z.boolean() }),
     z.strictObject({ type: z.literal('opened'), id: UuidSchema }),
-    z.strictObject({ type: z.literal('drafted') }),
+    z.strictObject({ type: z.literal('drafted'), operationId: UuidSchema.optional() }),
+    z.strictObject({
+      type: z.literal('submitting'),
+      operationId: UuidSchema,
+      values: CreateDictTypeInputSchema.strict(),
+    }),
+    z.strictObject({ type: z.literal('discardDraft'), operationId: UuidSchema }),
+    z.strictObject({
+      type: z.literal('closeUnverified'),
+      attemptId: UuidSchema,
+      checked: z.literal(true),
+    }),
     z.strictObject({ type: z.literal('saved'), id: UuidSchema }),
-    z.strictObject({ type: z.literal('blocked') }),
-    z.strictObject({ type: z.literal('cancelled') }),
+    z.strictObject({ type: z.literal('saveUnknown') }),
+    z.strictObject({
+      type: z.literal('reconcile'),
+      attemptId: UuidSchema,
+      id: UuidSchema.optional(),
+    }),
+    z.strictObject({ type: z.literal('blocked'), operationId: UuidSchema.optional() }),
+    z.strictObject({ type: z.literal('cancelled'), operationId: UuidSchema.optional() }),
   ]),
 })
 export type ContinueAiRunInput = z.infer<typeof ContinueAiRunInputSchema>
+
+/** 仅返回原页面已知的对象。未对账的保存独立于当前目标，改口或停止都不会清除。 */
+export const AiRunProgressSchema = z.strictObject({
+  goalVersion: z.int().positive(),
+  remainingGoals: z.int().nonnegative().optional(),
+  remainingReferences: z.int().nonnegative().optional(),
+  referenceRequired: z.literal(true).optional().describe('用户明确要求核对依据，不能跳过'),
+  remainingReads: z.int().nonnegative(),
+  checkedAt: IsoDateTimeSchema.optional(),
+  operationId: UuidSchema.optional(),
+  confirmSave: z.literal(true).optional(),
+  saves: z.array(
+    z.strictObject({
+      attemptId: UuidSchema,
+      code,
+      goalVersion: z.int().positive(),
+      status: z.enum(['unknown', 'verified', 'closed']),
+      checkedAt: IsoDateTimeSchema.optional(),
+    }),
+  ),
+})
 
 /** 页面只能回报动作结果。是否命中、是否已保存由服务端核实。 */
 export const AiRunSchema = z.strictObject({
   ...runCursor,
   expiresAt: IsoDateTimeSchema,
+  // 仅当轮交给本人打开原文，禁止复制到持久化任务、聊天历史和恢复指针。
+  transientReference: z.string().min(1).max(4096).optional(),
+  transientReferences: z.array(z.string().min(1).max(4096)).min(2).max(8).optional(),
+  progress: AiRunProgressSchema.optional(),
   action: z.discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('reference'),
+      code,
+      name: name.nullable(),
+      status: z.enum([
+        'pending',
+        'evidence',
+        'partial',
+        'refuted',
+        'conflict',
+        'unknown',
+        'stale',
+        'unavailable',
+        'waive',
+      ]),
+    }),
     z.strictObject({ type: z.literal('clarify'), code: code.optional(), name: name.optional() }),
     z.strictObject({ type: z.literal('open'), id: UuidSchema, code }),
     z.strictObject({ type: z.literal('draft'), code, name }),
@@ -99,6 +164,7 @@ export const AiRunSchema = z.strictObject({
         'found',
         'notFound',
         'unverified',
+        'closed',
         'blocked',
         'cancelled',
       ]),
@@ -135,7 +201,11 @@ export const AiNavigationSchema = z
   .refine(({ pathname, search }) => !search?.view || pathname === '/system/users')
 
 export const AiFormViewSchema = AiRunViewSchema.extend({ draftRevision: z.int().nonnegative() })
-const formPointer = AiFormViewSchema.extend({ pathname: AiPathnameSchema, runId: UuidSchema })
+const formPointer = AiFormViewSchema.extend({
+  pathname: AiPathnameSchema,
+  runId: UuidSchema,
+  operationId: UuidSchema.optional(),
+})
 export const AiFormFieldsSchema = z.record(
   z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,63}$/),
   z.string().max(50_000),
@@ -143,10 +213,26 @@ export const AiFormFieldsSchema = z.record(
 export const AiFormRunSchema = formPointer.extend({
   expiresAt: IsoDateTimeSchema,
   fields: AiFormFieldsSchema,
+  // 仅供当前页面核对。恢复指针与保存回执均不携带引用。
+  transientReferences: z.array(z.string().min(1).max(4096)).min(1).max(8).optional(),
 })
 export const FinishFormRunInputSchema = formPointer.extend({
   receipt: z.discriminatedUnion('type', [
     z.strictObject({ type: z.enum(['cancelled', 'blocked', 'resume']) }),
+    z.strictObject({
+      type: z.literal('submitting'),
+      operationId: UuidSchema,
+      confirmedReference: z.literal(true).optional(),
+      values: CreateNoticeInputSchema.strict().refine(
+        (input) => !input.publishNow,
+        '仅可保存公告草稿',
+      ),
+    }),
+    z.strictObject({
+      type: z.literal('closeUnverified'),
+      operationId: UuidSchema,
+      checked: z.literal(true),
+    }),
     z.strictObject({
       type: z.literal('saved'),
       id: UuidSchema,
@@ -156,7 +242,18 @@ export const FinishFormRunInputSchema = formPointer.extend({
   ]),
 })
 export const FormRunResultSchema = z.strictObject({
-  result: z.enum(['waiting', 'verified', 'unverified', 'blocked', 'cancelled']),
+  result: z
+    .enum([
+      'waiting',
+      'submitting',
+      'verified',
+      'unverified',
+      'closed',
+      'blocked',
+      'cancelled',
+      'notSubmitted',
+    ])
+    .describe('notSubmitted 只表示公告任务到期、服务端核实无登记和业务收据并封存了原操作号'),
 })
 export const AiRouteContextSchema = z.strictObject({
   pathname: AiPathnameSchema,
@@ -173,6 +270,32 @@ export type PredictAiMessageInput = z.infer<typeof PredictAiMessageInputSchema>
 export const AiClarificationPointerSchema = z.strictObject({
   runId: UuidSchema,
   version: z.int().positive(),
+})
+
+export const AiTaskMessageSchema = z.strictObject({
+  conversationId: UuidSchema,
+  messageId: UuidSchema,
+})
+export const AiProposalProgressSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('unknown') }),
+  ProposalCardSchema.pick({ id: true, state: true, version: true, jobStatus: true }).extend({
+    status: z.literal('located'),
+  }),
+])
+export const AiTaskPreferencePointerSchema = z.strictObject({
+  messageId: UuidSchema,
+  version: z.int().positive(),
+  callId: UuidSchema,
+})
+export const SetAiTaskPreferencesSchema = AiTaskMessageSchema.extend({
+  version: z.int().nonnegative(),
+  callId: UuidSchema.optional(),
+  preferences: z
+    .strictObject({
+      answerOnly: z.boolean(),
+      style: z.enum(['brief', 'steps']),
+    })
+    .nullable(),
 })
 
 export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
@@ -192,6 +315,7 @@ export const AiChatRequestSchema = z.discriminatedUnion('trigger', [
     browserPageRead: z.literal(true).optional(),
     pageProtocol: z.literal(2).optional(),
     answerOnly: z.literal(true).optional(),
+    taskPreferences: AiTaskPreferencePointerSchema.optional(),
     pageView: AiRunViewSchema.optional(),
     clarification: AiClarificationPointerSchema.optional(),
   }),
@@ -291,6 +415,11 @@ export type AiScopeSnapshot = z.infer<typeof AiScopeSnapshotSchema>
 
 export const AiExecutionSnapshotSchema = z.strictObject({
   projectionVersion: z.literal('v3'),
+  /** 仅在写入时比对实际业务范围，不进入模型、卡片或审计投影。 */
+  confirmationScopeHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   fieldProjection: z
     .strictObject({
       version: z.string().min(1),
@@ -442,6 +571,13 @@ export const AiToolExecutionOutputSchema = z.discriminatedUnion('kind', [
 export type AiToolExecutionOutput = z.infer<typeof AiToolExecutionOutputSchema>
 
 export const AiConversationDetailSchema = AiConversationSchema.extend({
+  taskPreferences: z
+    .strictObject({
+      pointer: AiTaskPreferencePointerSchema,
+      preferences: SetAiTaskPreferencesSchema.shape.preferences,
+      expiresAt: IsoDateTimeSchema,
+    })
+    .optional(),
   pendingApprovals: z.array(AiToolCardSchema),
   approvalOutcomes: z.array(
     AiToolExecutionStateSchema.pick({ executionId: true, executionStatus: true }).extend({

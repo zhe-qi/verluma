@@ -44,6 +44,8 @@ const primaryColumns = {
   'approval-definitions': 'name',
   'audit-logins': 'username',
   'audit-operations': 'createdAt',
+  'context-library': 'title',
+  'context-history': 'at',
   departments: 'name',
   dicts: 'code',
   example: 'code',

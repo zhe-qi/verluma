@@ -57,15 +57,15 @@ export const registryOutputPaths = [
   aiNavigationOutput,
 ] as const
 
-/** 仅模板仓库存在 `scripts/template/` 时生成的交付产物；派生工程不写这两个文件。 */
+/** 模块清单仅用于模板仓，数据库守卫也由派生工程按已安装模块生成。 */
 export const templateOutputPaths = {
   modules: 'scripts/template/modules.gen.mjs',
-  guards: 'scripts/template/initial-guards.gen.sql',
+  guards: 'libs/db/src/sql/initial-guards.gen.sql',
 } as const
 
 /** 模板仓库的生成输入：提交前必须与产物一同暂存，否则暂存区可以是「旧模板 + 新产物」。 */
 export const templateSourcePaths = {
-  guards: 'scripts/template/initial-guards.sql',
+  guards: 'libs/db/src/sql/initial-guards.sql',
 } as const
 
 /**
@@ -1646,7 +1646,7 @@ function renderModuleDeliverables(
   ])
 }
 
-/** 与 `scripts/template/modules.mjs` 的同名实现保持同一占位符；模板是唯一正文来源。 */
+/** 根据模块清单展开更新时间触发器的豁免表。 */
 function renderInitialGuards(template: string, exemptTables: readonly string[]): string {
   const clause = exemptTables.length
     ? `      AND table_name NOT IN (${[...new Set(exemptTables)]
@@ -2190,9 +2190,9 @@ async function runSyncRegistries(
     navigation,
     manifests,
   } = workspace
-  // 模板产物只服务模板仓库；派生工程没有 `scripts/template/`，不会写出这两个文件。
+  const isTemplate = await isDirectory(join(rootDir, 'scripts/template'))
   const templateOutputs: RegistryFile[] = []
-  if (await isDirectory(join(rootDir, 'scripts/template'))) {
+  if (isTemplate || (await isDirectory(join(rootDir, 'libs/db/src/sql')))) {
     const guardTemplate = await readText(join(rootDir, templateSourcePaths.guards))
     if (guardTemplate === undefined) {
       violations.push(`${templateSourcePaths.guards}：缺少守卫脚本模板。`)
@@ -2230,7 +2230,7 @@ async function runSyncRegistries(
             skill,
           })),
   )
-  if (templateOutputs.length) {
+  if (isTemplate) {
     templateOutputs.unshift({
       path: templateOutputPaths.modules,
       content: renderModuleDeliverables(

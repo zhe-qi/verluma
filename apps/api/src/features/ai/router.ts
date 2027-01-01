@@ -7,7 +7,14 @@ import {
   disableSelectionResult,
 } from '#features/ai-disable/service'
 import { verifyUserSelection } from '#features/ai-runs/ai.service'
-import { finishFormRun, continueRun, startRun, explainProposal } from '#features/ai-runs/service'
+import {
+  finishFormRun,
+  continueRun,
+  startRun,
+  explainProposal,
+  setTaskPreferences,
+  reconcileProposal,
+} from '#features/ai-runs/service'
 import { handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
 import { adminContract } from '@verluma/contract'
@@ -28,6 +35,16 @@ import {
 const ai = implement(adminContract.ai).$context<AppRouterContext>().use(requireAuthMiddleware)
 
 export const adminRouter = {
+  setTaskPreferences: ai.setTaskPreferences.handler(
+    handlerGen(function* ({ input }) {
+      return yield* setTaskPreferences(input)
+    }),
+  ),
+  reconcileProposal: ai.reconcileProposal.handler(
+    handlerGen(function* ({ input }) {
+      return yield* reconcileProposal(input)
+    }),
+  ),
   finishFormRun: ai.finishFormRun.handler(
     handlerGen(function* ({ input }) {
       return yield* finishFormRun(input)

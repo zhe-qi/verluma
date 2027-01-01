@@ -1,3 +1,12 @@
+CREATE FUNCTION public.context_nonblank(value text) RETURNS boolean
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT btrim(value, U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') <> ''
+$$;
+--> statement-breakpoint
+CREATE TYPE context_span AS (
+  start_offset integer, end_offset integer, start_line integer, end_line integer
+);
+--> statement-breakpoint
 CREATE TYPE "ai_approval_status" AS ENUM('not_required', 'pending', 'approved', 'rejected', 'expired');--> statement-breakpoint
 CREATE TYPE "ai_conversation_status" AS ENUM('active', 'archived');--> statement-breakpoint
 CREATE TYPE "ai_message_finish_reason" AS ENUM('stop', 'tool_calls', 'length', 'content_filter', 'aborted', 'error');--> statement-breakpoint
@@ -357,6 +366,329 @@ CREATE TABLE "verification" (
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "context_adoptions" (
+	"workspace_id" uuid,
+	"document_id" uuid,
+	"revision_id" uuid,
+	"accepted_at" timestamp with time zone,
+	"replaced_at" timestamp with time zone,
+	CONSTRAINT "context_adoptions_pkey" PRIMARY KEY("workspace_id","document_id","revision_id","accepted_at"),
+	CONSTRAINT "context_adoptions_accepted_at_check" CHECK (isfinite("accepted_at")),
+	CONSTRAINT "context_adoptions_check" CHECK (isfinite("replaced_at") AND "accepted_at"<"replaced_at")
+);
+--> statement-breakpoint
+CREATE TABLE "context_build_stages" (
+	"workspace_id" uuid,
+	"build_id" uuid,
+	"stage" text,
+	"status" text DEFAULT 'pending' NOT NULL,
+	"attempt" integer DEFAULT 0 NOT NULL,
+	"lease_until" timestamp with time zone,
+	"failure_kind" text,
+	"result_sha256" bytea,
+	"target" text GENERATED ALWAYS AS (CASE WHEN attempt > 0 THEN
+    workspace_id::text || '/' || build_id::text || '/' || stage || '/' || attempt::text END) STORED,
+	CONSTRAINT "context_build_stages_pkey" PRIMARY KEY("workspace_id","build_id","stage"),
+	CONSTRAINT "context_build_stages_stage_check" CHECK ("stage" IN ('parse','index')),
+	CONSTRAINT "context_build_stages_status_check" CHECK ("status" IN ('pending','running','retryable','failed','done')),
+	CONSTRAINT "context_build_stages_attempt_check" CHECK ("attempt">=0),
+	CONSTRAINT "context_build_stages_lease_until_check" CHECK (isfinite("lease_until")),
+	CONSTRAINT "context_build_stages_failure_kind_check" CHECK ("failure_kind"<>''),
+	CONSTRAINT "context_build_stages_result_sha256_check" CHECK (octet_length("result_sha256")=32),
+	CONSTRAINT "context_build_stages_check" CHECK (("status"='pending') = ("attempt"=0)),
+	CONSTRAINT "context_build_stages_check1" CHECK (("status"='running') = ("lease_until" IS NOT NULL)),
+	CONSTRAINT "context_build_stages_check2" CHECK (("status" IN ('retryable','failed')) = ("failure_kind" IS NOT NULL)),
+	CONSTRAINT "context_build_stages_check3" CHECK (("status"='done') = ("result_sha256" IS NOT NULL))
+);
+--> statement-breakpoint
+CREATE TABLE "context_builds" (
+	"workspace_id" uuid,
+	"document_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"id" uuid DEFAULT uuidv7(),
+	"publish_seq" bigint NOT NULL,
+	"actor_id" uuid NOT NULL,
+	"request_key" text NOT NULL,
+	"request_sha256" bytea NOT NULL,
+	"parser_version" text NOT NULL,
+	"splitter_version" text NOT NULL,
+	"config_sha256" bytea NOT NULL,
+	"released_at" timestamp with time zone,
+	CONSTRAINT "context_builds_pkey" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "context_builds_workspace_id_document_id_actor_id_request_ke_key" UNIQUE("workspace_id","document_id","actor_id","request_key"),
+	CONSTRAINT "context_builds_workspace_id_document_id_publish_seq_key" UNIQUE("workspace_id","document_id","publish_seq"),
+	CONSTRAINT "context_builds_workspace_id_document_id_publish_seq_id_key" UNIQUE("workspace_id","document_id","publish_seq","id"),
+	CONSTRAINT "context_builds_workspace_id_document_id_revision_id_id_key" UNIQUE("workspace_id","document_id","revision_id","id"),
+	CONSTRAINT "context_builds_publish_seq_check" CHECK ("publish_seq">0),
+	CONSTRAINT "context_builds_request_key_check" CHECK (context_nonblank("request_key") AND length("request_key") BETWEEN 1 AND 200),
+	CONSTRAINT "context_builds_request_sha256_check" CHECK (octet_length("request_sha256")=32),
+	CONSTRAINT "context_builds_parser_version_check" CHECK (context_nonblank("parser_version")),
+	CONSTRAINT "context_builds_splitter_version_check" CHECK (context_nonblank("splitter_version")),
+	CONSTRAINT "context_builds_config_sha256_check" CHECK (octet_length("config_sha256")=32)
+);
+--> statement-breakpoint
+CREATE TABLE "context_chunk_units" (
+	"workspace_id" uuid,
+	"document_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"build_id" uuid,
+	"attempt" integer,
+	"ordinal" integer,
+	"unit_id" uuid,
+	CONSTRAINT "context_chunk_units_pkey" PRIMARY KEY("workspace_id","build_id","attempt","ordinal","unit_id")
+);
+--> statement-breakpoint
+CREATE TABLE "context_chunks" (
+	"workspace_id" uuid,
+	"document_id" uuid,
+	"revision_id" uuid,
+	"build_id" uuid,
+	"attempt" integer,
+	"ordinal" integer,
+	"content" text NOT NULL,
+	"anchor" context_span NOT NULL,
+	"content_sha256" bytea NOT NULL,
+	CONSTRAINT "context_chunks_pkey" PRIMARY KEY("workspace_id","build_id","attempt","ordinal","document_id","revision_id"),
+	CONSTRAINT "context_chunks_ordinal_check" CHECK ("ordinal">=0)
+);
+--> statement-breakpoint
+CREATE TABLE "context_collection_targets" (
+	"workspace_id" uuid,
+	"collection_id" uuid,
+	"audience" text NOT NULL,
+	"target_id" uuid,
+	CONSTRAINT "context_collection_targets_pkey" PRIMARY KEY("workspace_id","collection_id","target_id"),
+	CONSTRAINT "context_collection_targets_audience_check" CHECK ("audience" IN ('roles','departments'))
+);
+--> statement-breakpoint
+CREATE TABLE "context_collections" (
+	"workspace_id" uuid,
+	"id" uuid DEFAULT uuidv7(),
+	"name" text NOT NULL,
+	"owner_id" uuid NOT NULL,
+	"department_id" uuid,
+	"classification" text NOT NULL,
+	"egress_policy_id" text DEFAULT 'local' NOT NULL,
+	"audience" text NOT NULL,
+	"policy_epoch" bigint DEFAULT 0 NOT NULL,
+	CONSTRAINT "context_collections_pkey" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "context_collections_workspace_id_id_audience_key" UNIQUE("workspace_id","id","audience"),
+	CONSTRAINT "context_collections_name_check" CHECK (context_nonblank("name")),
+	CONSTRAINT "context_collections_classification_check" CHECK (context_nonblank("classification")),
+	CONSTRAINT "context_collections_egress_policy_id_check" CHECK (context_nonblank("egress_policy_id")),
+	CONSTRAINT "context_collections_audience_check" CHECK ("audience" IN ('all','roles','departments'))
+);
+--> statement-breakpoint
+CREATE TABLE "context_dependencies" (
+	"workspace_id" uuid,
+	"representation_id" uuid,
+	"document_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"unit_id" uuid,
+	CONSTRAINT "context_dependencies_pkey" PRIMARY KEY("workspace_id","representation_id","unit_id")
+);
+--> statement-breakpoint
+CREATE TABLE "context_document_targets" (
+	"workspace_id" uuid,
+	"document_id" uuid,
+	"audience" text NOT NULL,
+	"target_id" uuid,
+	CONSTRAINT "context_document_targets_pkey" PRIMARY KEY("workspace_id","document_id","target_id"),
+	CONSTRAINT "context_document_targets_audience_check" CHECK ("audience" IN ('roles','departments'))
+);
+--> statement-breakpoint
+CREATE TABLE "context_documents" (
+	"workspace_id" uuid,
+	"id" uuid DEFAULT uuidv7(),
+	"collection_id" uuid NOT NULL,
+	"owner_id" uuid NOT NULL,
+	"department_id" uuid,
+	"classification" text NOT NULL,
+	"egress_policy_id" text DEFAULT 'local' NOT NULL,
+	"audience" text DEFAULT 'inherit' NOT NULL,
+	"enabled" boolean DEFAULT false NOT NULL,
+	"policy_epoch" bigint DEFAULT 0 NOT NULL,
+	CONSTRAINT "context_documents_pkey" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "context_documents_workspace_id_id_audience_key" UNIQUE("workspace_id","id","audience"),
+	CONSTRAINT "context_documents_classification_check" CHECK (context_nonblank("classification")),
+	CONSTRAINT "context_documents_egress_policy_id_check" CHECK (context_nonblank("egress_policy_id")),
+	CONSTRAINT "context_documents_audience_check" CHECK ("audience" IN ('inherit','roles','departments'))
+);
+--> statement-breakpoint
+CREATE TABLE "context_embeddings" (
+	"workspace_id" uuid,
+	"space_id" text,
+	"content_sha256" bytea,
+	"dimensions" integer NOT NULL,
+	"batch_id" uuid NOT NULL,
+	"embedding" real[],
+	CONSTRAINT "context_embeddings_pkey" PRIMARY KEY("workspace_id","space_id","content_sha256"),
+	CONSTRAINT "context_embeddings_digest_check" CHECK (octet_length("content_sha256")=32),
+	CONSTRAINT "context_embeddings_vector_check" CHECK ("embedding" IS NULL OR (
+      cardinality("embedding")="dimensions" AND array_ndims("embedding")=1
+      AND array_lower("embedding",1)=1 AND array_position("embedding",NULL) IS NULL
+      AND 1.00001>=ALL("embedding") AND -1.00001<=ALL("embedding")
+      AND NOT (0=ALL("embedding"))))
+);
+--> statement-breakpoint
+CREATE TABLE "context_evidence_units" (
+	"workspace_id" uuid,
+	"document_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"id" uuid DEFAULT uuidv7(),
+	"anchor" context_span NOT NULL,
+	"exceptions" context_span[] DEFAULT '{}'::context_span[] NOT NULL,
+	"heading_path" text[] DEFAULT '{}'::text[] NOT NULL,
+	"exceptions_sha256" bytea NOT NULL,
+	CONSTRAINT "context_evidence_units_pkey" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "context_evidence_units_workspace_id_document_id_revision_id_key" UNIQUE("workspace_id","document_id","revision_id","id"),
+	CONSTRAINT "context_unit_identity" UNIQUE("workspace_id","document_id","revision_id","anchor","exceptions_sha256")
+);
+--> statement-breakpoint
+CREATE TABLE "context_index_attempts" (
+	"workspace_id" uuid,
+	"build_id" uuid,
+	"attempt" integer,
+	CONSTRAINT "context_index_attempts_pkey" PRIMARY KEY("workspace_id","build_id","attempt"),
+	CONSTRAINT "context_index_attempts_attempt_check" CHECK ("attempt">0)
+);
+--> statement-breakpoint
+CREATE TABLE "context_publications" (
+	"workspace_id" uuid,
+	"document_id" uuid,
+	"desired_build_id" uuid NOT NULL,
+	"publish_seq" bigint NOT NULL,
+	"active_build_id" uuid,
+	"active_seq" bigint,
+	CONSTRAINT "context_publications_pkey" PRIMARY KEY("workspace_id","document_id"),
+	CONSTRAINT "context_publications_check" CHECK (("active_build_id" IS NULL) = ("active_seq" IS NULL) AND "active_seq"<="publish_seq")
+);
+--> statement-breakpoint
+CREATE TABLE "context_representation_ids" (
+	"workspace_id" uuid,
+	"id" uuid,
+	CONSTRAINT "context_representation_ids_pkey" PRIMARY KEY("workspace_id","id")
+);
+--> statement-breakpoint
+CREATE TABLE "context_representations" (
+	"workspace_id" uuid,
+	"id" uuid DEFAULT uuidv7(),
+	"unit_ids" uuid[] NOT NULL,
+	"policy_version" text NOT NULL,
+	"content" text NOT NULL,
+	"tier" text DEFAULT 'summary' NOT NULL,
+	"content_sha256" bytea NOT NULL,
+	"retired_at" timestamp with time zone,
+	CONSTRAINT "context_representations_pkey" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "context_representations_unit_ids_check" CHECK (cardinality("unit_ids")>0),
+	CONSTRAINT "context_representations_policy_version_check" CHECK (context_nonblank("policy_version")),
+	CONSTRAINT "context_representations_content_check" CHECK (context_nonblank("content")),
+	CONSTRAINT "context_representations_tier_check" CHECK ("tier"='summary'),
+	CONSTRAINT "context_representations_retired_at_check" CHECK (isfinite("retired_at"))
+);
+--> statement-breakpoint
+CREATE TABLE "context_revisions" (
+	"workspace_id" uuid,
+	"document_id" uuid,
+	"id" uuid DEFAULT uuidv7(),
+	"revision_no" bigint NOT NULL,
+	"supersedes_id" uuid,
+	"title" text NOT NULL,
+	"body" text NOT NULL,
+	"content_sha256" bytea NOT NULL,
+	"valid_from" timestamp with time zone,
+	"valid_to" timestamp with time zone,
+	"recorded_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked_at" timestamp with time zone,
+	"source_bytes" bytea,
+	"source_map" jsonb,
+	CONSTRAINT "context_revisions_pkey" PRIMARY KEY("workspace_id","document_id","id"),
+	CONSTRAINT "context_revisions_workspace_id_document_id_revision_no_key" UNIQUE("workspace_id","document_id","revision_no"),
+	CONSTRAINT "context_revisions_revision_no_check" CHECK ("revision_no">0),
+	CONSTRAINT "context_revisions_title_check" CHECK (context_nonblank("title")),
+	CONSTRAINT "context_revisions_body_check" CHECK ("body"<>''),
+	CONSTRAINT "context_revisions_source_check" CHECK (("source_bytes" IS NULL AND "source_map" IS NULL) OR
+        ("source_bytes" IS NOT NULL AND octet_length("source_bytes") BETWEEN 1 AND 16777216
+          AND "source_map" IS NOT NULL AND jsonb_typeof("source_map")='object')),
+	CONSTRAINT "context_revisions_valid_from_check" CHECK (isfinite("valid_from")),
+	CONSTRAINT "context_revisions_valid_to_check" CHECK (isfinite("valid_to")),
+	CONSTRAINT "context_revisions_recorded_at_check" CHECK (isfinite("recorded_at")),
+	CONSTRAINT "context_revisions_check" CHECK (isfinite("revoked_at") AND "revoked_at">="recorded_at"),
+	CONSTRAINT "context_revisions_check1" CHECK ("valid_from"<"valid_to")
+);
+--> statement-breakpoint
+CREATE TABLE "context_search_chunks" (
+	"workspace_id" uuid,
+	"build_id" uuid,
+	"attempt" integer,
+	"ordinal" integer,
+	"document_id" uuid NOT NULL,
+	"revision_id" uuid NOT NULL,
+	"content_sha256" bytea NOT NULL,
+	"terms" text[] NOT NULL,
+	CONSTRAINT "context_search_chunks_pkey" PRIMARY KEY("workspace_id","build_id","attempt","ordinal"),
+	CONSTRAINT "context_search_chunks_digest_check" CHECK (octet_length("content_sha256")=32)
+);
+--> statement-breakpoint
+CREATE TABLE "context_search_groups" (
+	"workspace_id" uuid,
+	"build_id" uuid,
+	"attempt" integer,
+	"format" text NOT NULL,
+	"chunk_count" integer NOT NULL,
+	"indexed_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "context_search_groups_pkey" PRIMARY KEY("workspace_id","build_id","attempt"),
+	CONSTRAINT "context_search_groups_count_check" CHECK ("chunk_count">0),
+	CONSTRAINT "context_search_groups_format_check" CHECK (length("format") BETWEEN 1 AND 100)
+);
+--> statement-breakpoint
+CREATE TABLE "context_vector_batches" (
+	"workspace_id" uuid,
+	"space_id" text,
+	"id" uuid DEFAULT uuidv7(),
+	"build_id" uuid NOT NULL,
+	"attempt" integer NOT NULL,
+	"status" text NOT NULL,
+	"size" integer NOT NULL,
+	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"lease_until" timestamp with time zone NOT NULL,
+	"finished_at" timestamp with time zone,
+	"tokens" integer,
+	"elapsed_ms" integer,
+	"truncated" integer,
+	"cost_cny" numeric(20,8),
+	CONSTRAINT "context_vector_batches_pkey" PRIMARY KEY("workspace_id","space_id","id"),
+	CONSTRAINT "context_vector_batches_state_check" CHECK ("status" IN ('claimed','dispatched','ready','failed','uncertain','discarded')
+      AND "size" BETWEEN 1 AND 64 AND "lease_until">"started_at"
+      AND ("finished_at" IS NULL)=("status" IN ('claimed','dispatched'))
+      AND ("status"<>'ready' OR num_nonnulls("tokens","elapsed_ms","truncated","cost_cny")=4)
+      AND "tokens">=0 AND "elapsed_ms">=0 AND "truncated" BETWEEN 0 AND "size" AND "cost_cny">=0)
+);
+--> statement-breakpoint
+CREATE TABLE "context_vector_spaces" (
+	"workspace_id" uuid,
+	"space_id" text,
+	"provider" text NOT NULL,
+	"model" text NOT NULL,
+	"version" text NOT NULL,
+	"dimensions" integer NOT NULL,
+	"normalization" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "context_vector_spaces_pkey" PRIMARY KEY("workspace_id","space_id"),
+	CONSTRAINT "context_vector_spaces_dimension_key" UNIQUE("workspace_id","space_id","dimensions"),
+	CONSTRAINT "context_vector_spaces_identity_check" CHECK ("space_id" ~ '^[a-f0-9]{64}$'
+      AND length("provider") BETWEEN 1 AND 80 AND length("model") BETWEEN 1 AND 200
+      AND length("version") BETWEEN 1 AND 200 AND "dimensions" BETWEEN 1 AND 2000
+      AND "normalization"='l2')
+);
+--> statement-breakpoint
+CREATE TABLE "context_workspaces" (
+	"id" uuid PRIMARY KEY DEFAULT uuidv7(),
+	"name" text NOT NULL,
+	"is_default" boolean DEFAULT false NOT NULL,
+	CONSTRAINT "context_workspaces_name_check" CHECK (context_nonblank("name"))
 );
 --> statement-breakpoint
 CREATE TABLE "workbench_selections" (
@@ -1075,6 +1407,16 @@ CREATE INDEX "user_live_super_admin_idx" ON "user" ("id") WHERE "is_super_admin"
 CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
+CREATE INDEX "context_adoptions_current_idx" ON "context_adoptions" ("workspace_id","document_id") WHERE ("replaced_at" is null);--> statement-breakpoint
+CREATE INDEX "context_chunk_units_unit_idx" ON "context_chunk_units" ("workspace_id","unit_id");--> statement-breakpoint
+CREATE INDEX "context_dependencies_revision_idx" ON "context_dependencies" ("workspace_id","document_id","revision_id");--> statement-breakpoint
+CREATE INDEX "context_documents_collection_idx" ON "context_documents" ("workspace_id","collection_id");--> statement-breakpoint
+CREATE INDEX "context_embeddings_batch_idx" ON "context_embeddings" ("workspace_id","space_id","batch_id");--> statement-breakpoint
+CREATE INDEX "context_revisions_supersedes_idx" ON "context_revisions" ("workspace_id","document_id","supersedes_id") WHERE ("supersedes_id" is not null);--> statement-breakpoint
+CREATE INDEX "context_search_chunks_terms_idx" ON "context_search_chunks" USING gin ("terms");--> statement-breakpoint
+CREATE INDEX "context_search_chunks_digest_idx" ON "context_search_chunks" ("workspace_id","content_sha256","build_id","attempt","ordinal");--> statement-breakpoint
+CREATE INDEX "context_vector_batches_build_idx" ON "context_vector_batches" ("workspace_id","build_id","attempt","space_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "context_workspaces_default_idx" ON "context_workspaces" ("is_default") WHERE "is_default";--> statement-breakpoint
 CREATE INDEX "workbench_versions_history_idx" ON "workbench_versions" ("user_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "department_leaders_user_id_idx" ON "department_leaders" ("user_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "departments_code_active_uq" ON "departments" ("code") WHERE ("deleted_at" is null);--> statement-breakpoint
@@ -1212,6 +1554,34 @@ ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY 
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "context_adoptions" ADD CONSTRAINT "context_adoptions_workspace_id_document_id_revision_id_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint
+ALTER TABLE "context_build_stages" ADD CONSTRAINT "context_build_stages_workspace_id_build_id_fkey" FOREIGN KEY ("workspace_id","build_id") REFERENCES "context_builds"("workspace_id","id");--> statement-breakpoint
+ALTER TABLE "context_builds" ADD CONSTRAINT "context_builds_workspace_id_document_id_revision_id_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint
+ALTER TABLE "context_chunk_units" ADD CONSTRAINT "context_chunk_units_workspace_id_build_id_attempt_ordinal__fkey" FOREIGN KEY ("workspace_id","build_id","attempt","ordinal","document_id","revision_id") REFERENCES "context_chunks"("workspace_id","build_id","attempt","ordinal","document_id","revision_id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "context_chunk_units" ADD CONSTRAINT "context_chunk_units_workspace_id_document_id_revision_id_u_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id","unit_id") REFERENCES "context_evidence_units"("workspace_id","document_id","revision_id","id");--> statement-breakpoint
+ALTER TABLE "context_chunks" ADD CONSTRAINT "context_chunks_workspace_id_document_id_revision_id_build__fkey" FOREIGN KEY ("workspace_id","document_id","revision_id","build_id") REFERENCES "context_builds"("workspace_id","document_id","revision_id","id");--> statement-breakpoint
+ALTER TABLE "context_chunks" ADD CONSTRAINT "context_chunks_workspace_id_build_id_attempt_fkey" FOREIGN KEY ("workspace_id","build_id","attempt") REFERENCES "context_index_attempts"("workspace_id","build_id","attempt");--> statement-breakpoint
+ALTER TABLE "context_collection_targets" ADD CONSTRAINT "context_collection_targets_workspace_id_collection_id_audi_fkey" FOREIGN KEY ("workspace_id","collection_id","audience") REFERENCES "context_collections"("workspace_id","id","audience");--> statement-breakpoint
+ALTER TABLE "context_collections" ADD CONSTRAINT "context_collections_workspace_id_fkey" FOREIGN KEY ("workspace_id") REFERENCES "context_workspaces"("id");--> statement-breakpoint
+ALTER TABLE "context_dependencies" ADD CONSTRAINT "context_dependencies_workspace_id_representation_id_fkey" FOREIGN KEY ("workspace_id","representation_id") REFERENCES "context_representations"("workspace_id","id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "context_dependencies" ADD CONSTRAINT "context_dependencies_workspace_id_document_id_revision_id__fkey" FOREIGN KEY ("workspace_id","document_id","revision_id","unit_id") REFERENCES "context_evidence_units"("workspace_id","document_id","revision_id","id");--> statement-breakpoint
+ALTER TABLE "context_document_targets" ADD CONSTRAINT "context_document_targets_workspace_id_document_id_audience_fkey" FOREIGN KEY ("workspace_id","document_id","audience") REFERENCES "context_documents"("workspace_id","id","audience");--> statement-breakpoint
+ALTER TABLE "context_documents" ADD CONSTRAINT "context_documents_workspace_id_collection_id_fkey" FOREIGN KEY ("workspace_id","collection_id") REFERENCES "context_collections"("workspace_id","id");--> statement-breakpoint
+ALTER TABLE "context_embeddings" ADD CONSTRAINT "context_embeddings_space_fkey" FOREIGN KEY ("workspace_id","space_id","dimensions") REFERENCES "context_vector_spaces"("workspace_id","space_id","dimensions");--> statement-breakpoint
+ALTER TABLE "context_embeddings" ADD CONSTRAINT "context_embeddings_batch_fkey" FOREIGN KEY ("workspace_id","space_id","batch_id") REFERENCES "context_vector_batches"("workspace_id","space_id","id");--> statement-breakpoint
+ALTER TABLE "context_evidence_units" ADD CONSTRAINT "context_evidence_units_workspace_id_document_id_revision_i_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint
+ALTER TABLE "context_index_attempts" ADD CONSTRAINT "context_index_attempts_workspace_id_build_id_fkey" FOREIGN KEY ("workspace_id","build_id") REFERENCES "context_builds"("workspace_id","id");--> statement-breakpoint
+ALTER TABLE "context_publications" ADD CONSTRAINT "context_publications_workspace_id_document_id_publish_seq__fkey" FOREIGN KEY ("workspace_id","document_id","publish_seq","desired_build_id") REFERENCES "context_builds"("workspace_id","document_id","publish_seq","id");--> statement-breakpoint
+ALTER TABLE "context_publications" ADD CONSTRAINT "context_publications_workspace_id_document_id_active_seq_a_fkey" FOREIGN KEY ("workspace_id","document_id","active_seq","active_build_id") REFERENCES "context_builds"("workspace_id","document_id","publish_seq","id");--> statement-breakpoint
+ALTER TABLE "context_representations" ADD CONSTRAINT "context_representations_workspace_id_id_fkey" FOREIGN KEY ("workspace_id","id") REFERENCES "context_representation_ids"("workspace_id","id");--> statement-breakpoint
+ALTER TABLE "context_revisions" ADD CONSTRAINT "context_revisions_workspace_id_document_id_fkey" FOREIGN KEY ("workspace_id","document_id") REFERENCES "context_documents"("workspace_id","id");--> statement-breakpoint
+ALTER TABLE "context_revisions" ADD CONSTRAINT "context_revisions_workspace_id_document_id_supersedes_id_fkey" FOREIGN KEY ("workspace_id","document_id","supersedes_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint
+ALTER TABLE "context_search_chunks" ADD CONSTRAINT "context_search_chunks_group_fkey" FOREIGN KEY ("workspace_id","build_id","attempt") REFERENCES "context_search_groups"("workspace_id","build_id","attempt") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "context_search_chunks" ADD CONSTRAINT "context_search_chunks_source_fkey" FOREIGN KEY ("workspace_id","build_id","attempt","ordinal","document_id","revision_id") REFERENCES "context_chunks"("workspace_id","build_id","attempt","ordinal","document_id","revision_id");--> statement-breakpoint
+ALTER TABLE "context_search_groups" ADD CONSTRAINT "context_search_groups_attempt_fkey" FOREIGN KEY ("workspace_id","build_id","attempt") REFERENCES "context_index_attempts"("workspace_id","build_id","attempt");--> statement-breakpoint
+ALTER TABLE "context_vector_batches" ADD CONSTRAINT "context_vector_batches_space_fkey" FOREIGN KEY ("workspace_id","space_id") REFERENCES "context_vector_spaces"("workspace_id","space_id");--> statement-breakpoint
+ALTER TABLE "context_vector_batches" ADD CONSTRAINT "context_vector_batches_attempt_fkey" FOREIGN KEY ("workspace_id","build_id","attempt") REFERENCES "context_index_attempts"("workspace_id","build_id","attempt");--> statement-breakpoint
+ALTER TABLE "context_vector_spaces" ADD CONSTRAINT "context_vector_spaces_workspace_fkey" FOREIGN KEY ("workspace_id") REFERENCES "context_workspaces"("id");--> statement-breakpoint
 ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "workbench_selections" ADD CONSTRAINT "workbench_selections_owner_fk" FOREIGN KEY ("user_id","version_id") REFERENCES "workbench_versions"("user_id","id");--> statement-breakpoint
 ALTER TABLE "workbench_versions" ADD CONSTRAINT "workbench_versions_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
@@ -1258,6 +1628,7 @@ ALTER TABLE "proposals" ADD CONSTRAINT "proposals_actor_id_user_id_fkey" FOREIGN
 ALTER TABLE "proposals" ADD CONSTRAINT "proposals_reviewer_id_user_id_fkey" FOREIGN KEY ("reviewer_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "proposals" ADD CONSTRAINT "proposals_decided_by_user_id_fkey" FOREIGN KEY ("decided_by") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "resources" ADD CONSTRAINT "resources_owner_id_user_id_fkey" FOREIGN KEY ("owner_id") REFERENCES "user"("id") ON DELETE SET NULL;--> statement-breakpoint
+CREATE VIEW "context_ready_builds" WITH (security_invoker = true) AS (select "b"."workspace_id", "b"."document_id", "b"."revision_id", "b"."id", "b"."publish_seq", "i"."attempt", "i"."target", "i"."result_sha256" from "context_builds" "b" inner join "context_build_stages" "s" on ("s"."workspace_id","s"."build_id")=("b"."workspace_id","b"."id") inner join "context_build_stages" "i" on ("i"."workspace_id","i"."build_id")=("b"."workspace_id","b"."id") inner join "context_index_attempts" "a" on ("a"."workspace_id","a"."build_id","a"."attempt")=("i"."workspace_id","i"."build_id","i"."attempt") where "s"."stage"='parse' AND "s"."status"='done' AND "i"."stage"='index' AND "i"."status"='done');--> statement-breakpoint
 CREATE POLICY "enterprise_connectors_tenant_isolation" ON "enterprise_connectors" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint
 CREATE POLICY "enterprise_identities_tenant_isolation" ON "enterprise_identities" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint
 CREATE POLICY "enterprise_sync_runs_tenant_isolation" ON "enterprise_sync_runs" AS PERMISSIVE FOR ALL TO public USING (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid)) WITH CHECK (tenant_id = (SELECT NULLIF(current_setting('app.tenant_id', true), '')::uuid));--> statement-breakpoint

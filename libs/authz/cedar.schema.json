@@ -205,6 +205,57 @@
           }
         }
       },
+      "context:read": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "context:write": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
+      "context:share": {
+        "appliesTo": {
+          "principalTypes": ["User"],
+          "resourceTypes": ["Resource"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "actionKey": {
+                "type": "String"
+              },
+              "principalId": {
+                "type": "String"
+              }
+            }
+          }
+        }
+      },
       "department:read": {
         "appliesTo": {
           "principalTypes": ["User"],

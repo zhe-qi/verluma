@@ -5,6 +5,7 @@ import { AuditService } from '#infra/audit.layer'
 import { DbService, type DbServiceShape } from '#infra/db.layer'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import { invalidateNoticeSummaries } from '#shared/cache'
+import { createOnce } from '#shared/creation-receipt'
 import { appError } from '#shared/errors'
 import {
   CurrentActor,
@@ -23,7 +24,7 @@ import {
 } from '@verluma/contract'
 
 import { normalizeNoticeTargetIds, toNotice, toNoticeSummary } from './logic.ts'
-import { noticeVersion } from './queries.ts'
+import { noticeVersion, originalDraft } from './queries.ts'
 import {
   createNoticeRepo,
   findActiveDepartmentsByIdsRepo,
@@ -180,6 +181,32 @@ export const createNotice = Effect.fn('notices.create')(function* (input: Create
         yield* schedulePublishBroadcast(db, dto)
       }
       return dto
+    }),
+  )
+})
+
+export const createNoticeOnce = Effect.fn('notices.createOnce')(function* (
+  input: CreateNoticeInput,
+  operationId: string,
+  runId?: string,
+) {
+  if (input.publishNow) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '本次确认仅允许保存草稿' })
+  }
+  return yield* createOnce(
+    'notice',
+    operationId,
+    runId,
+    input,
+    createNotice(input).pipe(
+      Effect.map((draft) => ({ id: draft.id, version: noticeVersion(draft) })),
+    ),
+    Effect.fnUntraced(function* (id: string, actorId: string, version?: string) {
+      const draft = yield* originalDraft(id, actorId, version)
+      if (!draft) {
+        return yield* appError('CONFLICT', { resource: '公告草稿' })
+      }
+      return draft
     }),
   )
 })

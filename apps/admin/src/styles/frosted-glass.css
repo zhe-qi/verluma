@@ -6,8 +6,7 @@
 
 :root {
   --lg-backdrop: rgba(15, 23, 42, 0.14);
-  --lg-window-bg: color-mix(in oklch, var(--background) 66%, white 34%);
-  --lg-window-bg-alpha: rgba(248, 250, 254, 0.78);
+  --lg-window-bg-alpha: color-mix(in srgb, var(--background) 78%, transparent);
   --lg-sidebar-bg: rgba(238, 242, 249, 0.64);
   --lg-card-bg: rgba(255, 255, 255, 0.58);
   --lg-card-hover-bg: rgba(255, 255, 255, 0.74);
@@ -41,8 +40,7 @@
 
 .dark:not([data-light-custom-background]) {
   --lg-backdrop: rgba(4, 6, 12, 0.42);
-  --lg-window-bg: rgba(22, 24, 30, 0.74);
-  --lg-window-bg-alpha: rgba(22, 24, 30, 0.74);
+  --lg-window-bg-alpha: color-mix(in srgb, var(--background) 74%, transparent);
   --lg-sidebar-bg: rgba(13, 15, 20, 0.48);
   --lg-card-bg: rgba(255, 255, 255, 0.055);
   --lg-card-hover-bg: rgba(255, 255, 255, 0.09);
@@ -475,7 +473,7 @@
 }
 
 :root[data-reduced-transparency] {
-  --lg-window-bg-alpha: var(--popover);
+  --lg-window-bg-alpha: var(--background);
   --lg-sidebar-bg: var(--sidebar);
   --lg-card-bg: var(--card);
   --lg-card-hover-bg: var(--muted);

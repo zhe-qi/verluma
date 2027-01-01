@@ -79,7 +79,6 @@ describe('管理台跨模块接口集成', () => {
     HATCHET_CLIENT_TOKEN: '',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
     OTEL_SERVICE_NAME: 'verluma-api',
-    LOG_LEVEL: 'info',
   })
 
   async function buildFullSliceApp(harness: PgliteTestHarness, importReaderId?: string) {

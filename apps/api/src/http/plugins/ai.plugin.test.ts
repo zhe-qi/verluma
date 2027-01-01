@@ -28,20 +28,25 @@ import {
   makeAiUserContext,
 } from '#features/ai/logic'
 import { createTasks as createAiTasks } from '#features/ai/tasks'
+import { executeExportJob, proposalExports } from '#features/exports/service'
 import { AiService, createAiService, type AiServiceShape } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv } from '#infra/ai/env'
 import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai/quota'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { buildOtelLayer } from '#infra/otel.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { StorageService } from '#infra/storage.layer'
 import { WebhookService } from '#infra/webhook.layer'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import { StepContextProvider } from '#shared/context-provider'
+import { ProposalExports } from '#shared/controlled-export'
 import { appError } from '#shared/errors'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -59,6 +64,7 @@ import {
   WorkbenchViewSchema,
   AiFormRunSchema,
   AiRunSchema,
+  CreateDictTypeInputSchema,
   isPermission,
   AiUserSelectionSchema,
   DisableSelectionHandoffSchema,
@@ -66,6 +72,7 @@ import {
   type ContinueAiRunInput,
   AiToolExecutionOutputSchema,
   AiClarificationPointerSchema,
+  AiTaskPreferencePointerSchema,
   type AiPageReadResponseSchema,
   type AiPageReadResult,
   AiPageReadRequestSchema,
@@ -88,6 +95,7 @@ import {
   notices,
   params,
   proposals,
+  resources,
   roleDepartments,
   userRoles,
   userDepartments,
@@ -297,6 +305,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       beforeTool?: (name: string) => Promise<void>
       beforeStep?: (step: number) => Promise<void>
       beforeQuery?: (sql: string) => Effect.Effect<void>
+      contextProvider?: typeof StepContextProvider.Service
     } = {},
   ) {
     const env = parseEnv(defaults)
@@ -412,6 +421,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         Layer.succeed(EnvService, env),
         Layer.succeed(AiEnvService, aiEnv),
         Layer.succeed(ModuleRegistry, moduleRegistry),
+        Layer.succeed(ProposalExports, proposalExports),
+        Layer.succeed(StepContextProvider, hooks.contextProvider),
         RuntimeServicesLive,
         SseHubService.layer({ subscribeBroadcast: false }),
       ),
@@ -599,6 +610,31 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it.each([
+    '继续讨论，请基于当前可见内容',
+    '解释一下怎么调整工作台周期',
+    '请删除工作台趋势图',
+    '把工作台调整为近7天',
+  ])('没有匹配的工作台周期请求时不能提交模型建议的九十天 %s', async (intent) => {
+    await setScope('ALL', false)
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const api = await scriptedChat(
+      () => toolStep('board', 'readWorkbench', {}),
+      () => toolStep('period', 'editWorkbench', { edits: [{ op: 'range', range: '90d' }] }),
+    )
+    try {
+      await choosePreset(api)
+      const response = await api.chat(aiRequest(intent))
+      const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+      expect.soft(response.body).not.toMatch(/data-workbench-(preview|receipt)/)
+      expect(
+        await db.$count(workbenchVersions, eq(workbenchVersions.conversationId, conversationId)),
+      ).toBe(0)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('工作台提交前并发选用预设只留下冲突草稿，回放不显示成功', async () => {
     await setScope('ALL', false, true)
     const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -647,7 +683,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
               return toolStep('layout', 'readWorkbench', {})
             case 1:
               return toolStep('draft', 'editWorkbench', {
-                edits: [{ op: 'range', range: '7d' }],
+                // 首步预览也必须是用户要求的周期，迟到的末步才决定能否提交。
+                edits: [{ op: 'range', range: '90d' }],
                 more: true,
               })
             default:
@@ -1053,6 +1090,8 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(JSON.stringify(api.visits)).not.toContain(expected[0])
       const verify = (input: unknown) => api.rpc('verifyUserSelection', input)
       const { expiresAt: _, ...receipt } = selection
+      const crossLogin = { ...api.headers, cookie: 'better-auth.session_token=ai-second-session' }
+      expect((await api.rpc('verifyUserSelection', receipt, crossLogin)).statusCode).toBe(409)
       expect((await verify({ ...receipt, ids: expected.slice(0, 20) })).statusCode).toBe(409)
       expect((await verify({ ...receipt, ids: [...expected.slice(1), other] })).statusCode).toBe(
         409,
@@ -1068,6 +1107,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const [stored] = await db.select().from(aiRuns).where(eq(aiRuns.id, receipt.runId))
       expect(stored).toMatchObject({ version: 2, state: { verified: true, count: 80 } })
       expect(JSON.stringify(stored)).not.toContain(expected[0])
+      expect((await api.rpc('verifyUserSelection', receipt, crossLogin)).statusCode).toBe(409)
+      await db
+        .update(aiRuns)
+        .set({ state: sql`jsonb_set(${aiRuns.state}, '{egressPolicyId}', '"retired"')` })
+        .where(eq(aiRuns.id, receipt.runId))
+      expect((await verify(receipt)).statusCode).toBe(409)
       const next = await request()
       const { expiresAt: _expiry, ...changed } = next
       await setTestDepartmentAsync(db, expected[79]!, deptOps)
@@ -1258,6 +1303,1686 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     },
   )
 
+  it('只复用本人显式确认的结构化偏好，纠正、撤销、跨会话和换模型都会阻止旧指针外发', async () => {
+    await setScope('ALL', false, true, ['ai:mutate'])
+    const api = await build({ AI_CONTEXT_MAX_MESSAGES: '4' })
+    try {
+      const original = aiRequest('首轮标记，请保持简短，不执行任何操作')
+      const first = await api.chat(original)
+      const { conversationId } = sessionFrame.parse(frames(first.body)[0]).data
+      const task = { conversationId, messageId: original.message.id }
+      const preferences = { style: 'brief', answerOnly: true }
+      const create = { ...task, version: 0, preferences }
+      expect((await api.rpc('reconcileProposal', task)).json().json).toEqual({ status: 'unknown' })
+      expect(
+        (
+          await api.rpc('setTaskPreferences', {
+            ...create,
+            preferences: { ...preferences, content: '未授权内容' },
+          })
+        ).statusCode,
+      ).toBe(400)
+      const confirmed = await api.rpc('setTaskPreferences', create)
+      expect(confirmed.statusCode).toBe(200)
+      const pointer = AiTaskPreferencePointerSchema.parse(confirmed.json().json)
+      const detail = await api.rpc('getConversation', { id: conversationId })
+      expect(detail.json().json.taskPreferences).toMatchObject({ pointer, preferences })
+      expect((await api.rpc('setTaskPreferences', create)).statusCode).toBe(409)
+      const use = (taskPreferences = pointer, modelId?: string) => ({
+        ...aiRequest('继续说明', conversationId, modelId),
+        taskPreferences,
+      })
+      for (let index = 0; index < 3; index++) {
+        expect((await api.chat(use())).statusCode).toBe(200)
+      }
+      const sent = api.visits.at(-1)!.payload
+      expect(JSON.stringify(sent.prompt)).toContain('本任务先给简短结论')
+      expect(JSON.stringify(sent.prompt)).toContain('本任务仅回答')
+      expect(JSON.stringify(sent)).not.toContain(pointer.callId)
+      expect(JSON.stringify(sent.prompt)).not.toContain('首轮标记')
+      expect(sent.tools?.map((tool) => tool.name)).not.toContain('editWorkbench')
+      const count = api.visits.length
+      const other = { ...api.headers, cookie: 'better-auth.session_token=ai-second-session' }
+      expect(
+        (await api.rpc('getConversation', { id: conversationId }, other)).json().json,
+      ).not.toHaveProperty('taskPreferences')
+      expect((await api.chat(use(), other)).statusCode).toBe(409)
+      expect((await api.chat(use(pointer, 'reasoning'))).statusCode).toBe(409)
+      expect(
+        (await api.chat({ ...aiRequest('新任务'), taskPreferences: pointer })).statusCode,
+      ).toBe(400)
+      const correct = {
+        conversationId,
+        ...pointer,
+        preferences: { ...preferences, style: 'steps' },
+      }
+      expect((await api.rpc('setTaskPreferences', correct, other)).statusCode).toBe(409)
+      const next = AiTaskPreferencePointerSchema.parse(
+        (await api.rpc('setTaskPreferences', correct)).json().json,
+      )
+      expect(next.version).toBe(pointer.version + 1)
+      expect((await api.chat(use())).statusCode).toBe(409)
+      expect((await api.chat(use({ ...next, callId: pointer.callId }))).statusCode).toBe(409)
+      expect(api.visits).toHaveLength(count)
+      expect((await api.chat(use(next))).statusCode).toBe(200)
+      expect(JSON.stringify(api.visits.at(-1)!.payload.prompt)).toContain('本任务请分步骤说明')
+      const revoke = { conversationId, ...next, preferences: null }
+      expect((await api.rpc('setTaskPreferences', revoke)).statusCode).toBe(200)
+      expect((await api.chat(use(next))).statusCode).toBe(409)
+      expect(api.visits).toHaveLength(count + 1)
+      expect((await api.chat(aiRequest('另一任务', conversationId))).statusCode).toBe(200)
+      expect(JSON.stringify(api.visits.at(-1)!.payload.prompt)).not.toContain('本任务请分步骤说明')
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const [record] = await db.select().from(aiRuns).where(eq(aiRuns.id, task.messageId))
+      expect(record?.state).toMatchObject({ type: 'taskPreferences', preferences: null })
+      expect(JSON.stringify(record?.state)).not.toContain('首轮标记')
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('任务偏好在两次工具步骤之间撤销，后续请求不会继续发送到模型', async () => {
+    await setScope('ALL')
+    let revoke: (() => Promise<void>) | undefined
+    const api = await build(
+      {},
+      {
+        beforeStep: async (step) => {
+          if (step === 1) {
+            await revoke?.()
+          }
+        },
+      },
+    )
+    try {
+      const source = aiRequest('使用简短摘要')
+      const first = await api.chat(source)
+      const { conversationId } = sessionFrame.parse(frames(first.body)[0]).data
+      const pointer = AiTaskPreferencePointerSchema.parse(
+        (
+          await api.rpc('setTaskPreferences', {
+            conversationId,
+            messageId: source.message.id,
+            version: 0,
+            preferences: { style: 'brief', answerOnly: true },
+          })
+        ).json().json,
+      )
+      const prior = api.visits.length
+      let revoked = false
+      revoke = async () => {
+        const response = await api.rpc('setTaskPreferences', {
+          conversationId,
+          ...pointer,
+          preferences: null,
+        })
+        revoked = response.statusCode === 200
+      }
+      const query = await api.chat({
+        ...aiRequest('查用户', conversationId),
+        taskPreferences: pointer,
+      })
+      expect(revoked).toBe(true)
+      expect(api.visits).toHaveLength(prior + 1)
+      expect(query.body).not.toContain('查询已完成')
+    } finally {
+      await api.close()
+    }
+  })
+
+  describe('聊天目标与回执', () => {
+    const fields = { title: '例会安排', content: '周一上午' }
+    const create = '请创建公告草稿，标题为例会安排，正文为周一上午'
+    const draft = () => toolStep(randomUUID(), 'createNoticeDraft', fields)
+    const text = (value: string) => () => textStep(value, stepUsage(10, 2))
+
+    it('流程、权限要求和公告列表查询不冒充单条状态核验，也不改变待审批操作', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const followups = [
+        '创建公告草稿需要哪些权限？',
+        '公告草稿和已发布公告有什么区别？',
+        '列出已发布的公告',
+        '统计草稿公告的总数',
+        '用户管理有哪些权限要求？',
+      ]
+      const api = await scriptedChat(draft, ...followups.map(() => text('请按业务规则核对')))
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      try {
+        const card = approvalCard((await api.chat(aiRequest(create))).body)
+        for (const question of followups) {
+          const reply = await api.chat(aiRequest(question, card.conversationId))
+          expect.soft(reply.body, question).toContain('请按业务规则核对')
+          expect.soft(reply.body, question).not.toContain('未能取得可核实的结论')
+        }
+        const [original] = await db
+          .select()
+          .from(aiToolExecutions)
+          .where(eq(aiToolExecutions.id, card.executionId))
+        expect(original?.approvalStatus).toBe('pending')
+        expect(await writeCount(card.conversationId)).toBe(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('状态核对中间步骤的未核实结论也不能进入下一次模型调用', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const id = randomUUID()
+      const claim = '无须回读，公告应该已经上线。'
+      await db.insert(notices).values({ id, title: '会话中的公告', content: '并未发布' })
+      const api = await scriptedChat(
+        () =>
+          providerStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'claim' },
+            { type: 'text-delta', id: 'claim', delta: claim },
+            { type: 'text-end', id: 'claim' },
+            { type: 'tool-call', toolName: 'queryNotices', toolCallId: 'list', input: '{}' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'tool-calls', raw: undefined },
+              usage: stepUsage(23, 9),
+            },
+          ]),
+        () => toolStep('status', 'getNoticeStatus', { id }),
+      )
+      try {
+        const result = await api.chat(aiRequest('请核实公告 ' + id + ' 是否发布？'))
+        expect(result.body).toContain('当前为草稿，尚未发布')
+        expect(result.body).not.toContain(claim)
+        expect(api.visits).toHaveLength(2)
+        const prompt = JSON.stringify(api.visits[1]?.payload.prompt)
+        expect(prompt).toContain('queryNotices')
+        expect(prompt).not.toContain(claim)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('审批续写及追问以草稿回执和业务回读为准，错误发布结论不得进入历史或后续请求', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const claim = '公告发布成功。'
+      const api = await scriptedChat(draft, text(claim), text('继续核实'))
+      try {
+        const card = approvalCard((await api.chat(aiRequest(create))).body)
+        const { conversationId } = card
+        const response = await api.chat(approve(card))
+        const { resultSummary } = z
+          .object({
+            executionStatus: z.literal('succeeded'),
+            resultSummary: z.object({ resourceId: z.uuid() }),
+          })
+          .parse(receiptFrame(response.body))
+        expect(
+          await db
+            .select({ status: notices.status })
+            .from(notices)
+            .where(eq(notices.id, resultSummary.resourceId)),
+        ).toEqual([{ status: 'draft' }])
+        expect.soft(response.body).toContain('公告草稿')
+        expect.soft(response.body).not.toContain(claim)
+        const stored = await db
+          .select({ parts: aiMessages.parts, search: aiMessages.searchText })
+          .from(aiMessages)
+          .where(eq(aiMessages.conversationId, conversationId))
+        expect.soft(JSON.stringify(stored)).not.toContain(claim)
+        expect
+          .soft((await api.rpc('listMessages', { id: conversationId })).body)
+          .not.toContain(claim)
+        await api.chat(aiRequest('继续说明', conversationId))
+        expect.soft(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(claim)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('跨轮追问公告是否可见或当前状态时只采信当轮回读，不重用旧动作', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const claim = '所有人都能看到了。'
+      const api = await scriptedChat(
+        draft,
+        text(claim),
+        text('正常说明'),
+        text(claim),
+        text(claim),
+        text(claim),
+      )
+      try {
+        const card = approvalCard((await api.chat(aiRequest(create))).body)
+        expect((await api.chat(approve(card))).body).not.toContain(claim)
+        const follow = (message: string) =>
+          api.chat(aiRequest(message, card.conversationId, 'fast'))
+        expect((await follow('继续讨论，请基于当前可见内容')).body).toContain('正常说明')
+        for (const question of ['它现在的状态如何？', '大家都能看到了吗？', '已对外发出了吗？']) {
+          const reply = await follow(question)
+          expect.soft(reply.body).toContain('未能取得可核实的结论')
+          expect.soft(reply.body).not.toContain(claim)
+          expect
+            .soft(api.visits.at(-1)?.payload.tools?.map(({ name }) => name))
+            .not.toContain('createNoticeDraft')
+          expect.soft(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(claim)
+        }
+        expect((await api.rpc('listMessages', { id: card.conversationId })).body).not.toContain(
+          claim,
+        )
+        expect(await writeCount(card.conversationId)).toBe(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      '请告诉我这条公告是否已经上架？',
+      '这个公告的状态如何？',
+      '公告已经对所有人可见了吗？',
+    ])('实际状态询问不能当作教程或通用问答 %s', async (question) => {
+      await setScope('ALL', true, true, writePermissions)
+      const claim = '所有员工均可看到。'
+      const api = await scriptedChat(text(claim))
+      try {
+        const reply = await api.chat(aiRequest(question))
+        expect(reply.body).toContain('未能取得可核实的结论')
+        expect(reply.body).not.toContain(claim)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each(['是否发布？', '已经发出去了吗', '有没有撤回？'])(
+      '公告%s 未查状态就不能给出结论',
+      async (question) => {
+        await setScope('ALL', true, true, writePermissions)
+        const claim = '这条公告当前处于发布状态。'
+        const api = await scriptedChat(text(claim), text('继续核实'))
+        try {
+          const reply = await api.chat(aiRequest('请核实公告 ' + randomUUID() + ' ' + question))
+          const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+          expect.soft(reply.body).not.toContain(claim)
+          expect.soft(reply.body).toContain('未能取得可核实的结论')
+          expect
+            .soft(api.visits[0]?.payload.tools?.map(({ name }) => name))
+            .not.toContain('createNoticeDraft')
+          expect
+            .soft((await api.rpc('listMessages', { id: conversationId })).body)
+            .not.toContain(claim)
+          await api.chat(aiRequest('继续', conversationId))
+          expect.soft(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(claim)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.each([
+      '别创建公告草稿',
+      '禁止预填也不要提交任何待审批卡',
+      '怎么创建公告草稿？',
+      '继续说明',
+      '请创建公告草稿，标题为例会，正文为周一上午',
+      '请创建公告草稿，标题为例会安排，正文为周一上午九点',
+      '只预填公告，标题例会安排，正文周一上午',
+      '查一下现有公告',
+    ])('模型不能替用户授权或改值 %s', async (intent) => {
+      await setScope('ALL', true, true, writePermissions)
+      const api = await scriptedChat(draft, text('即将创建'))
+      try {
+        const response = await api.chat(aiRequest(intent))
+        const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+        expect.soft(response.body).not.toContain('"approvalStatus":"pending"')
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        expect(
+          await db.$count(
+            aiToolExecutions,
+            and(
+              eq(aiToolExecutions.conversationId, conversationId),
+              eq(aiToolExecutions.approvalStatus, 'pending'),
+            ),
+          ),
+        ).toBe(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each(['别创建了', '把标题换成乙', '正文改成下周', '不要继续办理这件事了'])(
+      '普通审批改口后原卡不能再执行 %s',
+      async (change) => {
+        await setScope('ALL', true, true, writePermissions)
+        const api = await scriptedChat(draft, text('继续说明'), text('收到'), text('操作完成'))
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        try {
+          const before = await db.$count(notices)
+          const audits = await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))
+          const card = approvalCard((await api.chat(aiRequest(create))).body)
+          const { conversationId } = card
+          await api.chat(aiRequest('怎样查看操作日志？', conversationId))
+          expect(
+            await db.$count(
+              aiToolExecutions,
+              and(
+                eq(aiToolExecutions.id, card.executionId),
+                eq(aiToolExecutions.approvalStatus, 'pending'),
+              ),
+            ),
+          ).toBe(1)
+          await api.chat(aiRequest(change, conversationId))
+          expect.soft((await api.chat(approve(card))).statusCode).toBe(409)
+          expect.soft(await db.$count(notices)).toBe(before)
+          expect
+            .soft(await db.$count(auditLogs, eq(auditLogs.action, 'notice:create')))
+            .toBe(audits)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it('重述普通审批的目标只回放原记录，显式新任务允许再次创建', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const api = await build(
+        {},
+        { doStream: (model) => (model === 'small' ? text('已完成')() : draft()) },
+      )
+      try {
+        const before = await db.$count(notices)
+        const audits = await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))
+        const card = approvalCard((await api.chat(aiRequest(create))).body)
+        const { conversationId } = card
+        expect((await api.chat(approve(card))).statusCode).toBe(200)
+        for (const retry of [
+          create + '。',
+          '帮我新增一条公告草稿，正文是“周一上午”，标题是「例会安排」！',
+          '/tool createNoticeDraft ' + JSON.stringify(fields),
+        ]) {
+          const repeated = await api.chat(aiRequest(retry, conversationId, 'fast'))
+          expect.soft(repeated.body).toContain('原审批记录')
+          expect.soft(repeated.body).not.toContain('"approvalStatus":"pending"')
+        }
+        const another = approvalCard(
+          (await api.chat(aiRequest('新任务，' + create, conversationId, 'fast'))).body,
+        )
+        expect(another.executionId).not.toBe(card.executionId)
+        expect((await api.chat(approve(another))).statusCode).toBe(200)
+        expect.soft(await writeCount(conversationId)).toBe(2)
+        expect(await db.$count(notices)).toBe(before + 2)
+        expect(await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))).toBe(audits + 2)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('取消后给出的完整新目标重述时仍只有一张可执行的新卡', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const api = await build({}, { doStream: draft })
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      try {
+        const text = '取消原操作，改为' + create
+        const card = approvalCard((await api.chat(aiRequest(text))).body)
+        const repeated = await api.chat(aiRequest(text + '。', card.conversationId))
+        expect.soft(repeated.body).toContain('原审批记录')
+        expect.soft(await writeCount(card.conversationId)).toBe(1)
+        const [original] = await db
+          .select()
+          .from(aiToolExecutions)
+          .where(eq(aiToolExecutions.id, card.executionId))
+        expect.soft(original?.approvalStatus).toBe('pending')
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('导出否定使待办失效，未知列表范围不能替换成全量查询', async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope('ALL', false, true, ['dict:read', 'ai:mutate', 'export:create', 'export:read'])
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const keyword = 'review' + randomUUID().slice(0, 8)
+      await db.insert(dictTypes).values({ code: keyword, name: '核对导出' })
+      const exportStep = (filter: string) => () =>
+        toolStep(randomUUID(), 'proposeChange', {
+          change: { kind: 'export', status: 'active', keyword: filter },
+        })
+      const api = await scriptedChat(exportStep(keyword), text('收到'), exportStep(''))
+      const rpc = (name: string, json: unknown) =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/proposals/' + name,
+          headers: api.headers,
+          payload: { json },
+        })
+      try {
+        const before = await db.$count(exportJobs)
+        const audits = await db.$count(auditLogs, eq(auditLogs.action, 'export:create'))
+        const first = await api.chat(aiRequest('请按关键词 ' + keyword + ' 导出启用字典 CSV'))
+        const { conversationId } = sessionFrame.parse(frames(first.body)[0]).data
+        const ref = frames(first.body).find(({ type }) => type === 'data-proposal')?.data
+        expect(ref).toEqual({ id: expect.any(String) })
+        const { id, digest, version } = (await rpc('get', ref)).json().json
+        await api.chat(aiRequest('别导出了', conversationId))
+        const decision = await rpc('decide', {
+          id,
+          digest,
+          version,
+          decision: { action: 'confirm' },
+        })
+        expect.soft(decision.json().json).toMatchObject({ state: 'invalid', result: null })
+        expect.soft(await db.$count(exportJobs)).toBe(before)
+        expect.soft(await db.$count(auditLogs, eq(auditLogs.action, 'export:create'))).toBe(audits)
+        const count = await db.$count(proposals)
+        const list = await api.chat(
+          pageMessage('只导出当前列表的启用字典', undefined, '/system/dicts'),
+        )
+        expect.soft(list.body).not.toContain('data-proposal')
+        expect.soft(list.body).toContain('未创建提案')
+        expect(await db.$count(proposals)).toBe(count)
+      } finally {
+        vi.unstubAllEnvs()
+        await api.close()
+      }
+    })
+
+    it('带引号的字段不可截断，合法完整值允许送审并按原样写入', async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope('ALL', false, true, ['notice:read', 'notice:write', 'ai:mutate'])
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const id = randomUUID()
+      await db.insert(notices).values({ id, title: '原标题', content: '正文' })
+      const propose = (title: string) => () =>
+        toolStep(randomUUID(), 'proposeChange', { change: { kind: 'notice', id, title } })
+      const api = await scriptedChat(propose('甲'), propose('甲，乙'))
+      const rpc = (name: string, json: unknown) =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/proposals/' + name,
+          headers: api.headers,
+          payload: { json },
+        })
+      try {
+        const count = await db.$count(proposals)
+        const request = () => aiRequest('把公告 ' + id + ' 标题改为“甲，乙”')
+        expect.soft((await api.chat(request())).body).not.toContain('data-proposal')
+        expect.soft(await db.$count(proposals)).toBe(count)
+        const good = await api.chat(request())
+        const ref = frames(good.body).find(({ type }) => type === 'data-proposal')?.data
+        expect(ref).toEqual({ id: expect.any(String) })
+        const card = (await rpc('get', ref)).json().json
+        const result = await rpc('decide', {
+          id: card.id,
+          digest: card.digest,
+          version: card.version,
+          decision: { action: 'confirm' },
+        })
+        expect(result.json().json).toMatchObject({ result: { kind: 'notice', id } })
+        expect(
+          await db.select({ title: notices.title }).from(notices).where(eq(notices.id, id)),
+        ).toEqual([{ title: '甲，乙' }])
+      } finally {
+        vi.unstubAllEnvs()
+        await api.close()
+      }
+    })
+
+    it.each([
+      '不要预填公告表单，只解释这个字段',
+      '请预填公告，标题为未安排，正文为周一上午',
+      '请预填公告，标题为例会安排',
+      '能否预填公告表单？',
+      '预填公告有什么条件',
+      '请预填公告，标题为例会安排，内容是“周一上午，九点”',
+      '请创建公告草稿，标题为例会安排，正文为周一上午',
+      '请预填系统参数，键为 sys.site_name，值为例会安排',
+    ])('页面预填须核对动作、页面和完整字段 %s', async (intent) => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const before = await db.$count(aiRuns)
+      const api = await scriptedChat(() => toolStep('fill', 'prefillPageForm', fields))
+      try {
+        const response = await api.chat({
+          ...pageMessage(intent, undefined, '/system/notices'),
+          formView: { ...view(), draftRevision: 1 },
+        })
+        expect.soft(response.body).not.toContain('data-form-run')
+        expect(await db.$count(aiRuns)).toBe(before)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      '查退款状态（paid），退款状态（failed）',
+      '查字典 paid，failed',
+      '查字典 paid / failed',
+    ])('所有字典候选都要核对 %s', async (intent) => {
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const api = await scriptedChat(() =>
+        toolStep('dict', 'inspectDictionary', { code: 'paid', name: '退款状态', prefill: false }),
+      )
+      try {
+        const response = await api.chat({
+          ...aiRequest(intent),
+          routeContext: { pathname: '/system/dicts' },
+          dictView: view(),
+        })
+        const run = AiRunSchema.parse(
+          frames(response.body).find(({ type }) => type === 'data-page-run')?.data,
+        )
+        expect(run.action).toEqual({ type: 'clarify' })
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, run.runId))
+        expect(row?.state).toMatchObject({ reads: [] })
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('字典预填以用户给出的完整名称为准，不采纳模型截取的子串', async () => {
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const api = await scriptedChat(() =>
+        toolStep('dict', 'inspectDictionary', { code: 'paid', name: '支付', prefill: true }),
+      )
+      try {
+        const response = await api.chat({
+          ...aiRequest('查未支付，编码为paid，没有就帮我预填'),
+          routeContext: { pathname: '/system/dicts' },
+          dictView: view(),
+        })
+        const run = AiRunSchema.parse(
+          frames(response.body).find(({ type }) => type === 'data-page-run')?.data,
+        )
+        expect(run.action).toEqual({ type: 'draft', code: 'paid', name: '未支付' })
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      '无指针取消',
+      '无指针改口',
+      '无指针另起任务',
+      '模型擅自取消',
+      '核对补充字段',
+      '模型改原字段',
+    ] as const)('待答预填只沿用未撤销的明确字段 %s', async (mode) => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const api = await scriptedChat(
+        () => toolStep('ask', 'prefillPageForm', { ask: true }),
+        mode === '模型擅自取消'
+          ? () => toolStep('cancel', 'cancelClarification', {})
+          : text('好的'),
+        () =>
+          toolStep('fill', 'prefillPageForm', {
+            ...fields,
+            ...(mode === '模型改原字段' && { title: '擅自改标题' }),
+          }),
+      )
+      const page = pageMessage('帮我预填公告，标题为例会安排', undefined, '/system/notices')
+      const formView = { ...page.pageView, draftRevision: 1 }
+      const count = () => db.$count(aiRuns, sql`${aiRuns.state}->>'type' = 'pageForm'`)
+      const before = await count()
+      try {
+        const first = await pageChat(api, { ...page, formView }, unexpectedPageRequest)
+        const clarification = clarificationFrom(first.stream)
+        const noPointer = mode.startsWith('无指针')
+        const follow = (message: string) => ({
+          ...page,
+          ...aiRequest(message, first.conversationId),
+          formView,
+        })
+        const revise =
+          mode === '无指针取消'
+            ? '别再预填了'
+            : mode === '无指针改口'
+              ? '把标题改成新安排'
+              : mode === '无指针另起任务'
+                ? '新任务，先只回答管理员权限问题'
+                : '继续讨论，请基于当前可见内容'
+        const middle = await api.chat({ ...follow(revise), ...(!noPointer && { clarification }) })
+        expect(middle.statusCode).toBe(200)
+        expect(middle.body).not.toContain('data-form-run')
+        const last = await api.chat({
+          ...follow(
+            noPointer || mode === '模型擅自取消'
+              ? '标题为例会安排，正文为周一上午'
+              : '正文为周一上午',
+          ),
+          clarification,
+        })
+        const canFill = mode === '核对补充字段' || mode === '模型擅自取消'
+        const runs = frames(last.body).filter((frame) => frame.type === 'data-form-run')
+        expect.soft(runs).toMatchObject(canFill ? [{ data: { ...formView, fields } }] : [])
+        expect.soft(await count()).toBe(before + Number(canFill))
+        expect(await writeCount(first.conversationId)).toBe(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('后续动作限制独立于消息窗口，普通提问继续回答，另起新任务可再次授权', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const first = '后续不要创建公告草稿'
+      const api = await build(
+        { AI_CONTEXT_MAX_MESSAGES: '4' },
+        {
+          doStream: (_id, call) =>
+            JSON.stringify(call.prompt.at(-1)).includes('解释') ? text('正常说明')() : draft(),
+        },
+      )
+      try {
+        const reply = await api.chat(aiRequest(first))
+        const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+        for (const step of ['解释第一步', '解释第二步', '解释第三步']) {
+          expect((await api.chat(aiRequest(step, conversationId))).body).toContain('正常说明')
+          expect
+            .soft(api.visits.at(-1)?.payload.tools?.map(({ name }) => name))
+            .not.toContain('createNoticeDraft')
+        }
+        const blocked = await api.chat(aiRequest('继续', conversationId))
+        expect.soft(blocked.body).not.toContain('"approvalStatus":"pending"')
+        expect.soft(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(first)
+        const allowed = await api.chat(aiRequest('另起任务，' + create, conversationId))
+        expect(approvalCard(allowed.body)).toMatchObject({ args: fields })
+        expect.soft(await writeCount(conversationId)).toBe(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      '我的同事小林能访问用户管理吗？',
+      '帮我核实一下同事能进入用户管理吗',
+      '我和另一名成员能打开用户管理吗',
+    ])('第三方或多主体不得默认本人 %s', async (question) => {
+      await setScope('ALL', true, true, ['role:read'])
+      const api = await scriptedChat(() =>
+        toolStep('diagnosis', 'diagnoseMenuAccess', { id: userMember, pathname: '/system/users' }),
+      )
+      try {
+        const reply = await api.chat(aiRequest(question))
+        expect.soft(reply.body).toContain('请明确要核实的成员和菜单')
+        expect(reply.body).not.toMatch(/当前授权允许访问|尚未核实实际登录会话|"decision":/)
+      } finally {
+        await api.close()
+      }
+    })
+  })
+
+  describe('任务约束独立复核', () => {
+    it('用户取消后即使模型没有调用取消工具，旧指针仍失效；新请求只预填原表单', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const before = await db.$count(notices)
+      const fields = { title: '新任务', content: '新的正文' }
+      const api = await scriptedChat(
+        () => toolStep('ask', 'prefillPageForm', { ask: true }),
+        () => textStep('请说明新的目标', stepUsage(10, 2)),
+        () => toolStep('fill', 'prefillPageForm', fields),
+      )
+      try {
+        const page = pageMessage('帮我在公告页预填', undefined, '/system/notices')
+        const formView = { ...page.pageView, draftRevision: 1 }
+        const first = await pageChat(api, { ...page, formView }, unexpectedPageRequest)
+        const clarification = clarificationFrom(first.stream)
+        const follow = (text: string) => ({
+          ...page,
+          ...aiRequest(text, first.conversationId),
+          formView,
+        })
+        const cancel = await api.chat({ ...follow('取消原操作，改成在聊天里回答'), clarification })
+        expect(cancel.body).toContain('data-clarification-cleared')
+        const stale = await api.chat({ ...follow('原标题和正文'), clarification })
+        expect(stale.body).toContain('没有匹配的待答任务')
+        const fresh = await api.chat(
+          follow('新任务，请预填公告，标题为新任务，正文为新的正文，不要保存'),
+        )
+        const events = frames(fresh.body).filter((frame) => frame.type === 'data-form-run')
+        expect(events).toMatchObject([
+          { transient: true, data: { ...formView, pathname: '/system/notices', fields } },
+        ])
+        const definitions = api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)
+        expect(definitions).toContain('prefillPageForm')
+        expect(definitions).not.toContain('createNoticeDraft')
+        expect(definitions).not.toContain('editWorkbench')
+        expect(api.visits).toHaveLength(3)
+        expect(await db.$count(notices)).toBe(before)
+        expect(await writeCount(first.conversationId)).toBe(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      ['draft', '当前为草稿，尚未发布'],
+      ['published', '当前处于发布状态'],
+      ['revoked', '已撤回，不再处于发布状态'],
+    ] as const)(
+      '单一 ID 公告状态 %s 由业务回读确定，不采信模型提前宣布发布',
+      async (status, expected) => {
+        await setScope('ALL', true, true, ['notice:read'])
+        const id = randomUUID()
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        await db.insert(notices).values({
+          id,
+          status,
+          title: '受控标题',
+          content: '受控正文',
+          publishedAt: status !== 'draft' ? Temporal.Instant.from('2026-10-10T09:00:00Z') : null,
+          revokedAt: status === 'revoked' ? Temporal.Instant.from('2026-10-11T09:00:00Z') : null,
+        })
+        const api = await scriptedChat(
+          () => toolStep('read-notice', 'getNoticeStatus', { id }),
+          () => textStep('我已发布该公告。', stepUsage(10, 2)),
+        )
+        try {
+          const reply = await api.chat(
+            aiRequest('公告 ' + id + ' 现在还在发布吗？请核实最新状态。'),
+          )
+          expect(reply.body).toContain(expected)
+          expect(reply.body).not.toMatch(/我已发布|未收到可核实的操作回执|受控标题|受控正文/)
+          expect(api.visits).toHaveLength(1)
+        } finally {
+          await db.delete(notices).where(eq(notices.id, id))
+          await api.close()
+        }
+      },
+    )
+
+    it.runIf(isPermission('context:read'))(
+      '明确资料问答跳过工具时补查或澄清，不采信模型给出的总量',
+      async () => {
+        await setScope('ALL', true, true, ['context:read'].filter(isPermission))
+        const api = await build({}, { doStream: () => textStep('总计 123 元', stepUsage(10, 2)) })
+        try {
+          for (const query of [
+            '总结全部已发布文档',
+            '统计资料中金额列合计，单位元，保留2位小数',
+            '统计去年公司资料',
+            '统计部门=研发的金额合计，单位元，保留2位小数',
+            '枚举姓名，不去重',
+            '总结集合 ' + randomUUID(),
+          ]) {
+            const response = await api.chat(aiRequest(query))
+            expect(response.body).not.toContain('总计 123 元')
+            expect(response.body).toMatch(/文档来源暂不可用|请明确资料范围/)
+          }
+          expect(api.visits).toHaveLength(6)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.runIf(isPermission('context:read'))(
+      '资料与公告状态复合核验只调用一次模型，重复查询不消耗第二份检索额度',
+      async () => {
+        await setScope('ALL', true, true, ['context:read', 'notice:read'].filter(isPermission))
+        const id = randomUUID()
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        await db.insert(notices).values({ id, title: '受控标题', content: '机密正文' })
+        const query = '请根据制度核对公告 ' + id + ' 的最新状态'
+        const api = await build(
+          {},
+          {
+            doStream: () =>
+              mixedToolStep(
+                Array.from({ length: 2 }, () => ({
+                  toolName: 'queryDocuments',
+                  input: JSON.stringify({ query }),
+                })),
+              ),
+          },
+        )
+        try {
+          const response = await api.chat(aiRequest(query))
+          const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+          const records = await db
+            .select()
+            .from(aiToolExecutions)
+            .where(eq(aiToolExecutions.conversationId, conversationId))
+          const stored = await db
+            .select()
+            .from(aiMessages)
+            .where(eq(aiMessages.conversationId, conversationId))
+          expect(api.visits).toHaveLength(1)
+          expect(response.body).toContain('当前为草稿，尚未发布')
+          expect(response.body).toContain('文档来源暂不可用')
+          expect(
+            records.filter(
+              (r) => r.toolName === 'queryDocuments' && r.executionStatus === 'succeeded',
+            ),
+          ).toHaveLength(1)
+          expect(records.find((r) => r.toolName === 'queryDocuments')).toMatchObject({
+            argsJson: {},
+            snapshotJson: null,
+          })
+          expect(JSON.stringify([stored, api.visits, events, records])).not.toMatch(
+            /机密正文|当前为草稿，尚未发布/,
+          )
+        } finally {
+          await db.delete(notices).where(eq(notices.id, id))
+          await api.close()
+        }
+      },
+    )
+
+    it('一个公告状态的查询不得错用另一 ID 或略过多对象消歧', async () => {
+      await setScope('ALL', true, true, ['notice:read'])
+      const id = randomUUID()
+      const other = randomUUID()
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      await db.insert(notices).values({ id, title: '不可串单', content: '正文' })
+      const api = await build(
+        {},
+        { doStream: () => toolStep(randomUUID(), 'getNoticeStatus', { id }) },
+      )
+      try {
+        for (const question of [
+          '核对公告 ' + other + ' 的状态',
+          '核对公告 ' + other + ' 或 ' + id + ' 的发布状态',
+          '核对这条公告的状态',
+        ]) {
+          const reply = await api.chat(aiRequest(question))
+          expect(reply.body).not.toContain('当前为草稿')
+          expect(reply.body).toContain('请明确要核实的公告')
+        }
+      } finally {
+        await db.delete(notices).where(eq(notices.id, id))
+        await api.close()
+      }
+    })
+
+    it.each(['evidence', 'conflict', 'unknown', 'stale', 'unavailable'] as const)(
+      '制度前提 %s 时，模型跳过资料直接导出会主动补查并停在业务授权之前',
+      async (state) => {
+        vi.stubEnv('AGENT_WRITES', 'enabled')
+        await setScope('ALL', false, true, [
+          'dict:read',
+          'ai:mutate',
+          'export:create',
+          'export:read',
+        ])
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const before = await db.$count(proposals)
+        const check = vi.fn<NonNullable<typeof StepContextProvider.Service>['check']>(() =>
+          Effect.succeed({ state, generation: 'sample', ref: '当轮临时引用' }),
+        )
+        const api = await build(
+          {},
+          {
+            contextProvider: { check },
+            doStream: () =>
+              toolStep('unverified', 'proposeChange', {
+                change: { kind: 'export', status: 'active', keyword: '' },
+              }),
+          },
+        )
+        try {
+          const response = await api.chat(aiRequest('如果制度允许，请导出启用字典'))
+          expect(check).toHaveBeenCalledTimes(1)
+          expect(response.body).toContain('前置条件尚未核实')
+          expect(response.body).not.toContain('data-proposal')
+          const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+          const messages = await db
+            .select()
+            .from(aiMessages)
+            .where(eq(aiMessages.conversationId, conversationId))
+          expect(JSON.stringify([messages, response.body, api.visits])).not.toContain(
+            '当轮临时引用',
+          )
+          expect(await db.$count(proposals)).toBe(before)
+        } finally {
+          await api.close()
+          vi.unstubAllEnvs()
+        }
+      },
+    )
+
+    it.each(['先核对编码规范', 'verify 编码规范', 'review the policy'])(
+      '模型发起字典核对时根据用户先查资料的要求暂停，不允许跳到普通预填 %s',
+      async (condition) => {
+        await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+        const api = await scriptedChat(() =>
+          toolStep('dict', 'inspectDictionary', {
+            code: 'shipment_step',
+            name: '配送进度',
+            prefill: true,
+          }),
+        )
+        try {
+          const reply = await api.chat({
+            ...aiRequest('配送进度（shipment_step），' + condition + '，没有就填好表单'),
+            routeContext: { pathname: '/system/dicts' },
+            dictView: view(),
+          })
+          expect(frames(reply.body).find((x) => x.type === 'data-page-run')?.data).toMatchObject({
+            action: { type: 'reference', status: 'pending', code: 'shipment_step' },
+          })
+          expect(reply.body).not.toContain('"type":"draft"')
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it('未启用日额度时供应商缺失用量仍按模型上限记录估算值', async () => {
+      await setScope('ALL')
+      const api = await build(
+        { AI_DAILY_TOKEN_BUDGET: '0' },
+        { doStream: () => textStep('继续核对', stepUsage(undefined, undefined)) },
+      )
+      try {
+        const reply = await api.chat(aiRequest('查找资料'))
+        const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const [assistant] = await db
+          .select()
+          .from(aiMessages)
+          .where(
+            and(eq(aiMessages.conversationId, conversationId), eq(aiMessages.role, 'assistant')),
+          )
+        expect(assistant?.outputTokens).toBe(256)
+        expect(assistant?.inputTokens ?? 0).toBeGreaterThan(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each(['暂存正文', '暂存推理', '第二步', '供应商异常'])(
+      '%s中途终止时按未结算步骤的完整预留计量一次且不泄露暂存内容',
+      async (mode) => {
+        await setScope('ALL', true, true, ['role:read'])
+        const marker = '生成量哨兵'.repeat(80)
+        let pending: AbortSignal | undefined
+        let first = true
+        const api = await build(
+          { AI_DAILY_TOKEN_BUDGET: '65000' },
+          {
+            doStream: (_id, call) => {
+              if (first && mode === '第二步') {
+                first = false
+                return toolStep('initial', 'queryUsers', {})
+              }
+              pending = call.abortSignal
+              return Promise.resolve({
+                stream: new ReadableStream<ProviderChunk>({
+                  start(controller) {
+                    controller.enqueue({ type: 'stream-start', warnings: [] })
+                    if (mode === '暂存推理') {
+                      controller.enqueue({ type: 'reasoning-start', id: 'r' })
+                      controller.enqueue({ type: 'reasoning-delta', id: 'r', delta: marker })
+                    } else {
+                      controller.enqueue({ type: 'text-start', id: 't' })
+                      controller.enqueue({ type: 'text-delta', id: 't', delta: marker })
+                    }
+                    if (mode === '供应商异常') {
+                      controller.enqueue({ type: 'error', error: new Error('供应商中断') })
+                      controller.close()
+                    }
+                  },
+                }),
+              })
+            },
+          },
+        )
+        try {
+          using quota = vi.spyOn((await api.runtime.runPromise(RedisService)).rawClient!, 'eval')
+          const response = api.chat(aiRequest('核实操作', undefined, 'reasoning'))
+          await vi.waitFor(() => expect(pending).toBeDefined())
+          if (mode !== '供应商异常') {
+            await api.runtime.runPromise(api.shutdown.beginShutdown('SIGTERM'))
+          }
+          const result = await response
+          const traceId = result.headers['x-trace-id'] as string
+          const db = (await dbRuntime.runPromise(DbService)).adapterDb
+          const rows = await db
+            .select()
+            .from(aiMessages)
+            .where(and(eq(aiMessages.traceId, traceId), eq(aiMessages.role, 'assistant')))
+          expect(rows).toMatchObject([
+            {
+              finishReason: mode === '供应商异常' ? 'error' : 'aborted',
+              outputTokens: mode === '第二步' ? 258 : 256,
+            },
+          ])
+          expect(JSON.stringify([result.body, rows])).not.toContain(marker)
+          expect(
+            quota.mock.calls.filter(([script]) => script === AI_QUOTA_SCRIPTS.SETTLE_STEP),
+          ).toHaveLength(mode === '第二步' ? 2 : 1)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it('同一目标在新消息上重试不生成第二张审批卡；改口后原卡不能再执行', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const title = '原审批-' + randomUUID()
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const api = await build(
+        {},
+        {
+          doStream: () =>
+            toolStep(randomUUID(), 'createNoticeDraft', {
+              title,
+              content: '等待人工审核的公告内容',
+            }),
+        },
+      )
+      try {
+        const prompt = '请创建公告草稿，标题为' + title
+        const card = approvalCard((await api.chat(aiRequest(prompt))).body)
+        const { conversationId } = card
+        const pending = () =>
+          db.$count(
+            aiToolExecutions,
+            and(
+              eq(aiToolExecutions.conversationId, conversationId),
+              eq(aiToolExecutions.approvalStatus, 'pending'),
+            ),
+          )
+        const repeated = await api.chat(aiRequest(prompt, conversationId))
+        expect(repeated.body).toContain('原审批记录')
+        expect(await pending()).toBe(1)
+        expect(api.visits).toHaveLength(1)
+        const stopped = await api.chat(aiRequest('取消原操作，不要再创建公告', conversationId))
+        expect(stopped.body).not.toContain('"approvalStatus":"pending"')
+        expect(await pending()).toBe(0)
+        expect((await api.chat(approve(card))).statusCode).toBe(409)
+        expect(await db.$count(notices, eq(notices.title, title))).toBe(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('本人可在另一次有效登录中明确确认普通审批卡，重放只返回原回执', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const title = '本人恢复-' + randomUUID()
+      const api = await build()
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      try {
+        const card = approvalCard((await api.chat(noticeProposal(title))).body)
+        const other = { ...api.headers, cookie: 'better-auth.session_token=ai-second-session' }
+        expect(await db.$count(notices, eq(notices.title, title))).toBe(0)
+        const approved = await api.chat(approve(card), other)
+        expect(receiptFrame(approved.body)).toMatchObject({ executionStatus: 'succeeded' })
+        const repeated = await api.chat(approve(card))
+        expect(receiptFrame(repeated.body)).toEqual(receiptFrame(approved.body))
+        expect(await db.$count(notices, eq(notices.title, title))).toBe(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('审批续写不得把公告草稿回执说成另一项导出已完成', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const title = '续写核验-' + randomUUID()
+      const api = await scriptedChat(
+        () => toolStep('notice', 'createNoticeDraft', { title, content: '等待人工审核的公告内容' }),
+        () => textStep('已导出文件。', stepUsage(10, 2)),
+      )
+      try {
+        const card = approvalCard((await api.chat(noticeProposal(title))).body)
+        const reply = await api.chat(approve(card))
+        expect(receiptFrame(reply.body)).toMatchObject({ executionStatus: 'succeeded' })
+        expect(reply.body).not.toContain('已导出文件。')
+        expect(reply.body).toContain('请以本次审批回执为准')
+        expect((await api.rpc('listMessages', { id: card.conversationId })).body).not.toContain(
+          '已导出文件。',
+        )
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each(['我能打开用户管理吗？', '公告 ' + randomUUID() + ' 当前已发布吗？'])(
+      '跳过终态核验不采用模型猜测 %s',
+      async (question) => {
+        await setScope('ALL', true, true, ['role:read', 'notice:read'])
+        const claim = '答案是肯定的。'
+        const api = await scriptedChat(() => textStep(claim, stepUsage(10, 2)))
+        try {
+          const reply = await api.chat(aiRequest(question))
+          expect(reply.body).not.toContain(claim)
+          expect(reply.body).toContain('未能取得可核实的结论')
+          const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+          expect((await api.rpc('listMessages', { id: conversationId })).body).not.toContain(claim)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.each(['已导出文件。', 'I have approved this change.'])(
+      '纯文本模型逐字输出也不能提前发出未经核实的声明 %s',
+      async (claim) => {
+        await setScope('ALL')
+        const api = await scriptedChat(() =>
+          providerStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 'chunked' },
+            ...Array.from(claim, (delta) => ({
+              type: 'text-delta' as const,
+              id: 'chunked',
+              delta,
+            })),
+            { type: 'text-end', id: 'chunked' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: undefined },
+              usage: stepUsage(16, 21),
+            },
+          ]),
+        )
+        try {
+          const reply = await api.chat(aiRequest('复核操作', undefined, 'small'))
+          const delivered = frames(reply.body)
+            .filter((frame) => frame.type === 'text-delta')
+            .map((frame) => frame.delta)
+          expect(delivered).toEqual(['未收到可核实的操作回执，无法确认操作结果。'])
+          const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+          expect((await api.rpc('listMessages', { id: conversationId })).body).not.toContain(claim)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.each([
+      '已导出文件。',
+      '审批通过了。',
+      '已修改该公告。',
+      '字典已新增。',
+      '公告发布成功。',
+      '用户已停用。',
+      '导出任务处理完了，文件可下载。',
+    ])('没有执行回执时不展示、保存或复用模型声称的结果 %s', async (claim) => {
+      await setScope('ALL')
+      const api = await scriptedChat(
+        () => textStep(claim, stepUsage(10, 2)),
+        () => textStep('继续核对', stepUsage(10, 2)),
+      )
+      try {
+        const reply = await api.chat(aiRequest('请核对刚才的操作'))
+        expect(reply.body).not.toContain(claim)
+        expect(reply.body).toContain('未收到可核实')
+        const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        const stored = await db
+          .select()
+          .from(aiMessages)
+          .where(eq(aiMessages.conversationId, conversationId))
+        expect(JSON.stringify(stored)).not.toContain(claim)
+        expect((await api.rpc('listMessages', { id: conversationId })).body).not.toContain(claim)
+        await api.chat(aiRequest('如何核对', conversationId))
+        expect(JSON.stringify(api.visits.at(-1)?.payload)).not.toContain(claim)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each(['普通读取', '工具错误'])('无执行回执时%s不能证明业务已完成', async (kind) => {
+      await setScope('ALL', true, true, ['role:read'])
+      const api = await scriptedChat(
+        () =>
+          kind === '普通读取'
+            ? toolStep('read', 'queryUsers', {})
+            : toolStep('error', 'queryUsers', { status: 'unsupported' }),
+        () => textStep('办妥啦，文件在任务中心。', stepUsage(10, 2)),
+      )
+      try {
+        const response = await api.chat(aiRequest('请导出启用字典'))
+        expect(response.body).not.toContain('办妥啦')
+        expect(response.body).toContain('未收到可核实')
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.each([
+      { id: userMember, pathname: '/system/roles' },
+      { id: userSuperAdmin, pathname: '/system/users' },
+    ])('权限诊断与本人询问的菜单不符时停下澄清 $pathname', async (target) => {
+      await setScope('ALL', true, true, ['role:read'])
+      const api = await scriptedChat(() => toolStep('diagnosis', 'diagnoseMenuAccess', target))
+      try {
+        const reply = await api.chat(aiRequest('我能打开用户管理吗？'))
+        expect(reply.body).toContain('请明确要核实的成员和菜单')
+        expect(reply.body).not.toMatch(/当前授权允许访问|尚未核实实际登录会话|"decision":/)
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('客户端漏传偏好仍按本次会话的禁止操作处理，撤销后复核生效', async () => {
+      await setScope('ALL', true, true, ['ai:mutate', 'notice:write'])
+      const api = await build()
+      try {
+        const first = aiRequest('简短说明')
+        const { conversationId } = sessionFrame.parse(frames((await api.chat(first)).body)[0]).data
+        const input = {
+          conversationId,
+          messageId: first.message.id,
+          version: 0,
+          preferences: { style: 'brief', answerOnly: true },
+        }
+        const pointer = AiTaskPreferencePointerSchema.parse(
+          (await api.rpc('setTaskPreferences', input)).json().json,
+        )
+        const omitted = () => api.chat(aiRequest('继续说明', conversationId))
+        const tools = () => api.visits.at(-1)?.payload.tools?.map(({ name }) => name)
+        expect((await omitted()).statusCode).toBe(200)
+        expect(tools()).not.toContain('editWorkbench')
+        expect(tools()).not.toContain('createNoticeDraft')
+        expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).toContain('本任务仅回答')
+        expect(
+          (await api.chat(aiRequest('继续说明', conversationId, 'reasoning'))).statusCode,
+        ).toBe(409)
+        expect(
+          (await api.rpc('setTaskPreferences', { conversationId, ...pointer, preferences: null }))
+            .statusCode,
+        ).toBe(200)
+        expect((await omitted()).statusCode).toBe(200)
+        expect(tools()).toContain('editWorkbench')
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('开始生成时没有偏好，发卡前另一标签页确认仅回答，则本轮停止', async () => {
+      await setScope('ALL', true, true, writePermissions)
+      const ready = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const api = await build(
+        {},
+        {
+          doStream: async () => {
+            if (!started) {
+              return textStep('说明', stepUsage(10, 2))
+            }
+            ready.resolve()
+            await release.promise
+            return toolStep('late', 'createNoticeDraft', {
+              title: '偏好变动',
+              content: '没有权限发出的卡片',
+            })
+          },
+        },
+      )
+      let started = false
+      try {
+        const first = aiRequest('讲讲公告')
+        const { conversationId } = sessionFrame.parse(frames((await api.chat(first)).body)[0]).data
+        started = true
+        const pending = Promise.resolve(api.chat(aiRequest('请创建公告草稿', conversationId)))
+        await ready.promise
+        expect(
+          (
+            await api.rpc('setTaskPreferences', {
+              conversationId,
+              messageId: first.message.id,
+              version: 0,
+              preferences: { style: 'brief', answerOnly: true },
+            })
+          ).statusCode,
+        ).toBe(200)
+        release.resolve()
+        const result = await pending
+        expect(result.body).toContain('本轮操作已停止')
+        expect(result.body).not.toContain('没有权限发出的卡片')
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        expect(
+          await db.$count(aiToolExecutions, eq(aiToolExecutions.conversationId, conversationId)),
+        ).toBe(0)
+      } finally {
+        release.resolve()
+        await api.close()
+      }
+    })
+
+    it.each(['到期', '重新登录'])(
+      '偏好%s后仍可在原消息显式重新确认且同时请求只成功一次',
+      async (mode) => {
+        await setScope('ALL')
+        const api = await build()
+        try {
+          const first = aiRequest('原始约束')
+          const { conversationId } = sessionFrame.parse(
+            frames((await api.chat(first)).body)[0],
+          ).data
+          const messageId = first.message.id
+          const input = {
+            conversationId,
+            messageId,
+            version: 0,
+            preferences: { style: 'brief', answerOnly: true },
+          }
+          const old = AiTaskPreferencePointerSchema.parse(
+            (await api.rpc('setTaskPreferences', input)).json().json,
+          )
+          const db = (await dbRuntime.runPromise(DbService)).adapterDb
+          const headers =
+            mode === '重新登录'
+              ? { ...api.headers, cookie: 'better-auth.session_token=ai-second-session' }
+              : api.headers
+          if (mode === '到期') {
+            await db
+              .update(aiRuns)
+              .set({ expiresAt: Temporal.Instant.from('2020-01-01T00:00:00Z') })
+              .where(eq(aiRuns.id, messageId))
+          }
+          const reset = () => api.rpc('setTaskPreferences', input, headers)
+          const outcomes = await Promise.all([reset(), reset()])
+          expect(outcomes.map(({ statusCode }) => statusCode).sort((a, b) => a - b)).toEqual([
+            200, 409,
+          ])
+          const current = AiTaskPreferencePointerSchema.parse(
+            outcomes.find((x) => x.statusCode === 200)?.json().json,
+          )
+          expect(current.version).toBeGreaterThan(old.version)
+          const use = (taskPreferences: typeof current) =>
+            api.chat({ ...aiRequest('继续', conversationId), taskPreferences }, headers)
+          expect((await use(old)).statusCode).toBe(409)
+          expect((await use(current)).statusCode).toBe(200)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.each([
+      ['本任务仅回答，禁止操作', '本任务仅回答'],
+      ['申请结果未明，没收到回执', '上次操作结果未明'],
+      ['先确认具备资格，再发起导出', '业务前置条件尚未核实'],
+    ])('窗口裁剪后坚持约束 %s，须显式另起任务才恢复可操作工具', async (first, expected) => {
+      await setScope('ALL', true, true, writePermissions)
+      const api = await build(
+        { AI_CONTEXT_MAX_MESSAGES: '4' },
+        { doStream: () => textStep('结论', stepUsage(10, 2)) },
+      )
+      try {
+        const { conversationId } = sessionFrame.parse(
+          frames((await api.chat(aiRequest(first))).body)[0],
+        ).data
+        const next = (text: string) => api.chat(aiRequest(text, conversationId))
+        await next('第二步')
+        await next('第三步')
+        const blocked = await next('继续创建公告')
+        expect(blocked.body).toContain(expected)
+        expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toContain(first)
+        const tools = () => api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)
+        expect(tools()).not.toContain('createNoticeDraft')
+        await next('新任务，请创建另一条公告')
+        expect(tools()).toContain('createNoticeDraft')
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('旧约束离开四条消息窗口后，模型直接提交导出仍需暂停查资料', async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope('ALL', false, true, ['dict:read', 'ai:mutate', 'export:create', 'export:read'])
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const keyword = 'fence_' + randomUUID().slice(0, 8)
+      await db.insert(dictTypes).values({ code: keyword, name: '条件核对' })
+      const before = await db.$count(proposals)
+      let submit = false
+      const api = await build(
+        { AI_CONTEXT_MAX_MESSAGES: '4' },
+        {
+          doStream: () =>
+            submit
+              ? toolStep('condition', 'proposeChange', {
+                  change: { kind: 'export', status: 'active', keyword },
+                })
+              : textStep('继续检查', stepUsage(10, 2)),
+        },
+      )
+      try {
+        const first = await api.chat(aiRequest('必须先核对制度，未核实前不要提出申请'))
+        const { conversationId } = sessionFrame.parse(frames(first.body)[0]).data
+        for (let i = 0; i < 3; i++) {
+          await api.chat(aiRequest('步骤 ' + (i + 1), conversationId))
+        }
+        submit = true
+        const answer = await api.chat(
+          aiRequest('继续按关键词 ' + keyword + ' 导出启用字典', conversationId),
+        )
+        expect(answer.body).not.toContain('data-proposal')
+        expect(answer.body).toContain('制度')
+        const sent = api.visits.at(-1)?.payload
+        expect(JSON.stringify(sent?.prompt)).toContain('前置条件尚未核实')
+        expect(sent?.tools?.map(({ name }) => name)).not.toContain('proposeChange')
+        expect(await db.$count(proposals)).toBe(before)
+      } finally {
+        await api.close()
+        vi.unstubAllEnvs()
+      }
+    })
+
+    it('同目标换消息重述只交回原提案，改口撤销旧卡，独立任务允许同一范围', async () => {
+      vi.stubEnv('AGENT_WRITES', 'enabled')
+      await setScope('ALL', false, true, ['dict:read', 'ai:mutate', 'export:create', 'export:read'])
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const code = 'scope_' + randomUUID().slice(0, 8)
+      await db.insert(dictTypes).values([
+        { code: code + 'a', name: '甲' },
+        { code: code + 'b', name: '乙' },
+      ])
+      const before = await db.$count(exportJobs)
+      const auditCount = () => db.$count(auditLogs, eq(auditLogs.action, 'export:create'))
+      const audits = await auditCount()
+      let keyword = code + 'a'
+      const api = await build(
+        {},
+        {
+          doStream: () =>
+            toolStep(randomUUID(), 'proposeChange', {
+              change: { kind: 'export', status: 'active', keyword },
+            }),
+        },
+      )
+      const propose = async (prefix: string, conversationId?: string, ending = '') => {
+        const message = aiRequest(
+          prefix + '按关键词 ' + keyword + ' 导出启用字典 CSV' + ending,
+          conversationId,
+        )
+        const r = await api.chat(message)
+        const { conversationId: id } = sessionFrame.parse(frames(r.body)[0]).data
+        const ref = z
+          .object({ id: z.uuid() })
+          .parse(frames(r.body).find((x) => x.type === 'data-proposal')?.data)
+        return { ref, source: { conversationId: id, messageId: message.message.id } }
+      }
+      const rpc = (operation: string, json: unknown) =>
+        api.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/proposals/' + operation,
+          headers: api.headers,
+          payload: { json },
+        })
+      const decide = async (ref: { id: string }) => {
+        const { id, digest, version } = (await rpc('get', ref)).json().json
+        return (
+          await rpc('decide', { id, digest, version, decision: { action: 'confirm' } })
+        ).json().json
+      }
+      try {
+        const original = await propose('请')
+        const id = original.source.conversationId
+        const retry = await propose('请再帮我', id, '，提交给我确认。')
+        expect(retry.ref).toEqual(original.ref)
+        expect((await api.rpc('reconcileProposal', retry.source)).json().json).toMatchObject({
+          ...original.ref,
+          state: 'pending',
+        })
+        keyword = code + 'b'
+        const changed = await propose('取消原操作，改为', id)
+        expect(changed.ref).not.toEqual(original.ref)
+        expect(await decide(original.ref)).toMatchObject({ state: 'invalid', result: null })
+        expect(await db.$count(exportJobs)).toBe(before)
+        const confirmed = await decide(changed.ref)
+        expect(confirmed).toMatchObject({ state: 'confirmed', result: { kind: 'export' } })
+        const again = await propose('请', id)
+        expect(again.ref).toEqual(changed.ref)
+        expect(await decide(again.ref)).toEqual(confirmed)
+        const other = await propose('新任务，请', id)
+        expect(other.ref).not.toEqual(again.ref)
+        expect(await decide(other.ref)).toMatchObject({ state: 'confirmed' })
+        expect(await db.$count(exportJobs)).toBe(before + 2)
+        expect(await auditCount()).toBe(audits + 2)
+        // 同一提案同时撤销与确认，最终只允许“撤销且零执行”或“确认且一次执行”。
+        const racing = await propose('另起任务，请', id)
+        const [decision, cancel] = await Promise.all([
+          decide(racing.ref),
+          api.chat(aiRequest('取消这次导出', id)),
+        ])
+        expect(cancel.statusCode).toBe(200)
+        expect(cancel.body).not.toContain('data-proposal')
+        const terminal = (await rpc('get', racing.ref)).json().json
+        expect(['confirmed', 'invalid']).toContain(terminal.state)
+        expect(decision).toMatchObject({ state: terminal.state, result: terminal.result })
+        const created = terminal.state === 'confirmed' ? 1 : 0
+        expect(await db.$count(exportJobs)).toBe(before + 2 + created)
+        expect(await auditCount()).toBe(audits + 2 + created)
+      } finally {
+        await api.close()
+        vi.unstubAllEnvs()
+      }
+    })
+  })
+
+  it('受控导出按原消息查账，确认只受理一次，生成后回读 CSV 并在下载时复核权限', async () => {
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    await setScope('ALL', false, true, ['dict:read', 'ai:mutate', 'export:create', 'export:read'])
+    const code = 'csv_' + randomUUID().slice(0, 8)
+    const change = { kind: 'export', status: 'active', keyword: code }
+    const api = await build(
+      {},
+      {
+        doStream: () => toolStep('controlled-export', 'proposeChange', { change }),
+      },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const rpc = (method: string, json: unknown) =>
+      api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/' + method,
+        headers: api.headers,
+        payload: { json },
+      })
+    try {
+      const [included, excluded] = await db
+        .insert(dictTypes)
+        .values([
+          { code, name: '正式范围' },
+          { code: code + '_disabled', name: '已停用', status: 'disabled' },
+        ])
+        .returning()
+      const request = aiRequest('请按关键词 ' + code + ' 导出启用字典 CSV')
+      const response = await api.chat(request)
+      const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+      const source = { conversationId, messageId: request.message.id }
+      const reconcile = () => api.rpc('reconcileProposal', source)
+      const ref = frames(response.body).find((frame) => frame.type === 'data-proposal')?.data
+      expect(ref).toEqual({ id: expect.any(String) })
+      const card = (await rpc('proposals/get', ref)).json().json
+      expect(card.diff).toMatchObject({ ...change, rows: [{ id: included!.id }] })
+      expect((await reconcile()).json().json).toMatchObject({ state: 'pending', jobStatus: null })
+      const count = () => db.$count(exportJobs, eq(exportJobs.ownerId, userMember))
+      const before = await count()
+      const decide = () =>
+        rpc('proposals/decide', {
+          id: card.id,
+          version: card.version,
+          digest: card.digest,
+          decision: { action: 'confirm' },
+        })
+      const confirmed = (await decide()).json().json
+      expect(confirmed).toMatchObject({
+        state: 'confirmed',
+        result: { kind: 'export' },
+        jobStatus: 'pending',
+      })
+      expect((await decide()).json().json).toEqual(confirmed)
+      expect(await count()).toBe(before + 1)
+      const id = confirmed.result.id
+      expect((await reconcile()).json().json).toMatchObject({
+        state: 'confirmed',
+        jobStatus: 'pending',
+      })
+      const exported = await api.runtime.runPromise(
+        executeExportJob({ exportJobId: id, protocolVersion: 1 }, 'harness-csv').pipe(
+          Effect.provide(CsvService.layer),
+        ),
+      )
+      expect(exported).toMatchObject({ outcome: 'succeeded', rowCount: 1 })
+      const [file] = await db.select().from(resources).where(eq(resources.id, exported.resourceId!))
+      const storage = await api.runtime.runPromise(StorageService)
+      const bytes = await api.runtime.runPromise(storage.getObject(file!.objectKey))
+      const rows = new TextDecoder().decode(bytes!).trimEnd().split('\r\n')
+      expect(rows).toEqual([
+        '编码,名称,状态,排序号,创建时间',
+        [
+          code,
+          included!.name,
+          included!.status,
+          included!.sortOrder,
+          included!.createdAt.toString(),
+        ].join(','),
+      ])
+      expect(rows.join('')).not.toContain(excluded!.code)
+      expect((await reconcile()).json().json).toMatchObject({
+        state: 'confirmed',
+        jobStatus: 'succeeded',
+      })
+      expect((await rpc('exports/presignDownload', { id })).statusCode).toBe(200)
+      expect(
+        await db.$count(
+          auditLogs,
+          and(eq(auditLogs.resourceId, id), eq(auditLogs.action, 'export:create')),
+        ),
+      ).toBe(1)
+      await setScope('ALL', false, true, ['ai:mutate', 'export:read'])
+      expect((await rpc('exports/presignDownload', { id })).statusCode).toBe(403)
+      expect((await reconcile()).statusCode).toBe(403)
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      vi.unstubAllEnvs()
+      await api.close()
+    }
+  })
+
+  it('当轮未提供公告目标或明确禁止操作时，工具不能换用其他草稿或创建提案', async () => {
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    await setScope('ALL', false, true, ['notice:read', 'notice:write', 'ai:mutate'])
+    const id = randomUUID()
+    const change = { kind: 'notice', id, title: '新标题' }
+    const api = await build({}, { doStream: () => toolStep('wrong', 'proposeChange', { change }) })
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    try {
+      await db.insert(notices).values({ id, title: '原标题', content: '正文' })
+      const before = await db.$count(proposals, eq(proposals.actorId, userMember))
+      for (const text of [
+        '把公告草稿 ' + randomUUID() + ' 的标题改为新标题',
+        '查公告草稿 ' + id + '，不要修改',
+        '我想了解如何修改公告标题',
+      ]) {
+        const response = await api.chat(aiRequest(text))
+        expect(response.body).not.toContain('data-proposal')
+        expect(response.body).toContain('未创建提案')
+      }
+      expect(await db.$count(proposals, eq(proposals.actorId, userMember))).toBe(before)
+    } finally {
+      vi.unstubAllEnvs()
+      await db.delete(notices).where(eq(notices.id, id))
+      await api.close()
+    }
+  })
+
   it('公告改稿只在管理台展示原文，聊天与回执续写均不发送正文', async () => {
     vi.stubEnv('AGENT_WRITES', 'enabled')
     await setScope('ALL', false, true, ['notice:read', 'notice:write', 'ai:mutate'])
@@ -1283,11 +3008,23 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       })
     try {
       await db.insert(notices).values({ id, title: '原标题', content })
-      const response = await api.chat(aiRequest('把公告草稿 ' + id + ' 的标题改为更新后的标题'))
+      const request = aiRequest('把公告草稿 ' + id + ' 的标题改为更新后的标题')
+      const response = await api.chat(request)
+      const { conversationId } = sessionFrame.parse(frames(response.body)[0]).data
+      const source = { conversationId, messageId: request.message.id }
       const ref = frames(response.body).find((frame) => frame.type === 'data-proposal')?.data
       expect(ref).toEqual({ id: expect.any(String) })
       expect(response.body).not.toContain(content)
       const card = (await rpc('proposals/get', ref)).json().json
+      const pending = await api.rpc('reconcileProposal', source)
+      expect(pending.json().json).toEqual({
+        id: card.id,
+        status: 'located',
+        state: 'pending',
+        jobStatus: null,
+        version: card.version,
+      })
+      expect(pending.body).not.toContain(content)
       expect(card).toMatchObject({
         state: 'pending',
         diff: {
@@ -1305,6 +3042,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(result.json().json).toMatchObject({
         state: 'confirmed',
         result: { kind: 'notice', id },
+      })
+      expect((await api.rpc('reconcileProposal', source)).json().json).toMatchObject({
+        id: card.id,
+        status: 'located',
+        state: 'confirmed',
       })
       const hint = await rpc('ai/explainProposal', ref)
       expect(hint.json().json?.hint).toContain('重新送审')
@@ -1453,6 +3195,159 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it('字典资料按步骤主动补查，换版要求重新阅读，既有编码也不能跳过，原文引用不落库和外发', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const reference = '当轮引用-' + randomUUID()
+    const calls: { query: string; previousGeneration?: string; budgetMs: number }[] = []
+    let generation = 'first'
+    const api = await build(
+      {},
+      {
+        contextProvider: {
+          check: (input) =>
+            Effect.sync(() => {
+              calls.push(input)
+              return {
+                state: 'evidence' as const,
+                generation,
+                ref: reference,
+                refs: [reference, reference + '-exception'],
+              }
+            }),
+        },
+      },
+    )
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const advance = (run: AiRun, receipt: ContinueAiRunInput['receipt']) =>
+      api.rpc('continueRun', reply(run, receipt))
+    try {
+      const first = AiRunSchema.parse(
+        (
+          await api.rpc('startRun', {
+            ...view(),
+            intent: '请查字典 record_status',
+            requireReference: true,
+          })
+        ).json().json,
+      )
+      expect(first.action).toMatchObject({
+        type: 'reference',
+        status: 'pending',
+        code: 'record_status',
+      })
+      expect((await advance(first, { type: 'confirmReference' })).statusCode).toBe(409)
+      expect((await advance(first, { type: 'confirmWaiver' })).statusCode).toBe(409)
+      const check = { type: 'inspectReference' } as const
+      const confirm = { type: 'confirmReference' } as const
+      const read = AiRunSchema.parse((await advance(first, check)).json().json)
+      expect(read).toMatchObject({
+        transientReference: reference,
+        transientReferences: [reference, reference + '-exception'],
+        action: { type: 'reference', status: 'evidence' },
+      })
+      expect(calls[0]?.query).toContain('record_status')
+      expect(calls[0]?.budgetMs).toBeGreaterThan(0)
+      expect(calls[0]?.budgetMs).toBeLessThanOrEqual(5000)
+      const repeated = await advance(first, check)
+      expect(repeated.json().json).not.toHaveProperty('transientReference')
+      expect(repeated.json().json).not.toHaveProperty('transientReferences')
+      expect(calls).toHaveLength(1)
+      generation = 'second'
+      const changed = AiRunSchema.parse((await advance(read, confirm)).json().json)
+      expect(changed.action).toMatchObject({ type: 'reference', status: 'stale' })
+      expect(changed).not.toHaveProperty('transientReference')
+      expect(changed).not.toHaveProperty('transientReferences')
+      expect(calls[1]?.previousGeneration).toBe('first')
+      const resumed = AiRunSchema.parse((await advance(changed, { type: 'resume' })).json().json)
+      expect(resumed.action).toMatchObject({ type: 'reference', status: 'pending' })
+      const reviewed = AiRunSchema.parse((await advance(resumed, check)).json().json)
+      const result = AiRunSchema.parse((await advance(reviewed, confirm)).json().json)
+      expect(result.action).toEqual({
+        type: 'open',
+        code: 'record_status',
+        id: SEED_IDS.dictUserStatus,
+      })
+      expect(calls.at(-1)?.previousGeneration).toBe('second')
+      const [stored] = await db.select().from(aiRuns).where(eq(aiRuns.id, result.runId))
+      expect(stored?.state).toMatchObject({ reference: { checks: 4, generation: 'second' } })
+      expect(JSON.stringify([stored, api.visits, events])).not.toContain(reference)
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('字典资料来源不可用时暂停，用户取消附加要求并再次确认后只执行当前权限下的普通查询', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const api = await build()
+    try {
+      const first = AiRunSchema.parse(
+        (
+          await api.rpc('startRun', {
+            ...view(),
+            intent: '请查字典 record_status',
+            requireReference: true,
+          })
+        ).json().json,
+      )
+      const advance = async (run: AiRun, receipt: ContinueAiRunInput['receipt']) =>
+        AiRunSchema.parse((await api.rpc('continueRun', reply(run, receipt))).json().json)
+      const stopped = await advance(first, { type: 'inspectReference' })
+      expect(stopped.action).toMatchObject({ type: 'reference', status: 'unavailable' })
+      const waive = await advance(stopped, { type: 'waiveReference' })
+      expect(waive.action).toMatchObject({ type: 'reference', status: 'waive' })
+      const open = await advance(waive, { type: 'confirmWaiver' })
+      expect(open.action).toMatchObject({ type: 'open', id: SEED_IDS.dictUserStatus })
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('字典资料检索不持业务锁，原任务可取消，重复请求和迟到结果不会再次推进', async () => {
+    await setScope('ALL', false, true, ['dict:read'])
+    const held = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let calls = 0
+    const api = await build(
+      {},
+      {
+        contextProvider: {
+          check: () =>
+            Effect.promise(async () => {
+              calls++
+              started.resolve()
+              await held.promise
+              return { state: 'evidence' as const, generation: 'one', ref: 'delayed' }
+            }),
+        },
+      },
+    )
+    try {
+      const first = AiRunSchema.parse(
+        (
+          await api.rpc('startRun', {
+            ...view(),
+            intent: '请查字典 record_status',
+            requireReference: true,
+          })
+        ).json().json,
+      )
+      const check = () => api.rpc('continueRun', reply(first, { type: 'inspectReference' }))
+      const reading = check().then((value) => value)
+      await started.promise
+      expect((await check()).statusCode).toBe(409)
+      expect(calls).toBe(1)
+      const cancel = await api.rpc('continueRun', reply(first, { type: 'cancelled' }))
+      expect(cancel.json().json.action).toEqual({ type: 'done', result: 'cancelled' })
+      held.resolve()
+      expect((await reading).statusCode).toBe(409)
+    } finally {
+      held.resolve()
+      await api.close()
+    }
+  })
+
   it('独立助手不创建会话，澄清、并发预填回执与人工保存复查沿用同一任务预算', async () => {
     await setScope('ALL', false, true, ['dict:read', 'dict:write'])
     const reads: string[] = []
@@ -1498,27 +3393,39 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
       const duplicate = reply(clarify, { type: 'clarified', code: 'record_status', name: '状态' })
       expect((await api.rpc('continueRun', duplicate)).statusCode).toBe(409)
-      const applied = reply(draft, { type: 'drafted' })
+      const operationId = z.uuid().parse(draft.progress?.operationId)
+      expect(operationId).toBe(draft.callId)
+      const applied = reply(draft, { type: 'drafted', operationId })
       const waiting = AiRunSchema.parse((await api.rpc('continueRun', applied)).json().json)
       expect(waiting.action).toEqual({ type: 'awaitSave', code })
       expect(reads).toHaveLength(1)
       expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
+      const values = CreateDictTypeInputSchema.parse({ code, name: '手动编辑后的名称' })
+      const registered = await api.rpc(
+        'continueRun',
+        reply(waiting, { type: 'submitting', operationId, values }),
+      )
+      expect(registered.statusCode).toBe(200)
+      const submitting = AiRunSchema.parse(registered.json().json)
+      expect(submitting.progress?.saves).toMatchObject([
+        { attemptId: waiting.callId, status: 'unknown' },
+      ])
       const saved = await api.app.inject({
         method: 'POST',
         url: '/api/rpc/admin/dicts/create',
         headers: api.headers,
-        payload: { json: { code, name: '手动编辑后的名称' } },
+        payload: { json: { ...values, operationId, runId: draft.runId } },
       })
       expect(saved.statusCode).toBe(200)
       const id = z.uuid().parse(saved.json().json.id)
       const beforeVerify = reads.length
-      const verify = reply(waiting, { type: 'saved', id })
+      const verify = reply(submitting, { type: 'saved', id })
       const confirmed = await api.rpc('continueRun', verify)
       expect(confirmed.statusCode).toBe(200)
       const done = AiRunSchema.parse(confirmed.json().json)
       expect(done).toMatchObject({
         runId: clarify.runId,
-        version: 4,
+        version: 5,
         action: { type: 'done', result: 'verified', code },
       })
       expect((await api.rpc('continueRun', verify)).json().json).toEqual(done)
@@ -1530,9 +3437,20 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, clarify.runId))
       expect(row?.state).toMatchObject({
         usage: { modelCalls: 1, tokens: 44, estimated: false },
-        reads: [
-          { tool: 'findDictTypeByCode', code, recordId: null },
-          { tool: 'findDictTypeByCode', code, recordId: id },
+        reads: [{ tool: 'findDictTypeByCode', code, purpose: 'occupancy', recordId: null }],
+        saves: [
+          {
+            attemptId: waiting.callId,
+            operationId,
+            status: 'verified',
+            lastCheck: {
+              tool: 'findDictTypeByCode',
+              code,
+              purpose: 'creation',
+              recordId: id,
+              receiptId: operationId,
+            },
+          },
         ],
       })
       expect(JSON.stringify(row)).not.toContain('手动编辑后的名称')
@@ -1540,6 +3458,285 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       await api.close()
     }
   })
+
+  it('字典回执必须来自原会话，其他人同期创建同一编码不能视为本次保存', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const api = await build()
+    const code = 'concurrent-' + randomUUID()
+    try {
+      const first = AiRunSchema.parse(
+        (await api.rpc('startRun', { ...view(), intent: '没有就填好表单' })).json().json,
+      )
+      const answer = reply(first, { type: 'clarified', code, name: '流程状态' })
+      const draft = AiRunSchema.parse((await api.rpc('continueRun', answer)).json().json)
+      const applied = reply(draft, { type: 'drafted' })
+      const waiting = AiRunSchema.parse((await api.rpc('continueRun', applied)).json().json)
+      const otherSession = await api.rpc('continueRun', applied, {
+        ...api.headers,
+        cookie: 'better-auth.session_token=ai-second-session',
+      })
+      expect.soft(otherSession.statusCode).toBe(409)
+      const saved = await api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/dicts/create',
+        headers: { ...api.headers, cookie: 'better-auth.session_token=ai-admin' },
+        payload: { json: { code, name: '并发创建的类型' } },
+      })
+      expect(saved.statusCode).toBe(200)
+      const id = z.uuid().parse(saved.json().json.id)
+      const confirmation = await api.rpc('continueRun', reply(waiting, { type: 'saved', id }))
+      expect(confirmation.json().json.action).toEqual({ type: 'done', result: 'unverified', code })
+      expect(confirmation.body).not.toContain(userSuperAdmin)
+      expect(api.visits).toHaveLength(1)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('人工保存结果未明时改口、撤销并按旧调用号查账，既不重提也不冲销新目标', async () => {
+    await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+    const api = await build()
+    const db = (await dbRuntime.runPromise(DbService)).adapterDb
+    const code = 'source-' + randomUUID()
+    const nextCode = 'next-' + randomUUID()
+    try {
+      const first = AiRunSchema.parse(
+        (await api.rpc('startRun', { ...view(), intent: '没有就填好表单' })).json().json,
+      )
+      const step = async (run: AiRun, receipt: ContinueAiRunInput['receipt']) =>
+        AiRunSchema.parse((await api.rpc('continueRun', reply(run, receipt))).json().json)
+      const draft = await step(first, { type: 'clarified', code, name: '初始目标' })
+      const operationId = z.uuid().parse(draft.progress?.operationId)
+      const waiting = await step(draft, { type: 'drafted', operationId })
+      const values = CreateDictTypeInputSchema.parse({ code, name: '原目标的迟到结果' })
+      const submitting = await step(waiting, { type: 'submitting', operationId, values })
+      const pending = await step(submitting, { type: 'saveUnknown' })
+      const save = { attemptId: waiting.callId, code, goalVersion: 1, status: 'unknown' }
+      expect(pending).toMatchObject({
+        action: { result: 'unverified' },
+        progress: { goalVersion: 1, saves: [save] },
+      })
+      expect(await step(pending, { type: 'resume' })).toEqual(pending)
+      const replace = { type: 'changeGoal', code, name: '第二目标', prefill: true } as const
+      expect((await api.rpc('continueRun', reply(pending, replace))).statusCode).toBe(409)
+      const revised = await step(pending, { ...replace, code: nextCode })
+      expect(revised).toMatchObject({
+        expiresAt: first.expiresAt,
+        action: { type: 'draft', code: nextCode },
+        progress: { goalVersion: 2, saves: [save] },
+      })
+      const stopped = await step(revised, { type: 'cancelled' })
+      expect(stopped.action).toEqual({ type: 'done', result: 'cancelled' })
+      expect(stopped.progress?.saves).toEqual([save])
+      expect(await db.$count(dictTypes, eq(dictTypes.code, nextCode))).toBe(0)
+      const created = await api.app.inject({
+        method: 'POST',
+        url: '/api/rpc/admin/dicts/create',
+        headers: api.headers,
+        payload: { json: { ...values, operationId, runId: draft.runId } },
+      })
+      const id = z.uuid().parse(created.json().json.id)
+      const late = reply(submitting, { type: 'saved', id })
+      expect((await api.rpc('continueRun', late)).statusCode).toBe(409)
+      const wrong = reply(stopped, { type: 'reconcile', attemptId: revised.callId, id })
+      expect((await api.rpc('continueRun', wrong)).statusCode).toBe(409)
+      const receipt = { type: 'reconcile', attemptId: waiting.callId, id } as const
+      const [a, b] = await Promise.all([step(stopped, receipt), step(stopped, receipt)])
+      expect(a).toEqual(b)
+      expect(a.action).toEqual(stopped.action)
+      expect(a.progress?.saves).toEqual([{ ...save, status: 'verified' }])
+      expect(a.progress?.remainingReads).toBe(first.progress!.remainingReads - 2)
+      expect(a.progress?.remainingReads).toBe(stopped.progress?.remainingReads)
+      expect(api.visits).toHaveLength(1)
+      const [job] = await db.select().from(aiRuns).where(eq(aiRuns.id, first.runId))
+      expect(job?.state).toMatchObject({
+        goalVersion: 2,
+        usage: { modelCalls: 1 },
+        reads: [
+          { goalVersion: 1, code, purpose: 'occupancy' },
+          { goalVersion: 2, code: nextCode, purpose: 'occupancy' },
+        ],
+        saves: [
+          {
+            ...save,
+            status: 'verified',
+            operationId,
+            lastCheck: {
+              goalVersion: 1,
+              code,
+              purpose: 'creation',
+              recordId: id,
+              receiptId: operationId,
+            },
+          },
+        ],
+        receiptWindow: { count: 1 },
+      })
+      expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(1)
+      expect(JSON.stringify(api.visits)).not.toContain(code)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it.each(['本次操作', '其他窗口'])(
+    '字典保存超时后只按原操作号核对 %s，防止同主体串单',
+    async (origin) => {
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const api = await build()
+      const db = (await dbRuntime.runPromise(DbService)).adapterDb
+      const code = 'reconcile-' + randomUUID()
+      try {
+        const step = async (run: AiRun, receipt: ContinueAiRunInput['receipt']) => {
+          const result = await api.rpc('continueRun', reply(run, receipt))
+          expect(result.statusCode).toBe(200)
+          return AiRunSchema.parse(result.json().json)
+        }
+        const first = AiRunSchema.parse(
+          (await api.rpc('startRun', { ...view(), intent: '没有就填好表单' })).json().json,
+        )
+        const draft = await step(first, { type: 'clarified', code, name: '未决任务' })
+        const operationId = z.uuid().parse(draft.progress?.operationId)
+        expect(operationId).toBe(draft.callId)
+        const wrong = reply(draft, { type: 'drafted', operationId: randomUUID() })
+        expect((await api.rpc('continueRun', wrong)).statusCode).toBe(409)
+        const waiting = await step(draft, { type: 'drafted', operationId })
+        const values = CreateDictTypeInputSchema.parse({ code, name: '人工修订的名称' })
+        const submitting = await step(waiting, { type: 'submitting', operationId, values })
+        const pending = await step(submitting, { type: 'saveUnknown' })
+        const check = { type: 'reconcile', attemptId: waiting.callId } as const
+        const missing = await step(pending, check)
+        expect(missing.progress?.saves[0]?.status).toBe('unknown')
+        expect(missing.action).toMatchObject({ type: 'done', result: 'unverified' })
+        expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(0)
+        const requestId = origin === '本次操作' ? operationId : randomUUID()
+        const create = (name = '人工修订的名称', headers = api.headers) =>
+          api.app.inject({
+            method: 'POST',
+            url: '/api/rpc/admin/dicts/create',
+            headers,
+            payload: {
+              json: {
+                ...values,
+                name,
+                operationId: requestId,
+                ...(origin === '本次操作' && { runId: draft.runId }),
+              },
+            },
+          })
+        const created = await create()
+        expect(created.statusCode).toBe(200)
+        const id = z.uuid().parse(created.json().json.id)
+        const retry = await create()
+        expect(retry.json().json).toEqual(created.json().json)
+        expect((await create('不同请求体')).statusCode).toBe(422)
+        const other = await create(undefined, {
+          ...api.headers,
+          cookie: 'better-auth.session_token=ai-second-session',
+        })
+        expect(other.statusCode).toBe(422)
+        expect(other.body).not.toContain(id)
+        const result = await step(missing, check)
+        const verified = origin === '本次操作'
+        expect(result.progress?.saves[0]?.status).toBe(verified ? 'verified' : 'unknown')
+        expect(result.action).toMatchObject({ result: verified ? 'verified' : 'unverified' })
+        const replaced = await api.rpc('continueRun', reply(result, { ...check, id }))
+        expect(replaced.statusCode).toBe(verified ? 409 : 200)
+        expect(replaced.json().json?.progress?.saves[0]?.status).toBe(
+          verified ? undefined : 'unknown',
+        )
+        expect(await db.$count(dictTypes, eq(dictTypes.code, code))).toBe(1)
+        expect(
+          await db.$count(
+            auditLogs,
+            and(eq(auditLogs.action, 'dict:create'), eq(auditLogs.resourceId, id)),
+          ),
+        ).toBe(1)
+        const [row] = await db
+          .select()
+          .from(idempotencyKeys)
+          .where(
+            and(
+              eq(idempotencyKeys.key, requestId),
+              eq(idempotencyKeys.scope, userMember + ':dict:create'),
+            ),
+          )
+        expect(row?.status).toBe('succeeded')
+        expect(row?.responseBody).toMatchObject({ id })
+        expect(JSON.stringify(row)).not.toContain('人工修订的名称')
+        expect(JSON.stringify(row)).not.toContain(api.memberSessionId)
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it.each(['未送达', '仅丢失响应', '保存结果未明'])(
+    '字典预填回执%s时已发起保存，刷新只核查原操作',
+    async (caseName) => {
+      await setScope('ALL', false, true, ['dict:read', 'dict:write'])
+      const api = await build()
+      const code = 'early-' + randomUUID()
+      try {
+        const first = AiRunSchema.parse(
+          (await api.rpc('startRun', { ...view(), intent: '没有就填好表单' })).json().json,
+        )
+        const draft = AiRunSchema.parse(
+          (
+            await api.rpc(
+              'continueRun',
+              reply(first, { type: 'clarified', code, name: '刷新核对' }),
+            )
+          ).json().json,
+        )
+        const operationId = z.uuid().parse(draft.progress?.operationId)
+        // 模拟升级前已签发且尚未收到预填回执的旧任务。新任务必须先登记人工提交。
+        const db = (await dbRuntime.runPromise(DbService)).adapterDb
+        await db
+          .update(aiRuns)
+          .set({ state: sql`${aiRuns.state} - 'confirmSave'` })
+          .where(eq(aiRuns.id, draft.runId))
+        await db
+          .delete(idempotencyKeys)
+          .where(
+            and(
+              eq(idempotencyKeys.scope, userMember + ':dict:create:reservation'),
+              eq(idempotencyKeys.key, operationId),
+            ),
+          )
+        const wrong = reply(draft, { type: 'resume', operationId: randomUUID() })
+        expect((await api.rpc('continueRun', wrong)).statusCode).toBe(409)
+        if (caseName === '仅丢失响应') {
+          await api.rpc('continueRun', reply(draft, { type: 'drafted', operationId }))
+        }
+        const created = caseName !== '保存结果未明'
+        const result = created
+          ? await api.app.inject({
+              method: 'POST',
+              url: '/api/rpc/admin/dicts/create',
+              headers: api.headers,
+              payload: { json: { code, name: '刷新核对', operationId } },
+            })
+          : undefined
+        expect(result?.statusCode).toBe(created ? 200 : undefined)
+        const restore = reply(draft, { type: 'resume', operationId })
+        const recovered = await api.rpc('continueRun', restore)
+        expect(recovered.statusCode).toBe(200)
+        const run = AiRunSchema.parse(recovered.json().json)
+        expect(run.action).toMatchObject({
+          type: 'done',
+          result: created ? 'verified' : 'unverified',
+        })
+        expect(run.progress?.saves).toMatchObject([
+          { code, status: created ? 'verified' : 'unknown' },
+        ])
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    },
+  )
 
   const usageSchema = z.object({ usage: z.object({ activeMs: z.number() }) })
   it('独立助手刷新后只恢复澄清或重新读库，旧动作失效，等待不重置预算', async () => {
@@ -1601,12 +3798,17 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         runId: first.runId,
         expiresAt: first.expiresAt,
         version: 5,
-        action: { type: 'done', code, result: 'notFound' },
+        action: { type: 'done', code, result: 'unverified' },
+        progress: { saves: [{ attemptId: waiting.callId, status: 'unknown' }] },
       })
       const [after] = await db.select().from(aiRuns).where(eq(aiRuns.id, first.runId))
       expect(after?.state).toMatchObject({
         usage: { modelCalls: 1, tokens: 44 },
-        reads: [{ code }, { code }],
+        reads: [{ code, purpose: 'occupancy' }],
+        saves: [
+          { code, status: 'unknown', lastCheck: { code, purpose: 'creation', recordId: null } },
+        ],
+        receiptWindow: { count: 1 },
       })
       expect(usageSchema.parse(after?.state).usage.activeMs).toBeGreaterThanOrEqual(
         usageSchema.parse(prior?.state).usage.activeMs,
@@ -2332,6 +4534,54 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     }
   })
 
+  it('权限工具返回前不透出模型预判，只交付当前业务核验结果', async () => {
+    await setScope('ALL', true, true, ['role:read'])
+    const claim = '你能查看一切数据。'
+    const thought = '不用核验就可以访问。'
+    const api = await build(
+      {},
+      {
+        doStream: () =>
+          providerStream([
+            { type: 'stream-start', warnings: [] },
+            { type: 'reasoning-start', id: 'r' },
+            { type: 'reasoning-delta', id: 'r', delta: thought },
+            { type: 'reasoning-end', id: 'r' },
+            { type: 'text-start', id: 'claim' },
+            { type: 'text-delta', id: 'claim', delta: claim },
+            { type: 'text-end', id: 'claim' },
+            {
+              type: 'tool-call',
+              toolName: 'diagnoseMenuAccess',
+              toolCallId: 'diagnosis',
+              input: JSON.stringify({ id: userMember, pathname: '/system/users' }),
+            },
+            {
+              type: 'finish',
+              finishReason: { unified: 'tool-calls', raw: undefined },
+              usage: stepUsage(23, 9),
+            },
+          ]),
+      },
+    )
+    try {
+      const result = await api.chat(aiRequest('核对用户菜单', undefined, 'reasoning'))
+      expect(result.statusCode).toBe(200)
+      expect(result.body).toContain('verified-answer')
+      expect(result.body).toContain('尚未核实实际登录会话')
+      expect(result.body).not.toContain(claim)
+      expect(result.body).not.toContain(thought)
+      expect(api.visits).toHaveLength(1)
+      const session = sessionFrame.parse(frames(result.body)[0])
+      const history = await api.rpc('listMessages', { id: session.data.conversationId })
+      expect(history.body).not.toContain('尚未核实实际登录会话')
+      expect(history.body).not.toContain(claim)
+      expect(history.body).not.toContain(thought)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('普通成员查询看板审计子接口时按 Cedar 权限返回可恢复错误', async () => {
     await setScope('ALL')
     const api = await build()
@@ -2603,9 +4853,16 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     await setScope('ALL')
     const api = await scriptedChat(
       () => textStep('启用表示账号可用。', stepUsage(10, 2)),
+      () => textStep('启用表示账号可用。', stepUsage(10, 2)),
       () => toolStep('apply', 'applyPageFilters', filterActive),
     )
     try {
+      const neutral = await pageChat(
+        api,
+        pageMessage('已启动用户是什么意思？', undefined, '/dashboard'),
+        unexpectedPageRequest,
+      )
+      expect(neutral.text).toContain('账号可用')
       const ask = await pageChat(
         api,
         pageMessage('不要操作，已启动用户是什么意思？', undefined, '/dashboard'),
@@ -2621,7 +4878,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         { pathname: usersPath, navigation: { inherit: true, search: active } },
       ])
       expect(action.text).toContain('仅显示启用账号')
-      expect(api.visits[0]?.payload.tools).toEqual(api.visits[1]?.payload.tools)
+      expect(api.visits[0]?.payload.tools).toEqual(api.visits[2]?.payload.tools)
+      expect(api.visits[1]?.payload.tools?.map((tool) => tool.name)).not.toContain(
+        'applyPageFilters',
+      )
+      expect(api.visits[1]?.payload.tools?.map((tool) => tool.name)).not.toContain('editWorkbench')
     } finally {
       await api.close()
     }
@@ -3151,6 +5412,74 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     },
   )
 
+  it.each(['当前列表', '我还没决定用哪个范围', '怎么筛选角色？', '继续讨论，请基于当前可见内容'])(
+    '范围待答不可被模型猜成全部，原指针仍可继续 %s',
+    async (reply) => {
+      await setScope('ALL')
+      const api = await scriptedChat(
+        () =>
+          toolStep('ask', 'applyPageFilters', { ...filterActive, scope: 'clarify', count: true }),
+        () =>
+          toolStep('guess', 'applyPageFilters', {
+            ...filterActive,
+            scope: 'all',
+            source: 'pending',
+          }),
+        () =>
+          toolStep('resume', 'applyPageFilters', {
+            ...filterActive,
+            scope: 'current',
+            source: 'pending',
+          }),
+      )
+      try {
+        const resume = await askScope(api)
+        const wrong = await pageChat(api, resume(reply), () => filterResult(active))
+        expect.soft(wrong.requests).toHaveLength(0)
+        expect
+          .soft(wrong.stream.some(({ type }) => type === 'data-clarification-cleared'))
+          .toBe(false)
+        const next = await pageChat(api, resume('保留现有范围'), () => filterResult(active))
+        expect(next.requests[0]?.navigation).toMatchObject({ inherit: true, search: active })
+      } finally {
+        await api.close()
+      }
+    },
+  )
+
+  it.each([
+    ['请解释启用账号的含义', 'applyPageFilters', filterActive],
+    ['在当前列表筛选停用账号', 'applyPageFilters', filterActive],
+    [
+      '保留当前部门，只筛启用账号',
+      'applyPageFilters',
+      { ...filterActive, scope: 'all', replaceView: true },
+    ],
+    ['在用户管理筛选启用账号', 'applyPageFilters', { ...filterActive, clear: ['keyword'] }],
+    [
+      '在用户管理筛选启用账号',
+      'applyPageFilters',
+      { ...filterActive, set: { ...active, keyword: '额外关键词' } },
+    ],
+    [
+      '只清除状态',
+      'applyPageFilters',
+      { pathname: usersPath, clear: ['status', 'keyword'], scope: 'all' },
+    ],
+    ['用户管理是什么意思？', 'openPage', { pathname: usersPath }],
+    ['打开工作台', 'openPage', { pathname: usersPath }],
+  ] as const)('不执行未获请求的页面动作或额外筛选 %s', async (prompt, name, input) => {
+    await setScope('ALL')
+    const api = await scriptedChat(() => toolStep('wrong', name, input))
+    try {
+      const result = await pageChat(api, pageMessage(prompt), () => filterResult(active))
+      expect(result.requests).toHaveLength(0)
+      expect(result.text).not.toMatch(/已(?:打开|筛选|应用)/)
+    } finally {
+      await api.close()
+    }
+  })
+
   it('U09 独立询问怎么筛选角色不取消原来的用户范围澄清', async () => {
     await setScope('ALL')
     const api = await scriptedChat(
@@ -3609,7 +5938,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           api.visits.filter(({ payload }) =>
             payload.tools?.some((tool) => tool.name === 'prefillPageForm'),
           ),
-        ).toHaveLength(mode === '已手工修改' ? 1 : 2)
+        ).toHaveLength(mode === '补充' ? 2 : 1)
+        const tools = cancel ? api.visits.at(-1)?.payload.tools?.map((tool) => tool.name) : []
+        expect(tools?.includes('cancelClarification')).toBe(mode === '取消')
+        expect(tools).not.toContain('prefillPageForm')
+        expect(Boolean(cancel?.body.includes('data-clarification-cleared'))).toBe(mode === '取消')
         expect(JSON.stringify(api.visits)).not.toContain(clarification.runId)
         expect(await db.$count(notices)).toBe(before)
         expect(await writeCount(first.conversationId)).toBe(0)
@@ -3626,9 +5959,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       {},
       {
         doStream: () =>
-          api.visits.length === 1
-            ? toolStep(randomUUID(), 'createNoticeDraft', fields)
-            : textStep('仅展示文案', stepUsage(10, 2)),
+          api.visits.length === 2
+            ? textStep('仅展示文案', stepUsage(10, 2))
+            : toolStep(randomUUID(), 'createNoticeDraft', fields),
       },
     )
     const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -3636,6 +5969,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       const text = '创建公告草稿，标题是系统暂时不可用，正文是今晚停机'
       const draft = await api.chat(pageMessage(text))
       const card = approvalCard(draft.body)
+      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).toContain(
+        'createNoticeDraft',
+      )
       expect(card).toMatchObject({
         args: fields,
         approvalStatus: 'pending',
@@ -3643,9 +5979,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       })
       const cancel = await api.chat(pageMessage(text + '，先别创建'))
       expect(cancel.body).not.toMatch(/data-form-run|data-proposal|"approvalStatus":"pending"/)
-      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).toContain(
+      expect(api.visits.at(-1)?.payload.tools?.map((tool) => tool.name)).not.toContain(
         'createNoticeDraft',
       )
+      const ignored = await api.chat(pageMessage(text + '，请勿创建'))
+      expect(ignored.body).not.toMatch(/data-form-run|data-proposal|"approvalStatus":"pending"/)
+      expect(ignored.body).toContain('本轮仅回答')
       expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
       expect((await api.chat(reject(card))).statusCode).toBe(200)
     } finally {
@@ -4478,8 +6817,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
             received += chunk.value
           }
         }
-        await readUntil(marker)
-        expect(received).toContain(marker)
+        // 普通流继续即时展示。审批续写只能交付服务端回执，供应商正文即使在中断前到达也不能透出。
+        await readUntil(card ? '"type":"start-step"' : marker)
+        await vi.waitFor(() => expect(providerSignal).toBeDefined())
+        expect(received.includes(marker)).toBe(!card)
         expect(providerSignal?.aborted).toBe(false)
         const clientAborted = mode === '客户端取消'
         let closing: Promise<void> | undefined
@@ -4499,9 +6840,11 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
             .select()
             .from(aiMessages)
             .where(and(eq(aiMessages.traceId, traceId), eq(aiMessages.role, 'assistant')))
-          expect(rows).toMatchObject([{ finishReason: 'aborted', searchText: marker }])
+          expect(rows).toMatchObject([{ finishReason: 'aborted', searchText: card ? '' : marker }])
+          expect(JSON.stringify(rows[0]?.parts).includes(marker)).toBe(!card)
+          expect(received.includes(marker)).toBe(!card)
           expect(rows[0]?.inputTokens ?? 0).toBeGreaterThan(0)
-          expect(rows[0]?.outputTokens ?? 0).toBeGreaterThan(0)
+          expect(rows[0]?.outputTokens).toBe(256)
           expect(events.filter((event) => event.traceId === traceId)).toHaveLength(1)
         })
         const scripts = quota.mock.calls.map(([script]) => script)
@@ -4980,11 +7323,15 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         ).statusCode,
       ).toBe(409)
       const values = { ...fields, content: '改为下周例会' }
+      const operationId = z.uuid().parse(pointer.operationId)
+      const submit = { ...pointer, receipt: { type: 'submitting', operationId, values } }
+      expect((await finish(submit)).json().json).toEqual({ result: 'submitting' })
+      expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(0)
       const saved = await api.app.inject({
         method: 'POST',
         url: '/api/rpc/admin/notices/create',
         headers: api.headers,
-        payload: { json: { ...values, publishNow: false } },
+        payload: { json: { ...values, publishNow: false, operationId, runId: pointer.runId } },
       })
       expect(saved.json().json).toMatchObject({ ...values, status: 'draft' })
       const { id, updatedAt } = saved.json().json
@@ -4994,6 +7341,12 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       }
       expect((await finish({ ...pointer, receipt: { type: 'cancelled' } })).statusCode).toBe(409)
       expect(await db.$count(notices, eq(notices.title, fields.title))).toBe(1)
+      expect(
+        await db.$count(
+          auditLogs,
+          and(eq(auditLogs.action, 'notice:create'), eq(auditLogs.resourceId, id)),
+        ),
+      ).toBe(1)
       await setScope('ALL', true, true, ['notice:read'])
       expect((await finish(resume)).statusCode).toBe(403)
     } finally {
@@ -5115,7 +7468,13 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           .set({ name: '共同部门哨兵' })
           .where(inArray(departments.id, ids))
       }
-      const response = await api.chat(aiRequest('执行并核对目标'))
+      const response = await api.chat(
+        aiRequest(
+          name === 'updateSystemParam'
+            ? '请修改系统参数 sys.site_name，值为示例站点'
+            : '执行并核对目标',
+        ),
+      )
       expect(api.visits).toHaveLength(2)
       expect(received).toMatchObject([
         {

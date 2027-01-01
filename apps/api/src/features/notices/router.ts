@@ -6,6 +6,7 @@ import { adminContract } from '@verluma/contract'
 
 import {
   createNotice,
+  createNoticeOnce,
   getNoticeById,
   listNotices,
   publishNotice,
@@ -31,7 +32,10 @@ export const adminRouter = {
   ),
   create: admNotices.create.handler(
     handlerGen(function* ({ input }) {
-      return yield* createNotice(input)
+      const { operationId, runId, ...values } = input
+      return operationId
+        ? yield* createNoticeOnce(values, operationId, runId)
+        : yield* createNotice(values)
     }),
   ),
   update: admNotices.update.handler(

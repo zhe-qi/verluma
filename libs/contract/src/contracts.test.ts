@@ -316,7 +316,10 @@ describe('contract routers & purity invariants', () => {
           key === 'auth.me' || key === 'auth.changePassword',
         )
         expect(access.freshIdentity === true).toBe(
-          key === 'auth.me' || key === 'auth.verifyStepUp' || key.startsWith('ai.'),
+          key === 'auth.me' ||
+            key === 'auth.verifyStepUp' ||
+            key.startsWith('ai.') ||
+            key.startsWith('contextEngine.'),
         )
       }
     }
@@ -409,6 +412,8 @@ describe('contract routers & purity invariants', () => {
 describe('管理端契约审计', () => {
   it('管理端审计路由和非路由事件保留历史键与资源归属', () => {
     const expected = [
+      { route: 'ai.continueRun', resourceType: 'ai_run', action: 'ai:reconcile-dict-save' },
+      { route: 'ai.finishFormRun', resourceType: 'ai_run', action: 'ai:reconcile-notice-save' },
       { route: 'ai.submitDisableSelection', resourceType: 'proposal', action: 'proposal:submit' },
       {
         route: 'approvals.deleteDraft',
@@ -448,6 +453,41 @@ describe('管理端契约审计', () => {
       { route: 'auth.revokeSession', resourceType: 'user', action: 'auth:revoke-session' },
       { route: 'auth.updateProfile', resourceType: 'user', action: 'auth:update-profile' },
       { route: 'auth.verifyStepUp', resourceType: 'user', action: 'auth:verify-step-up' },
+      {
+        route: 'contextEngine.createDocument',
+        resourceType: 'context_document',
+        action: 'context-engine:create-document',
+      },
+      {
+        route: 'contextEngine.rebuild',
+        resourceType: 'context_document',
+        action: 'context-engine:rebuild',
+      },
+      {
+        route: 'contextEngine.revoke',
+        resourceType: 'context_document',
+        action: 'context-engine:revoke',
+      },
+      {
+        route: 'contextEngine.setAudience',
+        resourceType: 'context_document',
+        action: 'context-engine:set-audience',
+      },
+      {
+        route: 'contextEngine.setEnabled',
+        resourceType: 'context_document',
+        action: 'context-engine:set-enabled',
+      },
+      {
+        route: 'contextEngine.submit',
+        resourceType: 'context_document',
+        action: 'context-engine:submit',
+      },
+      {
+        route: 'contextEngine.upload',
+        resourceType: 'context_document',
+        action: 'context-engine:upload',
+      },
       { route: 'departments.create', resourceType: 'department', action: 'department:create' },
       { route: 'departments.remove', resourceType: 'department', action: 'department:delete' },
       { route: 'departments.update', resourceType: 'department', action: 'department:update' },

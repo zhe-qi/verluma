@@ -252,6 +252,49 @@ test('新建流程按业务目录提供选项，编辑页签适配桌面和窄�
   expect(mobile.save.x + mobile.save.width).toBeLessThan(mobile.header.x + mobile.header.width)
 })
 
+test('指定人员多选折叠为单行，搜索之外的人员也能从已选列表移除，确认后才应用', async ({ page }) => {
+  const { mock } = await installDesigner(page)
+  const people = Array.from({ length: 5 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    name: `成员 ${i + 1}`,
+  }))
+  await page.route('**/api/rpc/admin/users/list', (route) => {
+    const keyword = route.request().postDataJSON().json.keyword ?? ''
+    const items = people.filter((person) => person.name.includes(keyword))
+    return route.fulfill({
+      json: {
+        json: { items, pagination: { page: 1, pageSize: 20, total: items.length, totalPages: 1 } },
+      },
+    })
+  })
+  await page.goto(editPath)
+  await page.getByRole('combobox', { name: '选中节点' }).click()
+  await page.getByRole('option', { name: '签审', exact: true }).click()
+  await page.getByRole('radio', { name: '指定人员' }).check()
+  await page.getByRole('button', { name: '选择审批人' }).click()
+  const dialog = page.getByRole('dialog', { name: '选择审批人' })
+  const field = dialog.getByRole('group', { name: '已选人员' })
+  const height = await field.evaluate((element) => element.clientHeight)
+  for (const person of people) {
+    // oxlint-disable-next-line eslint/no-await-in-loop -- 逐个点击以固定选择顺序，后续验证折叠项和提交顺序。
+    await dialog.getByRole('button', { name: person.name, exact: true }).click()
+  }
+  const more = field.getByRole('button', { name: /查看全部已选项/ })
+  await expect(more).toHaveText('+2')
+  expect(await field.evaluate((element) => element.clientHeight)).toBe(height)
+  await field.getByRole('textbox').fill('成员 1')
+  await expect(dialog.getByRole('button', { name: '成员 5', exact: true })).toHaveCount(0)
+  await more.click()
+  await page.getByRole('button', { name: '移除 成员 5' }).click()
+  await page.keyboard.press('Escape')
+  await expect(more).toHaveText('+1')
+  expect(mock.saves).toEqual([])
+  await dialog.getByRole('button', { name: '确认选择' }).click()
+  await expect
+    .poll(() => mock.definition.graph.steps.find(({ id }) => id === 'review')?.config)
+    .toMatchObject({ assignment: { kind: 'people', ids: people.slice(0, 4).map(({ id }) => id) } })
+})
+
 test('选择审批角色和时限后切换节点，草稿自动保存有效值', async ({ page }) => {
   const { mock, header } = await installDesigner(page)
   await page.goto(editPath)

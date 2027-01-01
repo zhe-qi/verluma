@@ -171,7 +171,7 @@ export interface ModuleManifest<Services = never> {
   readonly files?: readonly string[]
   /**
    * 不参与 `updated_at` 触发器的表名（append-only 事实表由所属模块声明）。
-   * 生成器据此产出 `scripts/template/initial-guards.gen.sql`；未安装该模块时不会出现其表名。
+   * 生成器据此产出 `libs/db/src/sql/initial-guards.gen.sql`；未安装该模块时不会出现其表名。
    */
   readonly guardExempt?: readonly string[]
   readonly contributes?: {

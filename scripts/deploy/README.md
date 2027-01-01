@@ -1,5 +1,9 @@
 # 单机生产部署与内网交付
 
+运行策略可放在实例目录的 `certificates/verluma.json`，在 `runtime.env` 设置 `VERLUMA_CONFIG_FILE=/certificates/verluma.json`。该目录由 API 和 Worker 只读挂载，并随实例备份恢复。文件须允许容器运行账号读取，不能写入密钥。
+
+凭证可单独放在实例目录的 `.env.secrets/`，仅向 API 和 Worker 只读挂载为 `/run/secrets/`。例如把认证密钥原值写入 `.env.secrets/auth`，在 `deploy.env` 清空 `BETTER_AUTH_SECRET`，在 `runtime.env` 设置 `BETTER_AUTH_SECRET_FILE=/run/secrets/auth`。文件只写一行原值，不加引号，限制读取权限并确保容器运行账号可读。外部存储和外部 Hatchet 同样支持文件，内置服务仍由向导管理。轮换后重启两个进程。
+
 在 Linux 同架构主机准备 Docker Engine、支持 `env_file.format: raw` 的 Compose v2.30+ 和 Node.js 26。离线包也提供 Linux Node.js。工具只调用 Node 内置库与 Docker，不依赖现场 npm 安装。请用专用运维账号，限制 Docker 控制权。单机存在主机故障停机窗口。
 
 ## 新装
@@ -38,11 +42,21 @@ node scripts/deploy/manage.mjs plan /srv/verluma/site
 
 管理端 MCP 默认关闭。完成数据库迁移后，在独立运维进程中运行 `node apps/api/dist/external-register.js`。设置与 API 一致的 `NODE_ENV`、`APP_PUBLIC_URL`、`ADMIN_ORIGIN`、`BETTER_AUTH_URL`、`BETTER_AUTH_SECRET`，以 `EXTERNAL_REGISTER_DATABASE_URL` 明确指定目标库的应用账号连接。不要把该运维变量写入长期运行配置。
 
-登记命令和 API 使用同一份 `EXTERNAL_ENABLED=true` 和 `EXTERNAL_CLIENTS`。下例是只查公告的单客户端完整清单，写入 `runtime.env` 时保留 JSON 内的双引号。按真实客户端修改后再登记。
+登记命令和 API 均设置 `EXTERNAL_ENABLED=true`，通过 `VERLUMA_CONFIG_FILE` 指向各自可读的同一份配置。将下例合并到 JSON 文件，按真实客户端修改后登记。旧的 `EXTERNAL_CLIENTS` 仍兼容，请勿与文件清单同时使用。
 
-```dotenv
-EXTERNAL_ENABLED=true
-EXTERNAL_CLIENTS=[{"clientId":"notice-cli","name":"公告查询","redirectUris":["http://127.0.0.1:41827/callback"],"scopes":["notice:read"]}]
+```json
+{
+  "external": {
+    "clients": [
+      {
+        "clientId": "notice-cli",
+        "name": "公告查询",
+        "redirectUris": ["http://127.0.0.1:41827/callback"],
+        "scopes": ["notice:read"]
+      }
+    ]
+  }
+}
 ```
 
 上例只允许按 ID 核对公告。批量查询另加 `notice:list`，预填另加 `notice:draft`，修改提案另加 `notice:propose` 并启用 `AGENT_WRITES=enabled`。回退前切到 `drain` 停收提案，逐笔核对在途操作。预填不受提案开关控制，独立撤下对应范围。
@@ -65,7 +79,7 @@ API 镜像已包含 Typst、中文字体、模板和许可。离线构建前，�
 
 API 与 Worker 共用镜像。构建阶段从锁定源码生成 Go 1.27.5 的 Excelize 程序、Rust 1.92.0 的 CSV WASM 和配套 Worker。Excelize 使用标准流协议 v2，须随 API 和 Worker 同步升级，旧程序会在握手时被拒绝。运行镜像内的文件分别位于 `/app/bin/verluma-excelize` 和 `/app/apps/api/dist/csv/`，均随镜像离线交付。使用只读根文件系统时另挂可写、私有且有容量限制的临时卷。非容器部署将 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR` 设置为对应的绝对路径。
 
-先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在 `runtime.env` 显式配置 `VERLUMA_TRANSFER_BUDGET`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。
+先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在运行配置文件设置 `transfers.budget`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。
 
 <!-- endmodule -->
 
@@ -134,6 +148,8 @@ node scripts/deploy/manage.mjs restore /srv/verluma/restored /backup/pre-v2
 # 完成外部快照、会话和权限核对后，使用恢复目录启动
 node scripts/deploy/manage.mjs start /srv/verluma/restored
 ```
+
+**单独备份文件密钥。** `backup` 不复制 `.env.secrets/`。使用文件凭证时，执行 `restore` 后、`start` 前，先在新实例目录恢复对应文件或重新挂载密钥，并核对运行账号的读取权限。直接填在环境文件中的密钥仍在备份内，请限制备份访问权限。
 
 `backup` 停止全部服务，冷复制 PostgreSQL 完整数据目录、工作流配置及所选附加卷，保留属主与扩展属性，校验后保持停机。`upgrade` 先冷备，成功才用一次性所有者任务向前迁移，随后启动。冷备无法代替 PITR，需另行配置并演练 WAL 归档和快照。禁止直接跨 PostgreSQL 大版本、平台架构或文件系统恢复。
 

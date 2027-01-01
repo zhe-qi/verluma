@@ -8,6 +8,7 @@ import { toError } from '#shared/to-error'
 import { CodeKeySchema } from '@verluma/contract'
 import { loadPasswordBlocklist } from '@verluma/db/password-policy'
 
+import { configuredSource, secretValue } from './runtime-config.ts'
 import { webhookVerificationError } from './webhook-adapters.ts'
 
 const BooleanStringSchema = z.enum(['true', 'false']).transform((value) => value === 'true')
@@ -98,6 +99,9 @@ export const RuntimeModeSchema = z.enum(['development', 'test', 'production'], {
   error: '必须显式配置为 development、test 或 production',
 })
 
+const developmentIdleSeconds = 7 * 86400
+const developmentMaxSeconds = 30 * 86400
+
 const EnvObjectSchema = z.object({
   NODE_ENV: RuntimeModeSchema,
   APP_ROLE: z.enum(['all', 'api', 'worker']).default('all'),
@@ -110,6 +114,17 @@ const EnvObjectSchema = z.object({
 
   // 运行态仅使用无 DDL 权限、无 BYPASSRLS 的数据库账号。
   DATABASE_URL: z.string().trim().min(1),
+  // module:context-engine
+  CONTEXT_DATABASE_URL: z.string().trim().min(1).optional(),
+  CONTEXT_EXTRACTOR: z.string().trim().min(1).optional(),
+  CONTEXT_EXTRACTOR_KEY: z.string().trim().min(1).optional(),
+  CONTEXT_PARSER: z.string().trim().min(1).optional(),
+  CONTEXT_SILICONFLOW: z.string().trim().min(1).optional(),
+  CONTEXT_SILICONFLOW_KEY: z.string().trim().min(1).optional(),
+  CONTEXT_RETRIEVAL: z.string().trim().min(1).optional(),
+  CONTEXT_SEGMENTER_WASM: z.string().trim().min(1).optional(),
+  CONTEXT_DATABASE_ROLES: z.string().trim().min(1).optional(),
+  // endmodule
 
   STATE_PROVIDER: z.enum(['redis', 'postgres']).default('redis'),
   REDIS_URL: z.string().trim().default(''),
@@ -135,8 +150,13 @@ const EnvObjectSchema = z.object({
     .transform((value) => (value === '' ? [] : value.split(',')))
     .pipe(z.array(CodeKeySchema)),
   AUTH_DBSC_ENABLED: BooleanStringSchema.default(false),
-  AUTH_SESSION_IDLE_SECONDS: z.coerce.number().int().min(120).max(3600).default(900),
-  AUTH_SESSION_MAX_SECONDS: z.coerce.number().int().min(300).max(86400).default(28800),
+  AUTH_SESSION_IDLE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(120)
+    .max(developmentIdleSeconds)
+    .optional(),
+  AUTH_SESSION_MAX_SECONDS: z.coerce.number().int().min(300).max(developmentMaxSeconds).optional(),
 
   // 每个端点只信任一种 Standard Webhooks 签名算法。
   WEBHOOK_PROVIDER_NAME: z.string().trim().min(1).max(64).default('standard'),
@@ -153,17 +173,15 @@ const EnvObjectSchema = z.object({
   S3_FORCE_PATH_STYLE: BooleanStringSchema.default(true),
 
   // 外部适配层（均支持 stub 与生产实现切换）
-  CAPTCHA_PROVIDER: z.enum(['stub', 'cap'], { error: '仅支持 stub 或 cap' }).default('stub'),
+  CAPTCHA_PROVIDER: z.enum(['stub', 'cap'], { error: '仅支持 stub 或 cap' }).optional(),
   HATCHET_WORKER_SLOTS: z.coerce.number().int().positive().default(16),
   HATCHET_PROVIDER: z.enum(['stub', 'real', 'embedded']).default('stub'),
   HATCHET_CLIENT_TOKEN: z.string().default(''),
-  HATCHET_DASHBOARD_URL: z.union([z.literal(''), z.url()]).default(''),
 
   // 可观测性
   DEV_OTLP_ENABLED: BooleanStringSchema.optional(),
-  OTEL_EXPORTER_OTLP_ENDPOINT: z.url(),
+  OTEL_EXPORTER_OTLP_ENDPOINT: z.string().trim().default(''),
   OTEL_SERVICE_NAME: z.string().trim().min(1).default('verluma-api'),
-  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 
   // 审计与登录日志外部流式外发（Log Drain）与冷归档，默认全关闭
   LOG_DRAIN_MODE: z.enum(['disabled', 'stdout', 'http']).default('disabled'),
@@ -180,8 +198,8 @@ export function allowsStub(env: RuntimeModeEnv): boolean {
   return env.NODE_ENV === 'development' || env.NODE_ENV === 'test'
 }
 
-/** Log Drain 外发端点：仅允许 http/https 且禁止内嵌凭据，防止误配 `file://` 等非法协议与凭证泄露 */
-function isDrainHttpUrl(value: string): boolean {
+/** 遥测与日志外发端点：仅允许 http/https 且禁止内嵌凭据，防止误配 `file://` 等非法协议与凭证泄露 */
+function isCredentialFreeHttpUrl(value: string): boolean {
   const url = URL.parse(value)
   return (
     url !== null &&
@@ -199,10 +217,24 @@ export function isTest(env: RuntimeModeEnv): boolean {
   return env.NODE_ENV === 'test'
 }
 
+const ResolvedEnvSchema = EnvObjectSchema.transform((env) => {
+  const development = env.NODE_ENV === 'development'
+  return {
+    ...env,
+    CAPTCHA_PROVIDER:
+      env.CAPTCHA_PROVIDER ??
+      (env.NODE_ENV === 'production' ? ('cap' as const) : ('stub' as const)),
+    AUTH_SESSION_IDLE_SECONDS:
+      env.AUTH_SESSION_IDLE_SECONDS ?? (development ? developmentIdleSeconds : 900),
+    AUTH_SESSION_MAX_SECONDS:
+      env.AUTH_SESSION_MAX_SECONDS ?? (development ? developmentMaxSeconds : 28800),
+  }
+})
+
 /**
  * API 与 Worker 启动时的环境变量校验；根目录 `.env.example` 提供最小本地配置。
  */
-export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
+export const EnvSchema = ResolvedEnvSchema.superRefine((env, ctx) => {
   if (env.AUTH_2FA_POLICY === 'disabled' && env.AUTH_2FA_ROLES.length > 0) {
     ctx.addIssue({
       code: 'custom',
@@ -210,11 +242,39 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       message: '指定强制绑定角色前，须将 AUTH_2FA_POLICY 设为 optional、super-admin 或 all',
     })
   }
+  if (env.NODE_ENV !== 'development') {
+    if (env.AUTH_SESSION_IDLE_SECONDS > 3600) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_SESSION_IDLE_SECONDS'],
+        message: '闲置期限不能超过 3600 秒',
+      })
+    }
+    if (env.AUTH_SESSION_MAX_SECONDS > 86400) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['AUTH_SESSION_MAX_SECONDS'],
+        message: '会话最长存活时间不能超过 86400 秒',
+      })
+    }
+  }
   if (env.AUTH_SESSION_IDLE_SECONDS > env.AUTH_SESSION_MAX_SECONDS) {
     ctx.addIssue({
       code: 'custom',
       path: ['AUTH_SESSION_IDLE_SECONDS'],
       message: '闲置期限不能超过会话最长存活时间',
+    })
+  }
+  const endpoint = env.OTEL_EXPORTER_OTLP_ENDPOINT
+  if (
+    endpoint
+      ? !isCredentialFreeHttpUrl(endpoint)
+      : isProduction(env) || (env.NODE_ENV === 'development' && env.DEV_OTLP_ENABLED)
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['OTEL_EXPORTER_OTLP_ENDPOINT'],
+      message: '遥测外发需要不含凭证的 HTTP 或 HTTPS 地址',
     })
   }
   if (env.STATE_PROVIDER === 'redis' && !env.REDIS_URL) {
@@ -232,8 +292,30 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
     })
   }
   if (isProduction(env)) {
-    for (const key of ['BETTER_AUTH_SECRET', 'LOG_DRAIN_HTTP_TOKEN'] as const) {
-      if (env[key].trimStart().startsWith('dev-only-')) {
+    const database = URL.parse(env.DATABASE_URL)
+    if (
+      database?.password === 'verluma_app_dev' ||
+      (database?.username === 'postgres' && database.password === 'postgres')
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DATABASE_URL'],
+        message: '生产环境禁止使用本地示例数据库凭证',
+      })
+    }
+    for (const key of [
+      'BETTER_AUTH_SECRET',
+      'LOG_DRAIN_HTTP_TOKEN',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'HATCHET_CLIENT_TOKEN',
+    ] as const) {
+      const value = env[key].trim()
+      if (
+        value.startsWith('dev-only-') ||
+        value === 'CHANGE_ME' ||
+        (key === 'S3_ACCESS_KEY_ID' && value === 'verluma-dev')
+      ) {
         ctx.addIssue({ code: 'custom', path: [key], message: '生产环境须使用独立生成的密钥' })
       }
     }
@@ -267,7 +349,10 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
       path: ['LOG_DRAIN_HTTP_URL'],
       message: 'LOG_DRAIN_MODE=http 时必须配置 LOG_DRAIN_HTTP_URL',
     })
-  } else if (env.LOG_DRAIN_HTTP_URL.length > 0 && !isDrainHttpUrl(env.LOG_DRAIN_HTTP_URL)) {
+  } else if (
+    env.LOG_DRAIN_HTTP_URL.length > 0 &&
+    !isCredentialFreeHttpUrl(env.LOG_DRAIN_HTTP_URL)
+  ) {
     ctx.addIssue({
       code: 'custom',
       path: ['LOG_DRAIN_HTTP_URL'],
@@ -297,11 +382,32 @@ export const EnvSchema = EnvObjectSchema.superRefine((env, ctx) => {
 
 export type AppEnv = z.infer<typeof EnvSchema>
 
+export const runtimeSecretKeys = [
+  'DATABASE_URL',
+  'REDIS_URL',
+  'BETTER_AUTH_SECRET',
+  'S3_ACCESS_KEY_ID',
+  'S3_SECRET_ACCESS_KEY',
+  'HATCHET_CLIENT_TOKEN',
+  'LOG_DRAIN_HTTP_TOKEN',
+  'WEBHOOK_VERIFICATION_KEY',
+  'WEBHOOK_PREVIOUS_VERIFICATION_KEY',
+  // module:context-engine
+  'CONTEXT_DATABASE_URL',
+  'CONTEXT_EXTRACTOR_KEY',
+  'CONTEXT_SILICONFLOW_KEY',
+  // endmodule
+] as const satisfies readonly (keyof AppEnv)[]
+
 /**
  * 启动期 Fail-Fast 环境变量解析：缺项或非法配置直接抛出清晰的简体中文诊断信息。
  */
 export function parseEnv(source: Record<string, string | undefined> = process.env): AppEnv {
-  return parseEnvSchema(EnvSchema, source)
+  const config = { ...configuredSource(source) }
+  for (const key of runtimeSecretKeys) {
+    config[key] = secretValue(source, key)
+  }
+  return parseEnvSchema(EnvSchema, config)
 }
 
 export function parseEnvSchema<S extends z.ZodType>(

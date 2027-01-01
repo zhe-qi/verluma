@@ -47,6 +47,11 @@ Thumbs.db
 !.vscode/extensions.json
 !.vscode/settings.json
 
+# module:context-engine
+apps/api/src/infra/context-engine/target/
+apps/api/src/infra/context-engine/tantivy/target/
+# endmodule
+
 # module:printing
 libs/typst/offline/
 libs/typst/bin/

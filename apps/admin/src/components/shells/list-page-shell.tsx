@@ -354,6 +354,12 @@ interface ListPageShellProps {
   readonly emptyIllustration?: ListIllustration
   readonly selectionActions?: ReactNode
   readonly pagination?: ListPaginationState
+  /** 游标列表不推算总数。沿用相同的滚动复位和分页栏位置。 */
+  readonly cursorPagination?: {
+    readonly page: number
+    readonly pageSize: number
+    readonly controls: ReactNode
+  }
   readonly children: ReactNode
 }
 
@@ -386,11 +392,13 @@ export function ListPageShell({
   emptyIllustration,
   selectionActions,
   pagination,
+  cursorPagination,
   children,
 }: ListPageShellProps) {
   const { tableScrollMode, pinTableActions, showTableAi } = useLayout()
   const isCardScroll = tableScrollMode === 'card'
-  const listRows = useListScroll(isCardScroll, pagination?.page, pagination?.pageSize)
+  const currentPage = pagination ?? cursorPagination
+  const listRows = useListScroll(isCardScroll, currentPage?.page, currentPage?.pageSize)
   // 只用已完成的当前查询纠正空页，避免翻页占位数据或刷新失败把用户带回旧页。
   const lastPage =
     pagination?.total === undefined
@@ -506,7 +514,9 @@ export function ListPageShell({
         pagination={pagination}
         pending={showLoadingFooter}
       />
-    ) : null
+    ) : (
+      cursorPagination?.controls
+    )
 
   const filterControl = filterPanel ? (
     <Popover open={filterPanelOpen} onOpenChange={setFilterPanelOpen}>

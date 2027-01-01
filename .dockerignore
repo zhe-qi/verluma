@@ -26,6 +26,11 @@ playwright-report
 e2e/.auth
 *.local
 
+# module:context-engine
+apps/api/src/infra/context-engine/target/
+apps/api/src/infra/context-engine/tantivy/target/
+# endmodule
+
 # module:printing
 libs/typst/bin/
 libs/typst/offline/**

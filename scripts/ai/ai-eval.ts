@@ -5,6 +5,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util'
 
 import { Effect, Schema } from 'effect'
 
+import { configuredValue } from '../../apps/api/src/infra/runtime-config.ts'
 import { errorMessage, runScript, tryAsync, trySync } from '../effect-script.ts'
 import { dialogues, seed, type Dialogue } from './ai-eval-dialogues.ts'
 
@@ -656,7 +657,11 @@ function readJudgeConfig(values: {
   'judge-base-url'?: string
   'judge-api-key'?: string
 }) {
-  const model = [values['judge-model'], process.env.AI_JUDGE_MODEL, process.env.AI_MODEL]
+  const model = [
+    values['judge-model'],
+    process.env.AI_JUDGE_MODEL,
+    configuredValue(process.env, 'AI_MODEL'),
+  ]
     .find(isNonemptyString)
     ?.trim()
   const baseUrl = [

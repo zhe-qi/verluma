@@ -220,11 +220,13 @@ test('公告排版保存为 Markdown，草稿编辑和两处阅读入口均保�
     'https://example.com/maintenance',
   )
 
-  await page.getByRole('button', { name: '创建公告' }).click()
-  const form = page.getByRole('dialog').locator('form')
+  const dialog = page.getByRole('dialog', { name: '新建公告' })
+  const submit = dialog.getByRole('button', { name: '创建公告' })
+  const form = dialog.locator('form')
+  await submit.click()
   try {
-    await expect(form.locator('button[type=submit]')).toBeDisabled()
-    await expect(form.locator('button[type=button]').filter({ hasText: '取消' })).toBeDisabled()
+    await expect(submit).toBeDisabled()
+    await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeDisabled()
     await page.keyboard.press('Escape')
     await expect(form).toBeVisible()
     await expect(form).toHaveAttribute('inert', '')

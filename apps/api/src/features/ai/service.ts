@@ -3,6 +3,8 @@ import { match } from 'ts-pattern'
 import { z } from 'zod'
 
 import { workbench, saveWorkbench } from '#features/dashboard/service'
+import { noticeStatusAnswer } from '#features/notices/ai'
+import { propose } from '#features/proposals/service'
 import { legacyWriteBlocked } from '#http/ai-tools'
 import { AiService } from '#infra/ai/ai.layer'
 import { type AiEnv } from '#infra/ai/env'
@@ -21,7 +23,9 @@ import {
   Unmasked,
 } from '#shared/ai/field-projection'
 import { redactSnapshotValues } from '#shared/ai/snapshot-projection'
+import { matchesWriteTarget, proposalScope } from '#shared/ai/task-target'
 import { publicProposal } from '#shared/ai/write-proposal'
+import { StepContextProvider } from '#shared/context-provider'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope/access'
 import { resolveDataScope } from '#shared/data-scope/plan'
@@ -33,6 +37,7 @@ import {
   AiScopeSnapshotSchema,
   AiWriteProposalSchema,
   type Permission,
+  type ProposedChange,
   isPermission,
   workbenchPermissions,
   workbenchCatalog,
@@ -45,7 +50,11 @@ import {
 } from '@verluma/contract'
 
 import {
+  accessRequestInput,
   editLayout,
+  matchesMenuRequest,
+  matchesProposalTarget,
+  statusRequestInput,
   type readLayout,
   type listComponents,
   type WorkbenchDraft,
@@ -427,6 +436,70 @@ export const recordAiFailedToolExecution = Effect.fn('ai.recordFailedToolExecuti
   })
 })
 
+/** 用户明确指定制度前提时，模型跳过查询也不能解除限制。只交付核查进度，不输出检索词或引用。 */
+export const checkTaskDocuments = Effect.fn('ai.checkTaskDocuments')(function* (
+  turn: AiChatTurn,
+  remainingMs = 5000,
+) {
+  yield* assertCurrentAiTurn(turn)
+  const provider = yield* StepContextProvider
+  const budgetMs = Math.min(5000, remainingMs, (yield* currentAiEnv).AI_STREAM_TIMEOUT_MS)
+  const query = Array.from(turn.intent).slice(0, 256).join('')
+  const result =
+    provider && budgetMs > 0
+      ? yield* provider.check({ query, budgetMs }).pipe(
+          Effect.timeoutOrElse({ duration: budgetMs, orElse: () => Effect.succeed(null) }),
+          Effect.catch(() => Effect.succeed(null)),
+        )
+      : null
+  yield* withCurrentAiAuthority(assertCurrentAiTurn(turn))
+  switch (result?.state) {
+    case 'evidence':
+      return result.generation && result.ref
+        ? '已找到候选原文，请核对适用范围。'
+        : '未取得可核对的原文。'
+    case 'refuted':
+      return '存在否定依据，不能按符合条件处理。'
+    case 'partial':
+      return '只找到部分依据，尚需补查。'
+    case 'conflict':
+      return '相关资料存在冲突，请核对适用版本。'
+    case 'stale':
+      return '资料已变化，请核对当前版本。'
+    case 'unknown':
+      return '未找到充分依据，无法据此判断是否允许。'
+    case 'unavailable':
+    case undefined:
+      return '资料核对暂不可用，请人工核实。'
+  }
+})
+
+/** 提案创建与用户改口争用同一会话锁，避免在取消事务之后发布迟到的操作卡。 */
+export const proposeCurrentChange = Effect.fn('ai.proposeCurrentChange')(function* (
+  turn: AiChatTurn,
+  change: ProposedChange,
+  callId: string,
+) {
+  const request = turn.proposalRequest
+  if (
+    !request ||
+    turn.answerOnly ||
+    turn.repeatedApproval ||
+    request.forbidden?.includes(proposalScope(change)) ||
+    !matchesProposalTarget(change, request.intent, turn.suppliedIds, turn.approvals)
+  ) {
+    return yield* conflictChat('本轮不可创建操作提案')
+  }
+  const actor = yield* CurrentActor
+  return yield* (yield* DbService).withTransaction(
+    Effect.gen(function* () {
+      yield* lockActiveConversationRepo(turn.conversation.id, actor.id, actor.departmentId)
+      yield* assertCurrentAiTurn(turn)
+      return yield* propose(change, { source: 'embedded', callId, key: request.key })
+    }),
+  )
+})
+
 export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
   turn: AiChatTurn,
   name: string,
@@ -438,6 +511,12 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
   const tool = registry.getReadTool(name)
   if (!tool || !turn.definitions.some((definition) => definition.name === name)) {
     return yield* invalidChat('此只读工具不可用')
+  }
+  if (
+    name === 'diagnoseMenuAccess' &&
+    !matchesMenuRequest(turn.intent, input, (yield* CurrentActor).id, turn.suppliedIds)
+  ) {
+    return yield* invalidChat('请明确要核实的成员和菜单')
   }
   const requestContext = yield* CurrentRequestContext
   const activeTx = yield* CurrentTx
@@ -453,6 +532,24 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
         ? invalidChat('工具参数无效')
         : appError('INTERNAL_SERVER_ERROR', undefined, { cause }),
   })
+  const checkNotice = name === 'getNoticeStatus'
+  if (name === 'diagnoseUserAccess') {
+    const expected = accessRequestInput(turn.intent, (yield* CurrentActor).id)
+    if (!expected || canonicalProjection(expected) !== canonicalProjection(plan.args)) {
+      return yield* invalidChat('请明确要核实的成员、用户记录和操作')
+    }
+  }
+  const checkExport = name === 'getExportStatus'
+  if (
+    (checkNotice || checkExport) &&
+    (turn.suppliedIds.length !== 1 ||
+      (checkExport && !turn.checkExport) ||
+      statusRequestInput(turn.intent, name)?.id !== turn.suppliedIds[0] ||
+      z.object({ id: z.uuid() }).safeParse(plan.args).data?.id.toLowerCase() !==
+        turn.suppliedIds[0])
+  ) {
+    return yield* invalidChat(checkExport ? '请明确要核实的导出任务 ID' : '请明确要核实的公告 ID')
+  }
   const permissions = [
     ...new Set([
       plan.permission,
@@ -541,7 +638,9 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
       const { modelArgs, modelOutput } = snapshotJson
       return {
         card: currentToolCard(execution, snapshotJson.cardArgs, snapshotJson.cardResult),
-        finalAnswer: tool.finalAnswer?.(modelOutput, modelArgs),
+        finalAnswer: checkNotice
+          ? noticeStatusAnswer(modelOutput, turn.suppliedIds[0])
+          : tool.finalAnswer?.(modelOutput, modelArgs),
         modelArgs,
         modelOutput,
         redactHits,
@@ -623,6 +722,9 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
         input,
       )
       yield* assertCurrentAiTurn(turn)
+      if (turn.answerOnly || !matchesWriteTarget(name, input, turn.intent)) {
+        return yield* invalidChat('无法核实写操作的目标与字段')
+      }
       const identity = yield* ledgerIdentity(turn, callId, permissions)
       const projection = tool.createFieldProjection
       const args = tool.normalizeArgs?.(original, proposalJson) ?? original
@@ -638,12 +740,18 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
         { cardArgs, cardResult: null, modelArgs, modelOutput: null },
         projection,
       )
+      const scope = tool.confirmationScope?.(actor, args)
       const now = yield* Clock.currentTimeMillis
       const execution = yield* insertPendingApprovalRepo(
         {
           ...identity,
           proposalJson,
-          snapshotJson,
+          snapshotJson: scope
+            ? {
+                ...snapshotJson,
+                confirmationScopeHash: digestAiModelProjection(toScopeSnapshot(scope)),
+              }
+            : snapshotJson,
           toolName: tool.name,
           riskTier: 'write',
           requiredPermission: tool.permission,
@@ -664,6 +772,7 @@ export const proposeAiWriteTool = Effect.fn('ai.proposeWriteTool')(function* (
             }),
         },
         sourceExecutionIds,
+        turn.chatSource?.source,
       )
       return { execution, tool, projection }
     }),
@@ -834,6 +943,12 @@ export const decideAiTool = Effect.fn('ai.decideTool')(function* (input: Approva
             return yield* appError('FORBIDDEN', { action: 'ai:mutate' })
           }
           const args = yield* parseToolInput(z.record(z.string(), JsonSchema), claimed.argsJson)
+          // 回放允许当前权限覆盖旧快照。实际执行必须核对业务范围本身，避免用旧确认导出更多行。
+          const scope = tool.confirmationScope?.(yield* CurrentActor, args)
+          const liveHash = scope && digestAiModelProjection(toScopeSnapshot(scope))
+          if (liveHash !== claimed.snapshotJson?.confirmationScopeHash) {
+            return yield* conflictChat('业务范围已变化或无法复核，请重新确认')
+          }
           const fields = new Set((yield* currentAiEnv).aiRedactFields)
           if (tool.createFieldProjection) {
             const card = projectAiCreateCard(
@@ -948,14 +1063,25 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     receipt.resultSummary !== null && writeTool && decisions.get(receipt.executionId)?.sourceMatches
       ? writeTool.description
       : undefined
-  const text =
-    receipt.executionStatus === 'cancelled'
-      ? '用户已拒绝本次操作。'
-      : description
-        ? `用户已确认，操作已完成：${description}。`
-        : '用户已确认，操作已完成。'
+  // 续写只能陈述本次已提交的业务事实。创建草稿和受理异步任务没有后续发布或生成文件的凭证。
+  const result =
+    receipt.approvalStatus === 'rejected' && receipt.executionStatus === 'cancelled'
+      ? '已拒绝本次操作，未执行。'
+      : receipt.approvalStatus !== 'approved' || receipt.executionStatus !== 'succeeded'
+        ? '尚未核实执行结果。'
+        : !description
+          ? '本次操作已执行。'
+          : receipt.toolName === 'createNoticeDraft'
+            ? '已按审批创建系统公告草稿，本次操作未发布公告。'
+            : receipt.toolName === 'createExportJob'
+              ? '已受理导出任务，请到任务列表核实文件生成和下载状态。'
+              : '已按审批执行「' + description + '」。'
+  const receiptAnswer = result + '请以本次审批回执为准。'
   const { redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(options, env)
-  const current = makeAiUserContext(`请简短说明以下审批结果。\n${text}`, runtimeContextBlock)
+  const current = makeAiUserContext(
+    `请简短说明以下审批结果。\n${receiptAnswer}`,
+    runtimeContextBlock,
+  )
   const limits = {
     instructions: AI_TEXT_PROMPT,
     current: { ...current, sourceIds: description ? [receipt.executionId] : [] },
@@ -994,6 +1120,18 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
   )
   return {
     ...added,
+    repeatedApproval: false,
+    intent: '',
+    chatSource: undefined,
+    checkDocuments: false,
+    checkNotice: false,
+    checkMenu: false,
+    checkAccess: false,
+    checkExport: false,
+    cancelPending: false,
+    restriction: undefined,
+    needsReceipt: true,
+    receiptAnswer,
     model,
     reasoningEffort,
     approvals: false,
@@ -1003,11 +1141,13 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     selectionTask: undefined,
     disableTask: undefined,
     formTask: undefined,
+    formSource: undefined,
     navigationTaskId: undefined,
     pageBinding: undefined,
     reply: undefined,
     pointer: undefined,
     answerOnly: true,
+    taskPreferences: undefined,
     started,
     quota,
     limits,
@@ -1019,7 +1159,7 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     windowStats: window.windowStats,
     redactRulesCount: redactions.size,
     redactions,
-  } satisfies AiChatTurn
+  } satisfies AiChatTurn & { receiptAnswer: string }
 }, Effect.scoped)
 
 const CLEANUP_BATCH_LIMIT = 1_000

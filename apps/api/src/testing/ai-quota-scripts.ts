@@ -7,10 +7,12 @@ import { redisLayerStub } from './stubs/redis.stub.ts'
 
 interface QuotaStubOptions {
   readonly failEvalOnSettle?: boolean
+  readonly loseFirstSettlement?: boolean
 }
 
 /** 每个测试 Layer 独享配额数据。只模拟 AI 用到的 Lua 脚本，真实 Redis 套件另验脚本本身。 */
 function createQuotaScriptStub(options?: QuotaStubOptions) {
+  let lost = false
   const strings = new Map<string, string>()
   const hashes = new Map<string, Map<string, string>>()
   const sets = new Map<string, Set<string>>()
@@ -120,26 +122,30 @@ function createQuotaScriptStub(options?: QuotaStubOptions) {
         if (settled.has(String(stepId))) {
           return 0
         }
-        hashes.get(inflightKey)?.delete(String(stepId))
-        hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
         const used = validateUsed(quotaKey)
         if (used < 0) {
           return -1
         }
+        hashes.get(inflightKey)?.delete(String(stepId))
+        hashes.get(inflightKey)?.delete(`${reqId}:precheck`)
         if (Number(actual) > 0) {
           strings.set(quotaKey, String(used + Number(actual)))
         }
         settled.add(String(stepId))
         sets.set(settledKey, settled)
+        if (options?.loseFirstSettlement && !lost) {
+          lost = true
+          throw new Error('模拟结算响应丢失')
+        }
         return 0
       }
       if (script === AI_QUOTA_SCRIPTS.RELEASE_STREAM) {
-        const [activeKey, inflightKey, reqId] = args as [string, string, string]
+        const [activeKey, inflightKey, reqId, pending] = args as [string, string, string, number]
         zsets.get(activeKey)?.delete(String(reqId))
         const map = hashes.get(inflightKey)
         if (map) {
           for (const field of map.keys()) {
-            if (field.startsWith(`${reqId}:`)) {
+            if (field === `${reqId}:precheck` || (!pending && field.startsWith(`${reqId}:`))) {
               map.delete(field)
             }
           }

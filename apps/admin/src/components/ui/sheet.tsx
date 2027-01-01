@@ -56,7 +56,7 @@ function SheetContent({
         data-side={side}
         initialFocus={false}
         className={cn(
-          'fixed z-50 flex flex-col gap-4 bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg transition duration-200 ease-in-out data-ending-style:opacity-0 data-starting-style:opacity-0',
+          'fixed z-50 flex flex-col gap-4 bg-background bg-clip-padding text-sm text-popover-foreground shadow-lg transition duration-200 ease-in-out data-ending-style:opacity-0 data-starting-style:opacity-0',
           variant === 'inset' ? INSET_SIDE_CLASS : FLUSH_SIDE_CLASS,
           className,
         )}

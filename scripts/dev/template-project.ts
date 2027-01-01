@@ -6,6 +6,7 @@ export const projectedFiles = [
   'apps/api/dev/deployment-check.mjs',
   'apps/api/dev/deployment-check/transfers.mjs',
   'apps/api/vite.config.ts',
+  'apps/api/src/features/ai/module.ts',
   'apps/api/src/features/proposals/service.ts',
   'apps/api/src/features/roles/agent.ts',
   'apps/api/src/infra/audit.layer.ts',
@@ -13,12 +14,22 @@ export const projectedFiles = [
   'apps/api/src/shared/principal-loader.ts',
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
+  'apps/admin/src/app/modules/context-engine.absent.ts',
+  'apps/admin/src/app/modules/context-engine.installed.ts',
+  'apps/admin/src/app/modules/module-fallbacks.test.ts',
   'apps/admin/src/app/modules/exports.installed.ts',
+  'apps/admin/src/components/ui/empty.tsx',
   'apps/admin/src/features/settings/two-factor-dialogs.tsx',
   'libs/csv/package.json',
+  'libs/db/package.json',
+  'libs/db/drizzle.config.ts',
+  'libs/db/src/generate-baseline.ts',
+  'libs/db/src/sql/initial-guards.sql',
+  'apps/api/src/infra/env.ts',
   'Dockerfile',
   'apps/admin/Dockerfile',
   '.env.example',
+  'apps/api/config/runtime.example.json',
   '.gitignore',
   '.dockerignore',
   '.github/workflows/ci.yml',
@@ -51,6 +62,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('approvals') ? [] : ['@xyflow/react']),
   ]
   const api = [
+    ...(selected.has('context-engine') ? [] : ['csv-parse']),
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
     ...(selected.has('external') ? [] : ['@better-auth/mcp', '@better-auth/oauth-provider']),
     ...(selected.has('printing') ? [] : ['@verluma/typst']),
@@ -58,11 +70,19 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('enterprise-identity') ? [] : ['saxes']),
   ]
   switch (path) {
+    case 'apps/api/config/runtime.example.json': {
+      const config = JSON.parse(content.toString('utf8'))
+      if (!selected.has('exports')) {
+        delete config.transfers
+      }
+      return Buffer.from(JSON.stringify(config, null, 2) + '\n')
+    }
     case 'apps/admin/messages/en.json':
     case 'apps/admin/messages/zh-CN.json': {
       const messages = JSON.parse(content.toString('utf8'))
       for (const key of Object.keys(messages)) {
         if (
+          (!selected.has('context-engine') && key.startsWith('context_engine_')) ||
           (!selected.has('printing') && key.startsWith('printing_')) ||
           (!selected.has('enterprise-identity') &&
             (key === 'nav_enterprise_identity' || key.startsWith('enterprise_identity_'))) ||
@@ -73,6 +93,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
       }
       return Buffer.from(JSON.stringify(messages, null, 2) + '\n')
     }
+    case 'libs/db/drizzle.config.ts':
+    case 'apps/api/src/infra/env.ts':
     case 'Dockerfile':
     case 'apps/admin/Dockerfile':
     case '.env.example':
@@ -82,19 +104,25 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'apps/api/dev/deployment-check.mjs':
     case 'apps/api/dev/deployment-check/transfers.mjs':
     case 'apps/api/vite.config.ts':
+    case 'apps/api/src/features/ai/module.ts':
     case 'apps/api/src/features/proposals/service.ts':
     case 'apps/api/src/features/roles/agent.ts':
     case 'apps/api/src/infra/audit.layer.ts':
     case 'apps/api/src/shared/agent-query.ts':
     case 'apps/api/src/shared/principal-loader.ts':
+    case 'apps/admin/src/app/modules/context-engine.absent.ts':
+    case 'apps/admin/src/app/modules/context-engine.installed.ts':
+    case 'apps/admin/src/app/modules/module-fallbacks.test.ts':
     case 'apps/admin/src/app/modules/exports.installed.ts':
+    case 'apps/admin/src/components/ui/empty.tsx':
     case 'apps/admin/src/features/settings/two-factor-dialogs.tsx':
     case 'scripts/deploy/manage.mjs':
     case 'scripts/deploy/storage/init.mjs':
     case 'scripts/deploy/bundle.mjs':
     case 'scripts/deploy/verify.mjs':
     case 'scripts/docker/smoke-api.ts':
-    case 'scripts/template/initial-guards.sql':
+    case 'libs/db/src/generate-baseline.ts':
+    case 'libs/db/src/sql/initial-guards.sql':
     case 'scripts/verify/test-impact.ts':
     case 'scripts/verify/verify.ts':
       return Buffer.from(
@@ -106,6 +134,14 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
             (_match, id, body) => (selected.has(id) ? body : ''),
           ),
       )
+    case 'libs/db/package.json': {
+      const pkg = JSON.parse(content.toString('utf8'))
+      if (!selected.has('context-engine')) {
+        delete pkg.scripts['db:context:bind']
+        delete pkg.scripts['db:context:vectors']
+      }
+      return Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
+    }
     case 'libs/csv/package.json': {
       const pkg = JSON.parse(content.toString('utf8'))
       delete pkg.scripts.bench
@@ -161,7 +197,6 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
         delete pkg.scripts['build:transfers']
         delete pkg.scripts['test:transfers']
       }
-      delete pkg.scripts['trial:pg']
       delete pkg.scripts.template
       delete pkg.scripts['template:check']
       delete pkg.scripts['test:scope']

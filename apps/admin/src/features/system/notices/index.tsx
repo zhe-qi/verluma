@@ -16,6 +16,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
+import type { SavedForm } from '@/config/ai-form'
 import { useLinkedDetailDrawer } from '@/hooks/use-linked-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -49,7 +50,11 @@ import {
 } from '@verluma/contract'
 
 import { NoticeDetailDrawer } from './notice-detail-drawer'
-import { NoticeFormDialog, type NoticeDraftEdit } from './notice-form-dialog'
+import {
+  NoticeFormDialog,
+  type NoticeDraftEdit,
+  type NoticeDraftSubmission,
+} from './notice-form-dialog'
 import {
   NOTICE_STATUS_META,
   NOTICE_TARGET_SCOPE_META,
@@ -152,22 +157,24 @@ export function NoticesPage() {
     setEditingId(undefined)
     setFormOpen(true)
   })
-  const aiForm = useAiFormRun('/system/notices', {
-    required: ['notice:read', 'notice:write'],
-    blocked,
-    prepare: async (fields) => {
-      const draft = draftFields.safeParse(fields)
-      if (!draft.success) {
-        return
-      }
-      await import('@/components/rich-text/rich-text-editor')
-      return () => {
-        setPrefill(draft.data)
-        openCreateDialog()
-        return true
-      }
-    },
-  })
+  const [ending, setEnding] = useState(false)
+  const aiForm: { finish: (saved?: SavedForm) => void; notice?: NoticeDraftSubmission } =
+    useAiFormRun('/system/notices', {
+      required: ['notice:read', 'notice:write'],
+      blocked,
+      prepare: async (fields) => {
+        const draft = draftFields.safeParse(fields)
+        if (!draft.success) {
+          return
+        }
+        await import('@/components/rich-text/rich-text-editor')
+        return () => {
+          setPrefill(draft.data)
+          openCreateDialog()
+          return true
+        }
+      },
+    })
   // 从详情直接进入编辑时复用同一次查询。编辑期间禁止后台刷新覆盖尚未提交的正文。
   const noticeId = formOpen ? editingId : detailDrawer.id
   const detail = useQuery({
@@ -442,9 +449,61 @@ export function NoticesPage() {
   const isActionPending =
     publishMutation.isPending || revokeMutation.isPending || removeMutation.isPending
   const confirmMeta = pendingAction ? CONFIRM_META[pendingAction.kind] : null
+  const submission = aiForm.notice
 
   return (
     <>
+      {submission?.review && !formOpen && canUseAi && (
+        <section
+          className="max-h-[65dvh] space-y-3 overflow-y-auto rounded-md border p-4 text-sm"
+          aria-label={m.notices_reference_review()}
+        >
+          <h2 className="font-medium">{m.notices_reference_review()}</h2>
+          <p>{m.dicts_reference_hint()}</p>
+          {submission.review.evidence}
+          <Button type="button" variant="outline" onClick={submission.review.cancel}>
+            {m.common_cancel()}
+          </Button>
+        </section>
+      )}
+      {submission?.pending && !formOpen && canUseAi && (
+        <Can permission={['notice:read', 'notice:write']} mode="all">
+          <div className="flex flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
+            <p role="status" className="min-w-0 flex-1 basis-60">
+              {submission.checking ? m.ai_receipt_resume() : m.notices_receipt_pending()}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={submission.checking}
+              onClick={submission.check}
+            >
+              {m.notices_receipt_check()}
+            </Button>
+            {submission.checked && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submission.checking}
+                onClick={() => setEnding(true)}
+              >
+                {m.ai_receipt_close()}
+              </Button>
+            )}
+            <ConfirmDialog
+              open={ending && submission.checked}
+              onOpenChange={setEnding}
+              title={m.ai_receipt_close()}
+              desc={m.ai_receipt_close_check()}
+              confirmText={m.ai_receipt_close_confirm()}
+              handleConfirm={() => {
+                setEnding(false)
+                submission.close()
+              }}
+            />
+          </div>
+        </Can>
+      )}
       <ListPageShell
         emptyIllustration="mail"
         onClearSearch={
@@ -547,6 +606,7 @@ export function NoticesPage() {
           allowPublishNow={canPublish && !approvalRequired}
           open={formOpen}
           prefill={prefill}
+          submission={submission}
           handoff={handoff}
           onOpenChange={(open, saved) => {
             setFormOpen(open)

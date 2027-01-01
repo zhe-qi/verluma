@@ -29,15 +29,19 @@ import {
   listComponents,
   chooseLayout,
   layoutClarification,
+  matchesLayoutRequest,
   resumeLayout,
   stageLayout,
   describeLayout,
+  matchesProposalTarget,
+  accessRequestInput,
+  menuRequestInput,
+  statusRequestInput,
   type WorkbenchDraft,
 } from '#features/ai/ai.logic'
 import {
   AI_SNAPSHOT_PROJECTION_VERSION,
   classifyAiBoundaryError,
-  estimateAiTokens,
   type AiStepSummary,
   buildModelContextWindow,
   redactAiFieldsWithStats,
@@ -51,6 +55,7 @@ import {
   allowedActions,
   readAiWorkbench,
   commitAiWorkbench,
+  checkTaskDocuments,
   assertCurrentAiTurn,
   decideAiTool,
   executeAiReadTool,
@@ -59,6 +64,7 @@ import {
   prepareAiContinuation,
   previewAiWriteTool,
   proposeAiWriteTool,
+  proposeCurrentChange,
   recordAiFailedToolExecution,
   recordAiPageReadCredential,
   verifyAiSessionActive,
@@ -67,7 +73,6 @@ import {
   type AiChatTurn,
 } from '#features/ai/service'
 import { workbenchReceipt } from '#features/dashboard/service'
-import { propose } from '#features/proposals/service'
 import { AiService, aiCacheReadUsage, type AiServiceShape } from '#infra/ai/ai.layer'
 import { AiEnvService, type AiEnv } from '#infra/ai/env'
 import type { AuthServiceShape } from '#infra/auth.layer'
@@ -75,6 +80,14 @@ import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
 import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import {
+  matchesDisableSelection,
+  matchesPageForm,
+  matchesWriteTarget,
+  proposalScope,
+  requestedPageAction,
+} from '#shared/ai/task-target'
+import { AiTurnBudget, createTurnBudget, withStepBudget } from '#shared/ai/turn-budget'
 import { authorizeAction } from '#shared/data-scope/access'
 import { AppError, appError, type CapacityUnavailable } from '#shared/errors'
 import type { AppRouterServices } from '#shared/module-manifest'
@@ -160,9 +173,12 @@ function resolveStepUsage(
     typeof value === 'number' && Number.isFinite(value) && value >= 0
   const hasInput = measured(usage.inputTokens)
   const hasOutput = measured(usage.outputTokens)
-  const budget = reserved ?? tokenCount(estimatedInput) + tokenCount(maxOutput)
+  // 未启用日额度时预留量为零，仍需在账本保守计量缺失部分。
+  const budget = reserved || tokenCount(estimatedInput) + tokenCount(maxOutput)
   const stepInput = tokenCount(hasInput ? usage.inputTokens : estimatedInput)
-  const stepOutput = hasOutput ? tokenCount(usage.outputTokens) : Math.max(0, budget - stepInput)
+  const stepOutput = hasOutput
+    ? tokenCount(usage.outputTokens)
+    : Math.max(tokenCount(maxOutput), budget - stepInput)
   return { hasInput, hasOutput, stepInput, stepOutput, stepEstimated: !hasInput || !hasOutput }
 }
 
@@ -178,6 +194,7 @@ function toolRounds(
   calls: ReadonlyMap<string, ExecutedRead>,
   recoverableErrors: ReadonlyMap<string, AiActionableToolError>,
   pageSources: ReadonlyMap<string, string>,
+  requireEvidence: boolean,
 ) {
   const groups: AiContextGroup[] = []
   for (const [index, message] of messages.entries()) {
@@ -193,7 +210,8 @@ function toolRounds(
     const outputs: AiToolResult[] = []
     const sourceIds: string[] = []
     for (const part of message.content) {
-      if (part.type === 'text' || part.type === 'reasoning') {
+      // 后续步骤只接收已执行的工具、受控参数和实际投影，不能拿模型先前的猜测当证据。
+      if (!requireEvidence && (part.type === 'text' || part.type === 'reasoning')) {
         assistant.push({ type: part.type, text: part.text })
       }
       if (part.type !== 'tool-call') {
@@ -297,13 +315,14 @@ function streamTurn(
   signal: AbortSignal,
   context: Context.Context<StreamContext>,
   lifecycle: StreamLifecycle,
-  continuation = false,
+  continuation?: string,
 ) {
   const run = Effect.runPromiseWith(context)
   const registry = Context.get(context, AiCapabilityRegistry)
   const resultSources = new Set<string>()
   const calls = new Map<string, ExecutedRead>()
   const { wide, env } = lifecycle
+  const budget = createTurnBudget(env.AI_STREAM_TIMEOUT_MS, env.AI_MAX_STEPS)
   const toolPromises = new Map<string, Promise<AiToolExecutionOutput | null>>()
   const staged = new Set<string>()
   const recoverableErrors = new Map<string, AiActionableToolError>()
@@ -315,7 +334,11 @@ function streamTurn(
       const session = { conversationId: id, title, status }
       writer.write({ type: 'data-session', data: session, transient: true })
     }
+    let cancelled = false
     async function consumePending() {
+      if (cancelled) {
+        return true
+      }
       if (!turn.reply) {
         return true
       }
@@ -371,7 +394,8 @@ function streamTurn(
         writer.write({ type: 'error', errorText: providerErrorMessage })
       }
     }
-    const handoffState = { requested: false, truncated: false }
+    const handoffState = { requested: false, truncated: false, verifyAnswer: false }
+    const verificationRequests = new Set<string>()
     let pageReadCount = 0
     let redactHits = 0
     let guardStop = false
@@ -380,7 +404,7 @@ function streamTurn(
     let stepIndex = 0
     let stepStart = performance.now()
     // 已开始与已回调 onStepEnd 的步数：中断或供应商错误时差值为未结算步，收尾需按估算补记。
-    const stepSettlement = { started: 0, settled: 0 }
+    const stepUsageCount = { started: 0, reported: 0 }
     const stepReserves = new Map<number, number>()
     let usageEstimated = false
     const elapsed = () => Math.max(0, Math.round(performance.now() - stepStart))
@@ -449,8 +473,40 @@ function streamTurn(
       return error
     }
 
-    const output = createTurnOutput(writer, turn)
+    const verifiedTools = new Set(
+      turn.definitions.flatMap(({ name }) =>
+        registry.getReadTool(name)?.finalAnswer || name === 'getNoticeStatus' ? [name] : [],
+      ),
+    )
+    const businessChecks = [
+      ...(turn.checkMenu ? ['diagnoseMenuAccess'] : []),
+      ...(turn.checkAccess ? ['diagnoseUserAccess'] : []),
+      ...(turn.checkExport ? ['getExportStatus'] : []),
+      ...(turn.checkNotice ? ['getNoticeStatus'] : []),
+    ]
+    const verifyBusiness = businessChecks.length > 0
+    const output = createTurnOutput(
+      writer,
+      turn,
+      [...verifiedTools].some((name) => name !== 'getNoticeStatus') ||
+        verifyBusiness ||
+        turn.checkDocuments,
+      turn.needsReceipt,
+    )
     const { handoff, sendToolOutput } = output
+    async function blockedAction() {
+      const restriction = turn.restriction ?? '本轮仅回答，未发出操作指令。'
+      if (!turn.checkDocuments || verificationRequests.has('queryDocuments')) {
+        return restriction
+      }
+      const status = await run(
+        withCurrentAiAuthority(
+          checkTaskDocuments(turn, budget.remainingMs()).pipe(withStepBudget(budget)),
+        ),
+        { signal },
+      )
+      return status + restriction
+    }
     async function clarify(goal: ClarificationGoal) {
       if (!turn.pageBinding || aiActionDisabled('clarification')) {
         return false
@@ -464,9 +520,16 @@ function streamTurn(
     }
 
     async function applyPage(name: string, input: unknown, callId: string) {
-      const plan = planPageNavigation(
+      const requested = requestedPageAction(
+        turn.intent,
         name,
         input,
+        turn.sourcePathname,
+        (path) => registry.getPage(path)?.title,
+      )
+      const plan = planPageNavigation(
+        name,
+        requested,
         {
           ...turn,
           messages:
@@ -489,6 +552,10 @@ function streamTurn(
         handoff('未能应用页面操作。请核对目标页面、筛选条件和范围。')
         return
       }
+      if (!(await consumePending())) {
+        handoff('待答任务已过期，请重新说明目标。')
+        return
+      }
 
       handoff(
         await confirmPageNavigation(plan, {
@@ -505,11 +572,62 @@ function streamTurn(
       )
     }
     let finishReason: ReturnType<typeof storedFinishReason> | 'aborted' = 'error'
+    // 与 SDK 工具走同一授权、审计和投影链。补齐明确目标的只读核验，无需再次请求模型。
+    async function readTool(name: string, input: unknown, callId: string, combined: AbortSignal) {
+      const execution = await run(
+        withCurrentAiAuthority(
+          Effect.andThen(assertCurrentAiTurn(turn), executeAiReadTool(turn, name, input, callId)),
+        ).pipe(Effect.provideService(AiTurnBudget, { intent: turn.intent, budget })),
+        { signal: combined },
+      )
+      if (registry.getReadTool(name)?.currentTurnOnly || verifiedTools.has(name)) {
+        await run(withCurrentAiAuthority(assertCurrentAiTurn(turn)), { signal: combined })
+      }
+      combined.throwIfAborted()
+      calls.set(callId, execution)
+      redactHits += execution.redactHits
+      return { kind: 'card' as const, card: execution.card }
+    }
+    async function completeChecks() {
+      const actorId = Context.get(context, CurrentActor).id
+      const required = [...businessChecks]
+      if (turn.checkDocuments) {
+        required.unshift('queryDocuments')
+      }
+      for (const name of required) {
+        if (verificationRequests.has(name) || !verifiedTools.has(name)) {
+          continue
+        }
+        const args =
+          name === 'queryDocuments'
+            ? { query: turn.intent }
+            : name === 'diagnoseMenuAccess'
+              ? menuRequestInput(turn.intent, actorId)
+              : name === 'diagnoseUserAccess'
+                ? accessRequestInput(turn.intent, actorId)
+                : statusRequestInput(turn.intent, name)
+        if (!args || !budget.takeTool()) {
+          continue
+        }
+        const callId = randomUUID()
+        verificationRequests.add(name)
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- 前一项核验与后续查询共享截止时间。
+          sendToolOutput(name, callId, await readTool(name, args, callId, signal))
+        } catch (error) {
+          signal.throwIfAborted()
+          // oxlint-disable-next-line no-await-in-loop -- 失败只记一次，不能重试同一工具。
+          const failure = await recordToolFailure(name, callId, args, error, signal)
+          sendToolOutput(name, callId, { kind: 'recoverable_error', error: failure })
+        }
+      }
+    }
     let inputTokens = 0
     let outputTokens = 0
     let contextUsedTokens: number | undefined
     let cacheReadTokens: number | undefined
     async function generateResponse(firstWindow: NonNullable<typeof initial>) {
+      let documentsStarted = false
       const tools = buildAiTools(
         registry,
         turn.definitions,
@@ -518,6 +636,17 @@ function streamTurn(
           const existing = toolPromises.get(callId)
           if (existing) {
             return existing
+          }
+          // 资料入口固定使用本轮原问。相同或改写的重复调用都不能另领预算。
+          if (name === 'queryDocuments' && documentsStarted) {
+            return Promise.resolve(null)
+          }
+          if (name === 'queryDocuments') {
+            documentsStarted = true
+          }
+          if (!budget.takeTool()) {
+            guardStop = true
+            return Promise.resolve(null)
           }
           const combined = toolSignal ? AbortSignal.any([signal, toolSignal]) : signal
           const task = async (): Promise<AiToolExecutionOutput | null> => {
@@ -530,13 +659,7 @@ function streamTurn(
                 staged.add(callId)
                 return null
               }
-              const execution = await run(
-                withCurrentAiAuthority(executeAiReadTool(turn, name, input, callId)),
-                { signal: combined },
-              )
-              calls.set(callId, execution)
-              redactHits += execution.redactHits
-              return { kind: 'card', card: execution.card }
+              return await readTool(name, input, callId, combined)
             } catch (failure) {
               return {
                 kind: 'recoverable_error',
@@ -569,7 +692,7 @@ function streamTurn(
           if (!target.success) {
             return failedPageRead(target.error)
           }
-          if (pageReadCount >= 4) {
+          if (pageReadCount >= 4 || !budget.takeTool()) {
             return { status: 'unavailable' }
           }
           pageReadCount++
@@ -627,7 +750,7 @@ function streamTurn(
           const result = layoutQueue.then(async (): Promise<AiJson> => {
             try {
               combined.throwIfAborted()
-              if (layoutCalls.has(callId)) {
+              if (!budget.takeTool() || layoutCalls.has(callId)) {
                 throw appError('VALIDATION_ERROR')
               }
               layoutCalls.add(callId)
@@ -646,7 +769,17 @@ function streamTurn(
                 ).value
               }
               layout.editing = true
-              if (!layout.draft || !layout.proof || layout.question) {
+              if (
+                !layout.draft ||
+                !layout.proof ||
+                layout.question ||
+                !matchesLayoutRequest(
+                  turn.intent,
+                  input,
+                  layout.draft.definition,
+                  turn.reply?.type === 'layout',
+                )
+              ) {
                 throw appError('VALIDATION_ERROR')
               }
               const caps: ReadonlySet<string> = await run(
@@ -699,12 +832,18 @@ function streamTurn(
           stepStart = performance.now()
           try {
             await run(
-              withCurrentAiAuthority(stepNumber > 0 ? assertCurrentAiTurn(turn) : Effect.void),
+              withCurrentAiAuthority(continuation ? Effect.void : assertCurrentAiTurn(turn)),
               {
                 signal,
               },
             )
-            const followups = toolRounds(responseMessages, calls, recoverableErrors, pageSources)
+            const followups = toolRounds(
+              responseMessages,
+              calls,
+              recoverableErrors,
+              pageSources,
+              turn.needsReceipt || verifyBusiness || turn.checkDocuments || !!turn.navigationTaskId,
+            )
             const window =
               stepNumber === 0
                 ? firstWindow
@@ -728,7 +867,7 @@ function streamTurn(
               { signal },
             )
             stepReserves.set(stepNumber, reserved)
-            stepSettlement.started += 1
+            stepUsageCount.started += 1
             windowStats = window.windowStats
             for (const id of window.sourceIds) {
               resultSources.add(id)
@@ -798,13 +937,19 @@ function streamTurn(
               ? undefined
               : first
           handoffState.requested ||= Boolean(action) || layout.editing
-          guardStop =
+          for (const { toolName } of toolCalls) {
+            if (verifiedTools.has(toolName)) {
+              verificationRequests.add(toolName)
+            }
+          }
+          handoffState.verifyAnswer = verificationRequests.size > 0
+          guardStop ||=
             Boolean(action) ||
             // 新协议由服务端直接说明样本不足。旧端保留带样本数与总数的只读工具结果。
             (turn.navigationTaskId !== undefined && handoffState.truncated) ||
             (layout.editing &&
               (layout.failed || !!layout.question || layout.draft?.complete === true)) ||
-            toolCalls.some(({ toolCallId }) => calls.get(toolCallId)?.finalAnswer !== undefined)
+            handoffState.verifyAnswer
           const errors = new Set(
             content.flatMap((part) =>
               part.type === 'tool-error' ||
@@ -838,13 +983,15 @@ function streamTurn(
               ms: elapsed(),
             }
           }
-          stepSettlement.settled += 1
+          stepUsageCount.reported += 1
           inputTokens += stepInput
           outputTokens += stepOutput
           const settledExit = await Effect.runPromiseExitWith(context)(
             turn.quota.settleStep(stepNumber, stepInput + stepOutput),
           )
           if (Exit.isFailure(settledExit)) {
+            guardStop = true
+            layout.failed = true
             recordBoundary(wide, Cause.squash(settledExit.cause), 'prepare')
           }
           // 多步工具调用会反复计入历史输入，上下文只取最后一步。
@@ -854,6 +1001,11 @@ function streamTurn(
             cacheReadTokens = (cacheReadTokens ?? 0) + hit
           }
           finishReason = storedFinishReason(reason)
+          if (continuation) {
+            // 审批已经独立提交。续写不能发起其他操作，也不能改变已核定的业务结论。
+            guardStop = true
+            return
+          }
           // SDK 可在供应商仍输出同一步的后续调用时启动 execute。所有页面动作和写卡均延迟到整步结算后。
           if (!action) {
             if (
@@ -878,6 +1030,7 @@ function streamTurn(
           }
           if (
             layout.editing ||
+            (!isAiWriteTool(registry, action.toolName) && !budget.takeTool()) ||
             aiActionDisabled(action.toolName) ||
             action.providerExecuted ||
             action.invalid ||
@@ -894,7 +1047,8 @@ function streamTurn(
             if (!signal.aborted && !layout.editing) {
               handoff(
                 turn.answerOnly
-                  ? '本轮仅回答，未发出操作指令。'
+                  ? (await blockedAction()) +
+                      (action.toolName === 'proposeChange' ? '未创建提案。' : '')
                   : '本次操作未通过核验，请单独说明要执行的动作。',
               )
             }
@@ -912,16 +1066,34 @@ function streamTurn(
             return
           }
           const { toolName, toolCallId, input } = action
+          // 在消费原澄清指针前核对完整操作。错误的建议不能创建新卡或冒领上一次预填。
+          if (
+            (isAiWriteTool(registry, toolName) &&
+              !matchesWriteTarget(toolName, input, turn.intent)) ||
+            (toolName === FORM_TOOL &&
+              !matchesPageForm(
+                turn.intent,
+                turn.formTask?.pathname,
+                input,
+                turn.reply?.type === 'form',
+                turn.formSource,
+              )) ||
+            (toolName === 'cancelClarification' && !turn.cancelPending) ||
+            (toolName === DISABLE_SELECTION_TOOL && !matchesDisableSelection(turn.intent))
+          ) {
+            handoff('未能核对本轮的操作对象或字段，未发起操作。请明确说明操作和完整目标。')
+            return
+          }
+          if (toolName === OPEN_PAGE || toolName === APPLY_FILTERS) {
+            await applyPage(toolName, input, toolCallId)
+            return
+          }
           if (!(await consumePending())) {
             handoff('待答任务已过期，请重新说明目标。')
             return
           }
           if (toolName === 'cancelClarification') {
             handoff('已取消上次待确认的操作。')
-            return
-          }
-          if (toolName === OPEN_PAGE || toolName === APPLY_FILTERS) {
-            await applyPage(toolName, input, toolCallId)
             return
           }
           if (isAiWriteTool(registry, toolName)) {
@@ -933,6 +1105,7 @@ function streamTurn(
                 { signal },
               )
               sendToolOutput(toolName, toolCallId, { kind: 'card', card })
+              handoff('请核对待审批的操作，尚未执行。')
             } catch (failure) {
               const error = await recordToolFailure(toolName, toolCallId, input, failure, signal)
               sendToolOutput(toolName, toolCallId, { kind: 'recoverable_error', error })
@@ -945,33 +1118,26 @@ function streamTurn(
               .strictObject({ change: ProposedChangeSchema })
               .safeParse(proposal.input).data?.change
             const request = turn.proposalRequest
-            const requestedIds = new Set(turn.suppliedIds)
             if (
               !request ||
               !change ||
-              (change.kind === 'disable' &&
-                (!turn.approvals ||
-                  requestedIds.size !== change.ids.length ||
-                  !change.ids.every((id) => requestedIds.has(id.toLowerCase()))))
+              request.forbidden?.includes(proposalScope(change)) ||
+              !matchesProposalTarget(change, request.intent, turn.suppliedIds, turn.approvals)
             ) {
-              reportGenerationFailure()
+              handoff('未能核对本轮的操作对象或范围，未创建提案。请明确说明操作和完整目标。')
               return
             }
-            const handoff = await run(
-              withCurrentAiAuthority(
-                propose(change, {
-                  source: 'embedded',
-                  callId: proposal.toolCallId,
-                  key: request.key,
-                }),
-              ),
+            const receipt = await run(
+              withCurrentAiAuthority(proposeCurrentChange(turn, change, proposal.toolCallId)),
               { signal },
             )
             signal.throwIfAborted()
-            writer.write({ type: 'data-proposal', data: { id: handoff.id }, transient: true })
+            writer.write({ type: 'data-proposal', data: { id: receipt.id }, transient: true })
             output.sendText(
               'proposal-handoff',
-              '已提出变更，尚未执行。请在管理台「受控操作」核对差异和处理进度。',
+              receipt.state === 'pending'
+                ? '已提出变更，尚未执行。请在管理台「受控操作」核对差异和处理进度。'
+                : '已定位原操作回执，请在管理台「受控操作」核对处理进度。未重复提交。',
             )
             return
           }
@@ -979,7 +1145,7 @@ function streamTurn(
           if (pageRunTools.has(toolName)) {
             const selecting = request.toolName === USER_SELECTION_TOOL
             const usage = {
-              modelCalls: stepSettlement.started,
+              modelCalls: stepUsageCount.started,
               tokens: inputTokens + outputTokens,
               estimated: usageEstimated,
             }
@@ -1003,10 +1169,25 @@ function streamTurn(
                 return
               }
               const page = await run(
-                withCurrentAiAuthority(startFormRun(turn.formTask, request.input)),
+                withCurrentAiAuthority(
+                  startFormRun(turn.formTask, request.input, turn.chatSource, {
+                    budgetMs: Math.min(5000, budget.remainingMs()),
+                  }),
+                ).pipe(
+                  withStepBudget(budget),
+                  Effect.catch((error) =>
+                    turn.formTask?.requireReference && error.code === 'CONFLICT'
+                      ? Effect.succeed(null)
+                      : Effect.fail(error),
+                  ),
+                ),
                 { signal },
               )
               signal.throwIfAborted()
+              if (!page) {
+                handoff('无法核实最新公告规范或任务状态，未预填或保存。请核对资料及目标后重试。')
+                return
+              }
               writer.write({ type: 'data-form-run', data: page, transient: true })
               handoff('已请求原页面预填，尚未保存。请在表单核对后决定是否保存。')
               return
@@ -1067,11 +1248,33 @@ function streamTurn(
             }
             break
           default:
-            output.forward(chunk)
+            if (
+              !continuation ||
+              chunk.type === 'start' ||
+              chunk.type === 'start-step' ||
+              chunk.type === 'finish-step'
+            ) {
+              output.forward(chunk)
+            }
         }
       }
-      if (!handoffState.requested && !signal.aborted && !report.failed) {
-        output.flush(handoffState.truncated, continuation)
+      if (continuation && !signal.aborted && !report.failed) {
+        output.flush(false, continuation)
+      } else if (
+        !handoffState.requested &&
+        !handoffState.verifyAnswer &&
+        !signal.aborted &&
+        !report.failed
+      ) {
+        if (budget.usage.denied && !turn.checkDocuments && !verifyBusiness) {
+          handoff('本轮工具额度或执行时间已用完，请缩小范围后重试。')
+        } else if (verifyBusiness || (turn.checkDocuments && !turn.needsReceipt)) {
+          handoffState.verifyAnswer = true
+        } else if (turn.restriction && turn.needsReceipt) {
+          handoff(await blockedAction())
+        } else {
+          output.flush(handoffState.truncated)
+        }
       }
     }
     try {
@@ -1079,10 +1282,18 @@ function streamTurn(
         throw new Error('AI 上下文预算不足')
       }
       signal.throwIfAborted()
-      if (turn.reply?.type === 'expired') {
+      if (turn.repeatedApproval) {
+        handoff('请核对原审批记录，本轮未重复发起。如需另行办理，请明确开始新任务。')
+        finishReason = 'stop'
+      } else if (turn.reply?.type === 'expired') {
         handoff('没有匹配的待答任务，或页面已发生变化。请重新说明目标和条件。')
         finishReason = 'stop'
       } else {
+        // 改口已经在写入用户消息的事务内作废待答指针。
+        if (turn.cancelPending) {
+          cancelled = true
+          writer.write({ type: 'data-clarification-cleared', data: {}, transient: true })
+        }
         await generateResponse(initial)
       }
       if (layout.editing && !signal.aborted && !report.failed) {
@@ -1136,7 +1347,7 @@ function streamTurn(
               handoff(
                 error instanceof AppError && error.status === 409
                   ? '当前工作台已变更，本次未保存。请查看最新版本后再修改。'
-                  : '工作台未保存，请核对组件、权限或稍后重试。',
+                  : '工作台保存结果尚未核实。请先查看版本记录，暂勿重复提交。',
               )
               finishReason = 'error'
             }
@@ -1152,12 +1363,45 @@ function streamTurn(
         }
       }
       // 工具卡先到达，再发出经业务规则核定的结论。只在成功完成时发送，避免错误时续写。
-      const answers = [...calls.values()].flatMap(({ finalAnswer }) =>
-        finalAnswer ? [finalAnswer] : [],
-      )
-      if (answers.length && !signal.aborted && !report.failed) {
-        await run(withCurrentAiAuthority(Effect.void), { signal })
-        output.sendText('verified-answer', answers.join('\n\n'))
+      if (
+        handoffState.verifyAnswer &&
+        !handoffState.requested &&
+        !signal.aborted &&
+        !report.failed
+      ) {
+        // 补齐资料及明确的业务查询。模型传错目标时保留失败，不能自行更换主体。
+        if (turn.checkDocuments || verificationRequests.has('queryDocuments')) {
+          await completeChecks()
+        }
+        await run(withCurrentAiAuthority(assertCurrentAiTurn(turn)), { signal })
+        const answers = [...calls.values()].flatMap(({ finalAnswer }) =>
+          finalAnswer ? [finalAnswer] : [],
+        )
+        const unavailable = turn.checkAccess
+          ? '本轮未能取得可核实的结论，请明确成员、目标记录和操作，并检查当前权限。'
+          : turn.checkExport
+            ? '本轮未能取得可核实的结论，请明确要核实的导出任务 ID，并检查当前权限。'
+            : turn.checkMenu || verificationRequests.has('diagnoseMenuAccess')
+              ? '本轮未能取得可核实的结论，请明确要核实的成员和菜单，并检查当前权限。'
+              : turn.checkNotice || verificationRequests.has('getNoticeStatus')
+                ? '本轮未能取得可核实的结论，请明确要核实的公告 ID，并检查当前权限。'
+                : '本轮未能取得可核实的结论，请检查查询目标和当前权限。'
+        const missing = (name: string) =>
+          ![...calls.values()].some(
+            ({ part, finalAnswer }) => part.type === 'tool-' + name && finalAnswer,
+          )
+        const missingDocuments = turn.checkDocuments && missing('queryDocuments')
+        output.sendText(
+          'verified-answer',
+          [
+            [...new Set(answers)].join('\n\n'),
+            missingDocuments && '本轮未能核实资料，请检查资料范围、读取权限及可用额度。',
+            ((!answers.length && !missingDocuments) || businessChecks.some(missing)) && unavailable,
+            turn.restriction,
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        )
       }
     } catch (error) {
       if (!signal.aborted) {
@@ -1180,10 +1424,10 @@ function streamTurn(
       }
       const content = output.content()
       const stored: AiJson[] = [...content, ...[...calls.values()].map(({ part }) => part)]
-      if (stepSettlement.started > stepSettlement.settled) {
-        // 中断或供应商错误不会回调 onStepEnd：按本轮预测输入与已流出内容保守补记，避免整步零计费。
+      if (stepUsageCount.started > stepUsageCount.reported) {
+        // 供应商未完成计量。按当前未结算步骤的完整预留处理，不能用已展示正文推算生成用量。
         const fallbackIn = tokenCount(windowStats.estInput)
-        const fallbackOut = estimateAiTokens(content)
+        const fallbackOut = tokenCount(turn.model.maxOutputTokens)
         inputTokens += fallbackIn
         outputTokens += fallbackOut
         usageEstimated = true
@@ -1230,6 +1474,7 @@ function streamTurn(
       wide?.addFields({
         aiStop,
         aiContext: windowStats,
+        aiToolUsage: budget.usage,
         aiReplay: turn.replayStats,
         ...(env.NODE_ENV !== 'production' && {
           aiDevMeta: {
@@ -1367,7 +1612,9 @@ function streamDecision(
           return
         }
         merged = true
-        writer.merge(streamTurn(prepared.value, ai, signal, context, lifecycle, true))
+        writer.merge(
+          streamTurn(prepared.value, ai, signal, context, lifecycle, prepared.value.receiptAnswer),
+        )
       } finally {
         if (!merged) {
           lifecycle.onStreamDone?.()

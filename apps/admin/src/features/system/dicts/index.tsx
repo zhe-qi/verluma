@@ -50,6 +50,7 @@ import {
   CreateDictTypeInputSchema,
   RecordStatusSchema,
   isPresetDict,
+  type CreateDictTypeInput,
   type DictItem,
   type DictType,
 } from '@verluma/contract'
@@ -212,7 +213,7 @@ export function DictsPage() {
   }
 
   const saveDictMutation = useMutation({
-    mutationFn: (values: z.infer<typeof dictFormSchema>) => {
+    mutationFn: async (values: z.infer<typeof dictFormSchema>) => {
       if (editingDict) {
         return orpcClient.dicts.update({
           id: editingDict.id,
@@ -223,14 +224,21 @@ export function DictsPage() {
           sortOrder: values.sortOrder,
         })
       }
-      return orpcClient.dicts.create({
+      const input = {
         code: values.code,
         name: values.name,
         description: values.description || null,
         isPublic: values.isPublic,
         sortOrder: values.sortOrder,
         status: values.status,
-      })
+      }
+      const begin: (
+        code: string,
+        input: CreateDictTypeInput,
+      ) => Promise<{ operationId: string; runId?: string } | undefined> | undefined =
+        dictRun.beginSave
+      const binding = await begin(values.code, input)
+      return orpcClient.dicts.create({ ...input, ...binding })
     },
     onSuccess: (saved) => {
       toast.success(editingDict ? m.dicts_type_updated() : m.dicts_type_created())
@@ -241,6 +249,11 @@ export function DictsPage() {
       }
       void queryClient.invalidateQueries({ queryKey: orpc.dicts.list.key() })
       invalidateDict(saved.code)
+    },
+    onError: (error) => {
+      if (!editingDict) {
+        dictRun.failSave(error)
+      }
     },
   })
 
@@ -475,8 +488,9 @@ export function DictsPage() {
           dictRun.finishDraft()
           closeEditor()
         }}
-        onCreateAnother={editingDict ? undefined : openCreateDialog}
+        onCreateAnother={editingDict || dictRun.lockCode ? undefined : openCreateDialog}
       >
+        {!editingDict && dictRun.notice}
         <FormField
           form={dictForm}
           name="code"
@@ -486,7 +500,7 @@ export function DictsPage() {
               <FormControl>
                 <Input
                   placeholder={m.dicts_code_placeholder()}
-                  disabled={Boolean(editingDict)}
+                  disabled={Boolean(editingDict) || dictRun.lockCode}
                   value={field.state.value}
                   onChange={(e) => field.handleChange(e.target.value)}
                   onBlur={field.handleBlur}

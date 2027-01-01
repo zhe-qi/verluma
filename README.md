@@ -72,7 +72,6 @@ pnpm verify apps/api/src/features/users/repo.ts --explain --json
 | 定位实现     | [context](scripts/context/context.ts) 关联[页面](apps/admin/src/features/system/users)、[契约](libs/contract/src/domains/users)、权限点、测试和 [Agent Skills](.agents/skills)。本地 TypeScript MCP 支持跨文件引用查询与重命名预览。 |
 | 约束依赖     | 如果助手在 `service.ts` 直接导入 Drizzle，[no-sql-in-service](scripts/oxlint-verluma-plugin.mjs) 会报错。服务层负责业务编排，查询留在 `repo.ts`。                                                                                    |
 | 确定回归范围 | [verify](scripts/verify/verify.ts) 为该文件选取用户模块测试，还会在安装部门模块时纳入部门权限、并发修改和查询开销等用例。                                                                                                            |
-| 验收行为     | 运行 `pnpm agent:eval --task filter` 可查看这道评测题的验收条件，涵盖三种筛选状态、分页重置，以及列表与总数的数据范围一致性。                                                                                                        |
 
 `--explain` 只生成计划。实际修改后，运行 `pnpm verify --changed --json` 查看执行结果、失败步骤、跳过项和复跑命令。新增的业务条件仍需相应的测试断言。
 
@@ -85,8 +84,6 @@ Verluma 按业务领域组织代码，在领域内部区分纯业务逻辑、服
 - **模块装配**　核心通过生成的注册表接入可选模块。`pnpm gen:check` 检查注册表是否同步，模板测试生成临时工程，覆盖模块裁剪后的组合。
 
 <!-- template:start -->
-
-[编码助手评测工具](scripts/agent/eval.ts)还支持比较模型或 Skills 变更前后的首次无干预通过率、尝试次数和遗漏项。评测基于提交的执行记录，工具本身不调用模型。
 
 派生项目通过 `verluma.lock` 记录模板基线和模块选择。业务代码独立演进后，仍可[逐项比较和采纳上游修复](#选择性采纳上游修复)。
 
@@ -142,7 +139,7 @@ pnpm dev:all
 
 用户导入和业务导出支持 CSV 与 Excel（`.xlsx`）。导入先下载模板，预检后确认通过行。导出在任务中心下载，全量用户导出可能需要审批。查看[格式与操作步骤](https://zheqi.mom/docs/files-and-async#导入与导出)。
 
-> **可选模块：导入导出（`exports` / `imports`）**　完整开发环境配置文件预算后，启动时自动复用本地产物或下载并校验预编译包。下载失败时自动尝试源码构建，此时需要 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。也可手动运行 `pnpm build:transfers`。API 与 Worker 使用同一份 `VERLUMA_TRANSFER_BUDGET`，本地示例在 `.env.example`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
+> **可选模块：导入导出（`exports` / `imports`）**　完整开发环境配置文件预算后，启动时自动复用本地产物或下载并校验预编译包。下载失败时自动尝试源码构建，此时需要 Go 1.27.5 和 Rust 1.92.0，运行 `rustup target add wasm32-unknown-unknown --toolchain 1.92.0`。也可手动运行 `pnpm build:transfers`。API 与 Worker 使用同一份 `transfers.budget`，本地示例在 `apps/api/config/runtime.example.json`。未配置预算时不受理新文件任务。上线前须在目标硬件上核实[容量与恢复](docs/testing.md#本地导出-smoke已安装导出模块)。
 
 <!-- endmodule -->
 

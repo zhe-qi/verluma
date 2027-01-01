@@ -48,4 +48,4 @@ TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Ce
 - Preview with `pnpm verify --changed --explain --json`, then execute with `pnpm verify --changed --json`. Without Git history use explicit paths, for example `pnpm verify apps/api/src/features/users/logic.ts`.
 - Inspect `unitResults` for failed, skipped and TODO tests. Use `rerun` to retry a failed step. Run `pnpm verify --scripts` for script types.
 - [Testing](./docs/testing.md) covers optional PostgreSQL, Valkey and workflow tests. Run `pnpm check:ci` before delivery. Browser, Playwright and mutation tests run separately.
-- [Developer workflow](./docs/ai-workflow.md) covers scaffolding, query diagnostics and evaluation reports. `pnpm agent:check` validates project guidance and tooling. `pnpm agent:eval --json` lists coding tasks for independent evaluation.
+- [Developer workflow](./docs/ai-workflow.md) covers scaffolding, query diagnostics and verification plans. `pnpm agent:check` validates project guidance and tooling.

@@ -152,7 +152,7 @@ it.effect.skipIf(!testRedis)('真实 Redis Lua 允许恰好用满、拒绝超额
   budgetBoundary.pipe(Effect.provide(layer)),
 )
 
-it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预留', () =>
+it.effect('结算写入持续失败只归还活跃槽位，保留当日未决用量', () =>
   Effect.gen(function* () {
     const actor = randomUUID()
     const acquire = acquireAiStream(actor, 60_000, 1_000)
@@ -163,7 +163,10 @@ it.effect('结算写入失败时调用 release 仍归还活跃槽位与在途预
     expect((yield* Effect.flip(first.settleStep(0, 100))).code).toBe('INTERNAL_SERVER_ERROR')
     yield* first.release()
     // 释放槽位后可再开一路，且两槽上限依旧生效
-    const third = yield* acquireAiStream(actor, 60_000, 1_000, 1_000)
+    expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 1_000, 901))).code).toBe(
+      'RATE_LIMITED',
+    )
+    const third = yield* acquireAiStream(actor, 60_000, 1_000, 900)
     expect((yield* Effect.flip(acquire)).code).toBe('RATE_LIMITED')
     yield* third.release()
     yield* second.release()
@@ -235,4 +238,17 @@ it.live.skipIf(!pgUrl)('PostgreSQL 日配额预留、幂等结算、补偿和预
 
 it.live.skipIf(!pgUrl)('PostgreSQL 流槽、每分钟滑动窗口与损坏用量均遵守相同边界', () =>
   Effect.andThen(streamBoundary, corruptQuota).pipe(Effect.provide(postgresStateLayer(pgUrl!))),
+)
+
+it.effect('结算响应丢失仍按同一步骤幂等补记一次，未出站取消归还预算', () =>
+  Effect.gen(function* () {
+    const actor = randomUUID()
+    const first = yield* acquireAiStream(actor, 60_000, 100)
+    yield* first.reserveStep(0, 50, 50)
+    yield* first.settleStep(0, 70)
+    yield* first.release()
+    const next = yield* acquireAiStream(actor, 60_000, 100, 30)
+    yield* next.release()
+    expect((yield* Effect.flip(acquireAiStream(actor, 60_000, 100, 31))).code).toBe('RATE_LIMITED')
+  }).pipe(Effect.provide(createQuotaStubRedisLayer({ loseFirstSettlement: true }))),
 )

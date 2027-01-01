@@ -47,7 +47,7 @@ describe('dev:lite 无 Docker 轻量开发基础设施', () => {
     expect(parsed.CAPTCHA_PROVIDER).toBe('stub')
     expect(parsed.HATCHET_PROVIDER).toBe('stub')
     expect(parsed.HATCHET_CLIENT_TOKEN).toBe('')
-    expect(parsed.HATCHET_DASHBOARD_URL).toBe('')
+    expect(parsed).not.toHaveProperty('HATCHET_DASHBOARD_URL')
 
     expect(() => applyLiteEnvDefaults({ NODE_ENV: 'production' })).toThrow(/NODE_ENV=production/)
     expect(() => applyLiteEnvDefaults({ APP_ROLE: 'worker' })).toThrow(/APP_ROLE=worker/)

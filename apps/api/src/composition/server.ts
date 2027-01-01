@@ -66,7 +66,7 @@ function buildServerLayer(
         yield* startAppWorker({ env, runtime, wideEventSink, health })
         yield* Effect.sync(() => {
           process.stdout.write(
-            `\n✓ Verluma Worker 已启动 | env=${env.NODE_ENV} | role=worker | hatchet=${env.HATCHET_PROVIDER}${env.HATCHET_DASHBOARD_URL.length > 0 ? ` | dashboard=${env.HATCHET_DASHBOARD_URL}` : ''}\n\n`,
+            `\n✓ Verluma Worker 已启动 | env=${env.NODE_ENV} | role=worker | hatchet=${env.HATCHET_PROVIDER}\n\n`,
           )
         })
         return
@@ -119,7 +119,7 @@ function buildServerLayer(
           process.stdout.write(`API 文档 ${new URL('/doc', env.APP_PUBLIC_URL).href}\n`)
         }
         if (env.HATCHET_PROVIDER !== 'stub') {
-          process.stdout.write(`Hatchet ${env.HATCHET_DASHBOARD_URL || '已启用'}\n`)
+          process.stdout.write('Hatchet 已启用\n')
         }
       })
     }),

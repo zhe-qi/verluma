@@ -29,6 +29,10 @@ const liveAi = {
 }
 const productionOverrides = {
   NODE_ENV: 'production',
+  DATABASE_URL: 'postgres://runtime:fixture@localhost/fixture',
+  S3_ACCESS_KEY_ID: 'fixture-access',
+  S3_SECRET_ACCESS_KEY: 'fixture-secret',
+  OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
   BETTER_AUTH_SECRET: 'test-auth-'.repeat(5),
   CAPTCHA_PROVIDER: 'cap',
   HATCHET_PROVIDER: 'real',
@@ -37,6 +41,79 @@ const productionOverrides = {
 }
 
 describe('infra/env（启动环境变量校验）', () => {
+  it('仅生产及开启外发的开发环境需要 OTLP 端点', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const key = 'OTEL_EXPORTER_OTLP_ENDPOINT'
+    for (const env of [base, { ...base, NODE_ENV: 'test', DEV_OTLP_ENABLED: 'true' }]) {
+      expect(() => parseEnv({ ...env, [key]: undefined })).not.toThrow()
+    }
+    for (const env of [
+      { ...base, DEV_OTLP_ENABLED: 'true' },
+      { ...base, ...productionOverrides },
+    ]) {
+      for (const value of [undefined, '', 'file:///tmp', 'https://user:secret@collector']) {
+        expect(() => parseEnv({ ...env, [key]: value })).toThrow(/OTEL_EXPORTER_OTLP_ENDPOINT/)
+      }
+    }
+  })
+
+  it('生产拦截本地示例凭证和部署占位值', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const prod = { ...base, ...productionOverrides }
+    for (const key of [
+      'DATABASE_URL',
+      'S3_ACCESS_KEY_ID',
+      'S3_SECRET_ACCESS_KEY',
+      'BETTER_AUTH_SECRET',
+    ]) {
+      expect(() => parseEnv({ ...prod, [key]: base[key] })).toThrow(new RegExp(key))
+    }
+    for (const key of ['S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'HATCHET_CLIENT_TOKEN']) {
+      expect(() => parseEnv({ ...prod, [key]: 'CHANGE_ME' })).toThrow(new RegExp(key))
+    }
+  })
+
+  it('文件凭证仅在解析时注入，冲突、空文件和读取失败只提示变量名', async () => {
+    const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    const dir = await mkdtemp(join(tmpdir(), 'verluma-secret-'))
+    try {
+      const path = join(dir, 'sensitive-path')
+      const key = 'BETTER_AUTH_SECRET'
+      const input = {
+        ...base,
+        ...productionOverrides,
+        [key]: undefined,
+        BETTER_AUTH_SECRET_FILE: path,
+      }
+      expect(() => parseEnv(input)).toThrow(/^BETTER_AUTH_SECRET_FILE(?!.*sensitive-path)/)
+      expect(() => parseEnv({ ...input, BETTER_AUTH_SECRET_FILE: 'relative' })).toThrow(/绝对路径/)
+      await Promise.all(
+        ['', '   ', 'secret\nvalue', 'secret\0value'].map(async (value, i) => {
+          const file = path + i
+          await writeFile(file, value)
+          expect(() => parseEnv({ ...input, BETTER_AUTH_SECRET_FILE: file })).toThrow(
+            /^BETTER_AUTH_SECRET_FILE 必须是非空单行凭证$/,
+          )
+        }),
+      )
+      await writeFile(path, productionOverrides.BETTER_AUTH_SECRET + '\r\n')
+      expect(parseEnv(input).BETTER_AUTH_SECRET).toBe(productionOverrides.BETTER_AUTH_SECRET)
+      expect(input.BETTER_AUTH_SECRET).toBeUndefined()
+      expect(() => parseEnv({ ...input, [key]: 'other' })).toThrow(/重复配置/)
+      await writeFile(path, base.S3_SECRET_ACCESS_KEY!)
+      expect(() =>
+        parseEnv({
+          ...base,
+          ...productionOverrides,
+          S3_SECRET_ACCESS_KEY: undefined,
+          S3_SECRET_ACCESS_KEY_FILE: path,
+        }),
+      ).toThrow(/S3_SECRET_ACCESS_KEY/)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('默认使用 Redis，显式选择 PostgreSQL 后允许省略地址，生产拒绝内嵌引擎', async () => {
     const base = {
       ...parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8')),
@@ -116,8 +193,35 @@ describe('infra/env（启动环境变量校验）', () => {
     }
   })
 
-  it('会话期限拒绝非正值、过长的期限和闲置时间超过绝对期限', async () => {
+  it('开发环境会话期限默认闲置 7 天、最长 30 天，允许显式缩短', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
+    expect(parseEnv(base)).toMatchObject({
+      AUTH_SESSION_IDLE_SECONDS: 604800,
+      AUTH_SESSION_MAX_SECONDS: 2592000,
+    })
+    expect(
+      parseEnv({ ...base, AUTH_SESSION_IDLE_SECONDS: '600', AUTH_SESSION_MAX_SECONDS: '3600' }),
+    ).toMatchObject({
+      AUTH_SESSION_IDLE_SECONDS: 600,
+      AUTH_SESSION_MAX_SECONDS: 3600,
+    })
+    expect(() => parseEnv({ ...base, AUTH_SESSION_IDLE_SECONDS: '604801' })).toThrow(
+      /AUTH_SESSION_IDLE_SECONDS/,
+    )
+    expect(() => parseEnv({ ...base, AUTH_SESSION_MAX_SECONDS: '2592001' })).toThrow(
+      /AUTH_SESSION_MAX_SECONDS/,
+    )
+  })
+
+  it.each(['production', 'test'])('%s 会话期限保留原默认值和限制', async (mode) => {
+    const base = {
+      ...parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8')),
+      ...productionOverrides,
+      NODE_ENV: mode,
+    }
+    expect(() => parseEnv({ ...base, AUTH_SESSION_IDLE_SECONDS: '3601' })).toThrow(
+      /AUTH_SESSION_IDLE_SECONDS/,
+    )
     expect(parseEnv(base)).toMatchObject({
       AUTH_SESSION_IDLE_SECONDS: 900,
       AUTH_SESSION_MAX_SECONDS: 28800,
@@ -203,9 +307,14 @@ describe('infra/env（启动环境变量校验）', () => {
   it('生产环境拒绝人机验证和 Hatchet 的 Stub 配置', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     const prod = { ...base, NODE_ENV: 'production' }
-    expect(() => parseEnv(prod)).toThrow(/CAPTCHA_PROVIDER[\s\S]*HATCHET_PROVIDER/)
+    expect(() => parseEnv(prod)).toThrow(/HATCHET_PROVIDER/)
+    expect(
+      parseEnv({ ...base, ...productionOverrides, CAPTCHA_PROVIDER: undefined }).CAPTCHA_PROVIDER,
+    ).toBe('cap')
     const configured = {
       ...prod,
+      ...productionOverrides,
+      BETTER_AUTH_SECRET: base.BETTER_AUTH_SECRET,
       CAPTCHA_PROVIDER: 'cap',
       HATCHET_PROVIDER: 'real',
       HATCHET_CLIENT_TOKEN: 'test-engine-token',
@@ -236,12 +345,12 @@ describe('infra/env（启动环境变量校验）', () => {
   })
 
   it('.env.example 保留运行必填项、本地迁移连接和已安装文件模块的安全预算', async () => {
-    const { DATABASE_MIGRATE_URL, VERLUMA_TRANSFER_BUDGET, ...runtime } = parseDotEnvFile(
+    const { DATABASE_MIGRATE_URL, VERLUMA_CONFIG_FILE, ...runtime } = parseDotEnvFile(
       await readFile(ENV_EXAMPLE_PATH, 'utf8'),
     )
     expect(DATABASE_MIGRATE_URL).toBeTruthy()
     // 完整预算由文件模块自身的启动与模板测试校验。裁剪后无需该变量。
-    expect(() => JSON.parse(VERLUMA_TRANSFER_BUDGET ?? '{}')).not.toThrow()
+    expect(() => parseEnv({ ...runtime, VERLUMA_CONFIG_FILE })).not.toThrow()
     for (const key of Object.keys(runtime)) {
       const withoutKey = { ...runtime, [key]: undefined }
       expect(() => parseEnv(withoutKey), `${key} 可以从模板省略`).toThrow(new RegExp(key))
@@ -290,12 +399,9 @@ describe('infra/env（启动环境变量校验）', () => {
     expect(() => parseEnv({ ...base, HATCHET_PROVIDER: 'real', HATCHET_CLIENT_TOKEN: '' })).toThrow(
       /HATCHET_CLIENT_TOKEN/,
     )
-    expect(
-      parseEnv({ ...base, HATCHET_DASHBOARD_URL: 'http://localhost:8080' }).HATCHET_DASHBOARD_URL,
-    ).toBe('http://localhost:8080')
-    expect(() => parseEnv({ ...base, HATCHET_DASHBOARD_URL: 'not-a-url' })).toThrow(
-      /HATCHET_DASHBOARD_URL/,
-    )
+    const legacy = parseEnv({ ...base, HATCHET_DASHBOARD_URL: 'not-a-url', LOG_LEVEL: 'debug' })
+    expect(legacy).not.toHaveProperty('HATCHET_DASHBOARD_URL')
+    expect(legacy).not.toHaveProperty('LOG_LEVEL')
     expect(() => parseEnv({ ...base, BETTER_AUTH_SECRET: 'too-short' })).toThrow(
       /BETTER_AUTH_SECRET/,
     )

@@ -210,6 +210,10 @@ type Origin =
   | { source: 'embedded'; callId: string; key: string }
   | { source: 'external'; client: string; callId: string; key: string; delegation: unknown }
 
+function embeddedMessageKey(actorId: string, messageId: string) {
+  return JSON.stringify([actorId, 'embedded', 'admin', 'proposeChange', messageId])
+}
+
 const checkDelegation = Effect.fnUntraced(function* (
   value: unknown,
   actorId: string,
@@ -243,13 +247,10 @@ export const propose = Effect.fn('proposals.create')(function* (
     }
   }
   const client = origin.source === 'external' ? origin.client : 'admin'
-  const retryKey = JSON.stringify([
-    actorId,
-    origin.source,
-    client,
-    origin.source === 'embedded' ? 'proposeChange' : change.kind,
-    origin.key,
-  ])
+  const retryKey =
+    origin.source === 'embedded'
+      ? embeddedMessageKey(actorId, origin.key)
+      : JSON.stringify([actorId, origin.source, client, change.kind, origin.key])
   const db = yield* Database.DbService
   return yield* db.withTransaction(
     Effect.gen(function* () {
@@ -562,6 +563,37 @@ export const reviewProposal = Effect.fn('proposals.review')(function* (
   )
 })
 // module:ai
+/** 与目标变更同一事务，和审批竞争同一行。保留已有的执行回执。 */
+export const invalidateEmbeddedProposal = Effect.fnUntraced(function* (messageId: string) {
+  if (!(yield* Database.CurrentTx)) {
+    return yield* conflict()
+  }
+  const actor = yield* CurrentActor
+  const linked = yield* byRetryKeyRepo(embeddedMessageKey(actor.id, messageId))
+  if (linked && linked.actorId === actor.id && linked.source === 'embedded') {
+    const current = yield* readProposalRepo(linked.id, actor.id)
+    if (
+      current &&
+      pending(current) &&
+      Temporal.Instant.compare(current.expiresAt, yield* currentInstant) > 0
+    ) {
+      yield* advance(current, { state: 'invalid' })
+    }
+  }
+})
+
+/** 客户端可能在收到交接编号前断线。原消息只用于查账，不创建提案或推进审批。 */
+export const reconcileEmbeddedProposal = Effect.fn('proposals.reconcileEmbedded')(function* (
+  messageId: string,
+) {
+  const actorId = yield* trustedActor()
+  const row = yield* byRetryKeyRepo(embeddedMessageKey(actorId, messageId))
+  if (!row || row.actorId !== actorId || row.source !== 'embedded') {
+    return { status: 'unknown' as const }
+  }
+  const { id, state, version, jobStatus } = yield* reviewProposal(row.id)
+  return { status: 'located' as const, id, state, version, jobStatus }
+})
 
 export { trustedProposalSession }
 

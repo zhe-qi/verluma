@@ -1,7 +1,7 @@
 import { audited } from '#core/audit'
 import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
-import { DeleteResultSchema } from '#core/primitives'
+import { DeleteResultSchema, UuidSchema } from '#core/primitives'
 
 import {
   CreateNoticeInputSchema,
@@ -14,7 +14,12 @@ import {
   UpdateNoticeInputSchema,
 } from './schema.ts'
 
-const noticeCreateErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
+const noticeCreateErrors = pickOrpcErrors([
+  'UNPROCESSABLE_ENTITY',
+  'CONFLICT',
+  'IDEMPOTENCY_KEY_MISMATCH',
+  'IDEMPOTENCY_IN_FLIGHT',
+])
 const noticeUpdateErrors = pickOrpcErrors([
   'STATE_TRANSITION_CONFLICT',
   'UNPROCESSABLE_ENTITY',
@@ -64,7 +69,14 @@ export const contract = {
           successStatus: 201,
         }),
       )
-      .input(CreateNoticeInputSchema)
+      .input(
+        CreateNoticeInputSchema.safeExtend({
+          operationId: UuidSchema.optional().describe('人工保存本次草稿的稳定操作号'),
+          runId: UuidSchema.optional().describe('已确认本次提交的表单任务'),
+        })
+          .refine((input) => !input.runId || !!input.operationId, '任务提交必须指定操作号')
+          .refine((input) => !input.operationId || !input.publishNow, '带操作号的保存仅可创建草稿'),
+      )
       .output(NoticeSchema),
   ),
 

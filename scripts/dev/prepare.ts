@@ -12,6 +12,7 @@ if (process.env.VERLUMA_DEV_LITE !== '1' && process.env.VERLUMA_DEV_LITE !== 'tr
   const env: NodeJS.ProcessEnv = { ...process.env }
   for (const key of [
     'VERLUMA_TRANSFER_BUDGET',
+    'VERLUMA_CONFIG_FILE',
     'VERLUMA_CSV_ASSET_DIR',
     'EXCELIZE_BIN_PATH',
     'TYPST_BIN_PATH',
@@ -26,7 +27,14 @@ if (process.env.VERLUMA_DEV_LITE !== '1' && process.env.VERLUMA_DEV_LITE !== 'tr
   if (existsSync(printing)) {
     execFileSync(process.execPath, [printing], { stdio: 'inherit', env })
   }
-  if (env.VERLUMA_TRANSFER_BUDGET && existsSync(resolve(root, 'libs/excelize/scripts/build.mjs'))) {
+  const budget =
+    env.VERLUMA_CONFIG_FILE === undefined
+      ? env.VERLUMA_TRANSFER_BUDGET
+      : (await import('../../apps/api/src/infra/runtime-config.ts')).configuredValue(
+          env,
+          'VERLUMA_TRANSFER_BUDGET',
+        )
+  if (budget && existsSync(resolve(root, 'libs/excelize/scripts/build.mjs'))) {
     execFileSync(process.execPath, [transfers], { stdio: 'inherit', env })
   }
 }

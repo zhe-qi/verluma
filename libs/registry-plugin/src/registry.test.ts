@@ -640,6 +640,7 @@ describe('助手能力注册门禁', () => {
 
   it('仅显式开放的固定读权限查询进入外部注册表，裁掉 AI 后仍检查声明', async () => {
     const external = 'apps/api/src/composition/external.gen.ts'
+    await addFile('scripts/template/modules.mjs', '')
     await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
     await addFile(agentPath, query("external: true, resource: 'dict_type'"))
     await syncRegistries({ rootDir })
@@ -699,6 +700,7 @@ describe('助手能力注册门禁', () => {
       })`
     await Promise.all([
       addProvider('ai'),
+      addFile('scripts/template/modules.mjs', ''),
       addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;'),
       addFile(agentPath, source),
       addFile(file, shared),
@@ -1023,6 +1025,7 @@ describe('模块声明驱动的静态入口', () => {
       addSlice('documents', [], []),
       addFile(featuresPath + '/storage/service.ts'),
       addFile(featuresPath + '/documents/assets/form.txt'),
+      addFile('scripts/template/modules.mjs', ''),
       addFile(templateSourcePaths.guards, '{{GUARD_EXEMPT_CLAUSE}}'),
       addFile(
         module,
@@ -1167,7 +1170,7 @@ describe('模块交付文件集合与守卫脚本', () => {
 
   it('按清单生成模板产物并在守卫脚本里展开 guardExempt', async () => {
     await addDeliverableModule('widgets', `['${featuresPath}/widgets/**']`)
-    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
     await addFile(`${templateDir}/modules.mjs`, '')
 
     const result = await syncRegistries({ rootDir })
@@ -1183,9 +1186,19 @@ describe('模块交付文件集合与守卫脚本', () => {
     expect(guards).toContain("AND table_name NOT IN ('widgets_logs')")
   })
 
+  it('派生工程从当前模块清单生成数据库守卫，不生成模板模块清单', async () => {
+    await addDeliverableModule('widgets', `['${featuresPath}/widgets/**']`)
+    await addFile(templateSourcePaths.guards, '{{GUARD_EXEMPT_CLAUSE}}')
+    const result = await syncRegistries({ rootDir })
+    expect(result.files).not.toContain(templateOutputPaths.modules)
+    expect(await read(templateOutputPaths.guards)).toContain(
+      "AND table_name NOT IN ('widgets_logs')",
+    )
+  })
+
   it('连字符模块 id 生成可被直接导入的产物', async () => {
     await addDeliverableModule('audit-hooks', `['${featuresPath}/audit-hooks/**']`)
-    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
     await addFile(`${templateDir}/modules.mjs`, '')
 
     await syncRegistries({ rootDir })
@@ -1201,14 +1214,14 @@ describe('模块交付文件集合与守卫脚本', () => {
     const execFileAsync = promisify(execFile)
     const git = (...args: string[]) => execFileAsync('git', args, { cwd: rootDir })
     await addDeliverableModule('widgets', `['${featuresPath}/widgets/**']`)
-    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(templateSourcePaths.guards, 'SELECT 1;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
     await addFile(`${templateDir}/modules.mjs`, '')
     await syncRegistries({ rootDir })
     await git('init', '--quiet')
     await git('add', '--all')
 
     // 工作树里的模板与产物保持一致，只让暂存区的模板停在旧版本。
-    await addFile(`${templateDir}/initial-guards.sql`, 'SELECT 2;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
+    await addFile(templateSourcePaths.guards, 'SELECT 2;\n{{GUARD_EXEMPT_CLAUSE}}\n;')
     await syncRegistries({ rootDir })
     await git('add', templateOutputPaths.guards)
 

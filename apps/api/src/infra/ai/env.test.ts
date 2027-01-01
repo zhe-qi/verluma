@@ -1,11 +1,13 @@
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { parseEnv as parseDotEnvFile } from 'node:util'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { resolveWorkspacePath } from '#shared/workspace-path'
 
-import { parseAiEnv } from './env.ts'
+import { AiEnvSchema, parseAiEnv } from './env.ts'
 
 const ENV_EXAMPLE_PATH = resolveWorkspacePath('.env.example')
 
@@ -30,6 +32,24 @@ const productionOverrides = {
 }
 
 describe('AI 模型环境边界', () => {
+  it('工具轮次和截止时间必须为正，日额度允许为零', () => {
+    const env = { NODE_ENV: 'test', AI_PROVIDER: 'stub' }
+    expect(AiEnvSchema.parse(env)).toMatchObject({
+      AI_MAX_STEPS: 5,
+      AI_STREAM_TIMEOUT_MS: 120_000,
+      AI_DAILY_TOKEN_BUDGET: 500_000,
+    })
+    expect(AiEnvSchema.parse({ ...env, AI_DAILY_TOKEN_BUDGET: '0' }).AI_DAILY_TOKEN_BUDGET).toBe(0)
+    for (const override of [
+      { AI_MAX_STEPS: '0' },
+      { AI_MAX_STEPS: '11' },
+      { AI_STREAM_TIMEOUT_MS: '0' },
+      { AI_DAILY_TOKEN_BUDGET: '-1' },
+    ]) {
+      expect(AiEnvSchema.safeParse({ ...env, ...override }).success).toBe(false)
+    }
+  })
+
   it('运行模式必须显式配置，只有开发和测试可以使用 Stub', async () => {
     const base = parseDotEnvFile(await readFile(ENV_EXAMPLE_PATH, 'utf8'))
     for (const mode of ['development', 'test']) {
@@ -49,6 +69,11 @@ describe('AI 模型环境边界', () => {
       /AI_MODELS_JSON\.1\.provider/,
     )
     expect(() => parseAiEnv({ ...prod, AI_MODELS_JSON: '' })).toThrow(/AI_PROVIDER/)
+    for (const apiKey of ['replace-with-provider-key', 'CHANGE_ME', 'dev-only-key']) {
+      expect(() =>
+        parseAiEnv({ ...prod, AI_MODELS_JSON: JSON.stringify([{ ...liveAi, apiKey }]) }),
+      ).toThrow(/示例模型密钥/)
+    }
     expect(parseAiEnv(prod).aiModels.map((model) => model.provider)).toEqual(['openai-compatible'])
   })
 })
@@ -132,4 +157,61 @@ describe('AI 服务端模型注册表', () => {
       'stub-reasoning',
     ])
   })
+})
+
+it('模型文件支持单模型、独立密钥引用与显式关闭预测，生产仍逐个检查模型', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'verluma-models-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const secret = join(dir, 'key')
+  await writeFile(secret, 'secret-multiple\n')
+  const read = async (ai: unknown) => {
+    const file = join(await mkdtemp(join(dir, 'case-')), 'config.json')
+    await writeFile(file, JSON.stringify({ ai }))
+    return () =>
+      parseAiEnv({
+        NODE_ENV: 'production',
+        VERLUMA_CONFIG_FILE: file,
+        AI_BASE_URL: liveAi.baseUrl,
+        AI_API_KEY: 'secret-single',
+        AI_LIVE_API_KEY_FILE: secret,
+      })
+  }
+  const single = await read({
+    model: 'live',
+    provider: liveAi.provider,
+    reasoningTag: 'think',
+    modelContextTokens: 8192,
+    modelMaxOutputTokens: 1024,
+    predictionModel: '',
+    maxSteps: 2,
+    contextMaxMessages: 12,
+    contextMaxTokens: 4096,
+    streamTimeoutMs: 30000,
+    dailyTokenBudget: 10000,
+    redactFields: ['email'],
+  })
+  expect(single()).toMatchObject({
+    AI_PREDICTION_MODEL: undefined,
+    AI_MAX_STEPS: 2,
+    AI_CONTEXT_MAX_MESSAGES: 12,
+    AI_CONTEXT_MAX_TOKENS: 4096,
+    AI_STREAM_TIMEOUT_MS: 30000,
+    AI_DAILY_TOKEN_BUDGET: 10000,
+    aiRedactFields: ['email'],
+    aiModels: [expect.objectContaining({ id: 'live', reasoningTag: 'think' })],
+  })
+  const model = { ...liveAi, apiKey: undefined, apiKeyEnv: 'AI_LIVE_API_KEY' }
+  const multiple = await read({ models: [model], defaultModel: 'live' })
+  expect(multiple().AI_DEFAULT_MODEL).toBe('live')
+  expect(JSON.stringify(multiple())).not.toContain('secret-multiple')
+  expect(await read({ models: [liveAi] })).toThrow(/禁止明文/)
+  expect(await read({ models: [{ ...model, apiKeyEnv: 'BETTER_AUTH_SECRET' }] })).toThrow(
+    /apiKeyEnv/,
+  )
+  expect(await read({ models: [{ ...model, apiKeyEnv: 'AI_MISSING_API_KEY' }] })).toThrow(
+    /apiKeyEnv/,
+  )
+  expect(await read({ models: [model, { ...model, id: 'fake', provider: 'stub' }] })).toThrow(
+    /AI_MODELS_JSON.1.provider/,
+  )
 })

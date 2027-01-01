@@ -165,7 +165,7 @@ function fullUserExportSelection(filters: CreateUsersExportInput['filters']) {
   )
 }
 
-function exportScope(actor: AuthenticatedUser, jobType: ExportJobType) {
+export function exportScope(actor: AuthenticatedUser, jobType: ExportJobType) {
   return resolveDataScope(actor, ['export:create', EXPORT_JOB_READ_PERMISSION[jobType]])
 }
 

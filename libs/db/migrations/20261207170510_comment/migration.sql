@@ -79,6 +79,50 @@ COMMENT ON TABLE "public"."approval_votes" IS '审批节点的不可重复表决
 --> statement-breakpoint
 COMMENT ON TABLE "public"."audit_logs" IS '关键操作审计日志表（含变更前后快照）';
 --> statement-breakpoint
+COMMENT ON TABLE "public"."context_adoptions" IS '文档修订采纳历史，同一文档的采纳区间不可重叠';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_build_stages" IS '构建阶段状态、尝试租约及完成回执';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_builds" IS '文档索引构建请求及幂等回执';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_chunk_units" IS '检索片段与同一修订内证据单元的覆盖关系';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_chunks" IS '单次索引尝试生成的连续原文片段';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_collection_targets" IS '集合定向阅读目标，定向模式下空集拒绝所有人';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_collections" IS '知识集合，规定文档的第一层阅读受众';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_dependencies" IS '从摘要来源清单自动投影的依赖边，用于反查和交付复核';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_document_targets" IS '文档定向阅读目标，须同时满足集合受众条件';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_documents" IS '知识文档，维护跨修订的身份、管理归属和访问条件';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_embeddings" IS '按知识空间、向量空间及正文摘要共享的持久向量';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_evidence_units" IS '可独立引用的证据单元，绑定原文修订及必要例外';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_index_attempts" IS '已领取的索引尝试，隔离不同重试产生的片段';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_publications" IS '文档目标构建与当前生效构建指针';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_representation_ids" IS '摘要版本永久登记，清理正文后仍禁止复用版本键';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_representations" IS '已发布的不可变摘要版本，可整份退役后清理';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_revisions" IS '不可改写的文档原文修订，仅允许撤销一次';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_search_chunks" IS '按构建和原文定位的持久词项与向量关联';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_search_groups" IS '检索投影回执，关联不可变构建和本次索引尝试';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_vector_batches" IS '向量生成批次、租约和实际使用量，保留未确认的外发记录';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_vector_spaces" IS '知识空间内独立的向量模型与编码协议';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."context_workspaces" IS '知识空间，限定来源、构建与证据的归属';
+--> statement-breakpoint
 COMMENT ON TABLE "public"."department_leaders" IS '部门负责人';
 --> statement-breakpoint
 COMMENT ON TABLE "public"."departments" IS '组织部门树表（单租户默认 + 部门数据权限底座）';
@@ -500,6 +544,326 @@ COMMENT ON COLUMN "public"."audit_logs"."resource_type" IS '目标资源类型';
 COMMENT ON COLUMN "public"."audit_logs"."trace_id" IS '全链路追踪 ID';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."audit_logs"."user_agent" IS '客户端 User-Agent';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_adoptions"."accepted_at" IS '采纳起点，含该时刻';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_adoptions"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_adoptions"."replaced_at" IS '被替换时刻，不含该时刻，空表示尚未关闭';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_adoptions"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_adoptions"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."attempt" IS '最近一次领取序号，未领取为 0';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."failure_kind" IS '可重试或最终失败时的原因分类';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."lease_until" IS '运行中尝试的租约截止时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."result_sha256" IS '已完成阶段的结果 SHA-256 指纹';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."stage" IS '必需阶段，解析或索引';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."status" IS '阶段状态，待处理、运行中、可重试、失败或完成';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."target" IS '按空间、构建、阶段和尝试序号生成的独立目标路径，未领取为空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_build_stages"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."actor_id" IS '发起构建的用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."config_sha256" IS '规范化检索配置的 SHA-256 指纹';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."parser_version" IS '原文解析器版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."publish_seq" IS '文档内单调递增的目标发布序号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."released_at" IS '首次实际发布时刻，历史迁移前未记录的构建和未发布构建为空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."request_key" IS '同一文档和发起人内的幂等请求键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."request_sha256" IS '修订与构建参数的 SHA-256 请求指纹';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."splitter_version" IS '分块策略版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_builds"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."ordinal" IS '本次尝试内的片段序号，从 0 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."unit_id" IS '主条款或必要例外与片段相交的证据单元 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunk_units"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."anchor" IS '片段的 UTF-8 字节半开区间及从 1 开始的起止行号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."content" IS '与原文逐字一致的检索正文';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."content_sha256" IS '由触发器计算的片段 UTF-8 字节 SHA-256 摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."ordinal" IS '本次尝试内的片段序号，从 0 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_chunks"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collection_targets"."audience" IS '与集合一致的定向受众模式';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collection_targets"."collection_id" IS '受限集合 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collection_targets"."target_id" IS '可阅读集合的角色或部门 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collection_targets"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."audience" IS '集合阅读受众模式，全体、指定角色或指定部门';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."classification" IS '集合内容分级';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."department_id" IS '集合管理归属部门 ID，可为空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."egress_policy_id" IS '集合外发策略标识，默认仅限本地';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."id" IS '空间内的集合 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."name" IS '集合名称';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."owner_id" IS '集合管理归属用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."policy_epoch" IS '集合受众修改序号，恢复旧受众也使之前的清单失效';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_collections"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_dependencies"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_dependencies"."representation_id" IS '依赖该证据的摘要版本 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_dependencies"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_dependencies"."unit_id" IS '摘要引用的证据单元 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_dependencies"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_document_targets"."audience" IS '与文档一致的定向受众模式';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_document_targets"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_document_targets"."target_id" IS '可阅读文档的角色或部门 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_document_targets"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."audience" IS '文档阅读受众模式，继承集合或进一步限定角色、部门';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."classification" IS '文档内容分级';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."collection_id" IS '文档所属集合 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."department_id" IS '文档管理归属部门 ID，可为空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."egress_policy_id" IS '文档外发策略标识，默认仅限本地';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."enabled" IS '是否允许文档参与发布和读取，默认停用';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."owner_id" IS '文档管理归属用户 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."policy_epoch" IS '文档启停与受众修改序号，恢复原设置也使之前的清单失效';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_documents"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."batch_id" IS '独占计算此摘要的批次 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."content_sha256" IS '原始 UTF-8 正文的 SHA-256 摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."dimensions" IS '冻结的模型输出维度';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."embedding" IS '单位长度的单精度向量，计算中或待核账时留空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."space_id" IS '向量空间标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_embeddings"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."anchor" IS '主条款的 UTF-8 字节半开区间及从 1 开始的起止行号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."exceptions" IS '按原文位置排序去重的必要例外区间，排除主锚点';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."exceptions_sha256" IS '由触发器计算的规范例外数组 SHA-256 指纹';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."heading_path" IS '用于展示的标题层级路径';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."id" IS '空间内的证据单元 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_evidence_units"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_index_attempts"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_index_attempts"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_index_attempts"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."active_build_id" IS '当前生效构建 ID，首次发布前为空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."active_seq" IS '当前生效发布序号，与生效构建 ID 同时为空或同时存在';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."desired_build_id" IS '最近受理的目标构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."publish_seq" IS '目标构建的发布序号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_publications"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representation_ids"."id" IS '已使用的摘要版本 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representation_ids"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."content" IS '已发布摘要正文';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."content_sha256" IS '由触发器计算的摘要正文 UTF-8 字节 SHA-256 指纹';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."id" IS '空间内唯一的摘要版本 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."policy_version" IS '生成策略版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."retired_at" IS '整份摘要退役时间，空表示未退役';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."tier" IS '表达层级，当前固定为摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."unit_ids" IS '生成时使用的全部证据单元 ID，按 ID 排序且不重复';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_representations"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."body" IS '完整原文，保留原始换行和空白';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."content_sha256" IS '由触发器计算的原文 UTF-8 字节 SHA-256 摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."recorded_at" IS '修订入库时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."revision_no" IS '文档内唯一的正整数修订号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."revoked_at" IS '修订撤销时间，空表示未撤销';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."source_bytes" IS '不可变的原始文件字节，仅文件修订有值，不授予正文阅读角色';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."source_map" IS '提取正文与原件的结构定位、解析版本和复核要求，与原件同时写入';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."supersedes_id" IS '本次更正指向的较早修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."title" IS '本次修订的标题';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."valid_from" IS '业务有效期起点，含该时刻，空表示无下界';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."valid_to" IS '业务有效期终点，不含该时刻，空表示无上界';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_revisions"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."content_sha256" IS '源片段正文的 UTF-8 字节 SHA-256 摘要';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."document_id" IS '空间内的文档 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."ordinal" IS '本次尝试内的片段序号，从 0 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."revision_id" IS '文档内的原文修订 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."terms" IS '正文与标题的去重预选词项，命中后仍须核对原文';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_chunks"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."chunk_count" IS '组内连续片段数量';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."format" IS '分词投影版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."indexed_at" IS '投影写入时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_search_groups"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."attempt" IS '索引阶段尝试序号，从 1 开始';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."build_id" IS '空间内的构建 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."cost_cny" IS '已确认的本批次估算费用，人民币元';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."elapsed_ms" IS '提供方实际耗时，毫秒';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."finished_at" IS '完成或停止时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."id" IS '空间内的批次 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."lease_until" IS '批次租约截止时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."size" IS '批次去重后正文数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."space_id" IS '向量空间标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."started_at" IS '领取时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."status" IS '领取、已发出、就绪、失败、费用待查或丢弃状态';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."tokens" IS '已确认输入用量，未知时留空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."truncated" IS '截断条数';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_batches"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."created_at" IS '首次登记时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."dimensions" IS '向量维度';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."model" IS '模型标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."normalization" IS '向量归一化方法';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."provider" IS '固定的模型提供方';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."space_id" IS '完整模型协议的 SHA-256 十六进制标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."version" IS '模型修订和输入处理版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_vector_spaces"."workspace_id" IS '所属知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_workspaces"."id" IS '知识空间 ID';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_workspaces"."is_default" IS '是否为默认空间，全库至多一个';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."context_workspaces"."name" IS '空间名称';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."department_leaders"."department_id" IS '部门 ID';
 --> statement-breakpoint

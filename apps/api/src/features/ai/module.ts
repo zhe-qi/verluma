@@ -34,6 +34,9 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     'apps/api/src/infra/ai/**',
     'apps/admin/src/features/ai/**',
     'apps/admin/src/features/ai-audit/**',
+    // module:context-engine
+    'apps/admin/src/features/context-engine/step-evidence*.tsx',
+    // endmodule
     'apps/admin/src/components/ai-elements/**',
     'apps/admin/src/routes/_authenticated/ai-agent.tsx',
     'apps/admin/src/routes/_authenticated/audit/ai.tsx',

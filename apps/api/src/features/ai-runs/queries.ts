@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import { Effect } from 'effect'
+import type { z } from 'zod'
 
 import { workbench } from '#features/dashboard/service'
 import { AiService } from '#infra/ai/ai.layer'
@@ -13,12 +14,18 @@ import { authorizeAction } from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
 import { authorityDigest, digest } from '#shared/proposal-digest'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
-import { AiClarificationPointerSchema, UuidSchema, workbenchEntries } from '@verluma/contract'
+import {
+  AiClarificationPointerSchema,
+  type AiTaskPreferencePointerSchema,
+  UuidSchema,
+  workbenchEntries,
+} from '@verluma/contract'
 
 import {
   clarificationBinding,
   clarificationGoal,
   clarificationState,
+  taskPreferenceState,
   type ClarificationBinding,
   type ClarificationGoal,
   type ClarificationPointer,
@@ -27,6 +34,7 @@ import {
   clearClarificationRepo,
   consumeClarificationRepo,
   insertRunRepo,
+  latestTaskPreferenceRepo,
   lockClarificationConversationRepo,
   lockRunRepo,
 } from './repo.ts'
@@ -35,6 +43,73 @@ export type { ClarificationBinding, ClarificationGoal, ClarificationPointer }
 
 const changed = () => appError('CONFLICT', { resource: '助手待答问题' })
 const lifetime = { minutes: 5 }
+
+export const preferenceSession = Effect.gen(function* () {
+  const request = yield* CurrentRequestContext
+  const actor = yield* CurrentActor
+  if (request?.authMode !== 'cookie' || !request.sessionId || request.user?.id !== actor.id) {
+    return yield* appError('UNAUTHORIZED')
+  }
+  return digest([request.sessionId, authorityDigest(actor)])
+})
+
+export const currentTaskPreferences = Effect.fn('ai.currentTaskPreferences')(
+  function* (conversation: { id: string; modelId: string; egressPolicyId: string }) {
+    const request = yield* CurrentRequestContext
+    const actor = yield* CurrentActor
+    if (request?.authMode !== 'cookie' || !request.sessionId || request.user?.id !== actor.id) {
+      return
+    }
+    const row = yield* latestTaskPreferenceRepo(conversation.id, yield* preferenceSession, actor)
+    const state = taskPreferenceState.safeParse(row?.preference.state).data
+    if (
+      !row ||
+      !state ||
+      state.sourceAt !== row.sourceAt.toString() ||
+      state.modelId !== conversation.modelId ||
+      state.egressPolicyId !== conversation.egressPolicyId ||
+      Temporal.Instant.compare(row.sourceAt, state.confirmedAt) > 0 ||
+      Temporal.Instant.compare(state.confirmedAt, yield* currentInstant) > 0
+    ) {
+      return
+    }
+    const { callId, version, expiresAt } = row.preference
+    return {
+      pointer: { messageId: row.messageId, version, callId },
+      preferences: state.preferences,
+      expiresAt: expiresAt.toString(),
+    }
+  },
+)
+
+export const readTaskPreference = Effect.fn('ai.readTaskPreference')(function* (
+  conversation: { id: string; modelId: string; egressPolicyId: string },
+  pointer: z.infer<typeof AiTaskPreferencePointerSchema> | undefined,
+  model: { id: string; egressPolicyId: string },
+  recheck = false,
+) {
+  // 客户端只提供版本断言。旧客户端或另一标签页不传指针也必须应用当前只读要求。
+  const current = yield* currentTaskPreferences(conversation)
+  const active = current?.preferences ? current : undefined
+  if (
+    (active &&
+      (model.id !== conversation.modelId ||
+        model.egressPolicyId !== conversation.egressPolicyId)) ||
+    ((pointer || recheck) &&
+      (active?.pointer.messageId !== pointer?.messageId ||
+        active?.pointer.version !== pointer?.version ||
+        active?.pointer.callId !== pointer?.callId))
+  ) {
+    return yield* appError(
+      'CONFLICT',
+      { resource: '任务偏好' },
+      {
+        message: '任务偏好已纠正、撤销或不再适用，请核对后继续',
+      },
+    )
+  }
+  return active
+})
 
 const lockContext = Effect.fnUntraced(function* (binding: ClarificationBinding) {
   const actor = yield* CurrentActor

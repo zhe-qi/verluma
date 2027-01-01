@@ -139,6 +139,30 @@ describe('目标成员菜单访问诊断', () => {
     }).pipe(Effect.provide(services())),
   )
 
+  it.effect('菜单诊断在同一快照中复核查询人，已撤销角色读权时旧主体不能代查', () =>
+    Effect.gen(function* () {
+      const db = yield* DbService
+      yield* db.use((d) =>
+        d
+          .update(roles)
+          .set({ permissions: ['user:read', 'role:read'] })
+          .where(eq(roles.id, roleMember)),
+      )
+      const actor = (yield* loadPrincipalFromDb(userMember, true))!
+      const inspect = diagnoseMenuAccess(userMember, '/system/users').pipe(
+        Effect.provideService(CurrentActor, actor),
+      )
+      assert.equal((yield* inspect).decision, 'allowed')
+      yield* db.use((d) =>
+        d
+          .update(roles)
+          .set({ permissions: ['user:read'] })
+          .where(eq(roles.id, roleMember)),
+      )
+      assert.equal((yield* Effect.flip(inspect)).code, 'FORBIDDEN')
+    }).pipe(Effect.provide(services())),
+  )
+
   it.effect('拒绝范围外成员及越级查询，停用角色参与防越级但不赋予访问权', () =>
     Effect.gen(function* () {
       const admin = (yield* loadPrincipalFromDb(userSuperAdmin))!

@@ -1,4 +1,5 @@
 import { approvalNavItems } from '@/app/modules/approvals.gen'
+import { contextEngineNavGroups } from '@/app/modules/context-engine.gen'
 import { enterpriseIdentityNavItems } from '@/app/modules/enterprise-identity.gen'
 import { taskCenterPermissions } from '@/app/modules/exports.gen'
 import { m } from '@/paraglide/messages.js'
@@ -165,6 +166,7 @@ export const sidebarData: SidebarData = {
         }),
       ],
     },
+    ...contextEngineNavGroups(),
     {
       id: 'examples',
       title: m.nav_group_examples(),

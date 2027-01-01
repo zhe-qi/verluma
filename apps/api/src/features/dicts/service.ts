@@ -3,6 +3,7 @@ import { Effect } from 'effect'
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { cachedJson, invalidateCacheKeys } from '#shared/cache'
+import { createOnce } from '#shared/creation-receipt'
 import { appError } from '#shared/errors'
 import { CurrentActor } from '#shared/request-context'
 import {
@@ -94,6 +95,34 @@ export const createDictType = Effect.fn('dicts.createType')(function* (input: Cr
       })
       yield* db.onAfterCommit(invalidateCacheKeys(publicDictCacheKey(dto.code)))
       return dto
+    }),
+  )
+})
+
+/** 人工新增、审计和操作回执同事务提交。幂等记录只留定位信息，重放时复查实际版本。 */
+export const createDictTypeOnce = Effect.fn('dicts.createTypeOnce')(function* (
+  input: CreateDictTypeInput,
+  operationId: string,
+  runId?: string,
+) {
+  return yield* createOnce(
+    'dict',
+    operationId,
+    runId,
+    input,
+    createDictType(input).pipe(Effect.map(({ id }) => ({ id }))),
+    Effect.fnUntraced(function* (id: string, actorId: string) {
+      const row = yield* findDictTypeForWriteRepo(id)
+      if (
+        !row ||
+        row.code !== input.code ||
+        row.createdBy !== actorId ||
+        row.updatedBy !== actorId ||
+        !row.createdAt.equals(row.updatedAt)
+      ) {
+        return yield* appError('CONFLICT', { resource: '字典类型' })
+      }
+      return toDictType(row)
     }),
   )
 })

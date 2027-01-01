@@ -7,6 +7,7 @@ import { adminContract, clientContract, publicContract } from '@verluma/contract
 import {
   createDictItem,
   createDictType,
+  createDictTypeOnce,
   getDictTypeById,
   getPublicDictByCode,
   listDictItems,
@@ -55,7 +56,10 @@ export const adminRouter = {
   ),
   create: admDicts.create.handler(
     handlerGen(function* ({ input }) {
-      return yield* createDictType(input)
+      const { operationId, runId, ...values } = input
+      return operationId
+        ? yield* createDictTypeOnce(values, operationId, runId)
+        : yield* createDictType(values)
     }),
   ),
   update: admDicts.update.handler(

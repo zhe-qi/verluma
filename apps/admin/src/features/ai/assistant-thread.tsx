@@ -16,6 +16,7 @@ import { AgentPage } from './agent-page'
 import { HistoryChatMessage, LiveChatMessage, ReadToolCard } from './chat-messages'
 import { ConversationHistory } from './conversation-history'
 import { DrawerSurface } from './drawer-surface'
+import { TaskSettings } from './task-settings'
 import { useAssistantRuntime, type ThreadProps } from './use-assistant-runtime'
 import { WorkbenchReceiptCard } from './workbench-turn'
 
@@ -236,6 +237,7 @@ function AssistantMessages({
 
 function AssistantComposer({
   undo,
+  task,
   page = false,
   archived,
   conflict,
@@ -313,6 +315,7 @@ function AssistantComposer({
                 onSelect={useAiAssistantStore.getState().selectReasoningEffort}
               />
             )}
+            {task && <TaskSettings key={task.messageId} {...task} busy={input.busy} />}
           </>
         }
         context={

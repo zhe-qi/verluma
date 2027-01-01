@@ -39,6 +39,12 @@ pnpm verify --changed
 
 模板仓和新工程的空库基线按 `init`、`custom`、`comment` 依次创建结构、执行自定义 SQL、写入已安装模块的全部中文注释。已有工程保留原迁移和账本，只追加增量。
 
+仅在创建空库基线时运行 `pnpm --filter @verluma/db db:baseline`。迁移目录必须不存在或为空。命令先检查注册表，再在隔离目录生成快照和 SQL，使用 PGlite 重放并核对结构与注释，通过后才写入 `libs/db/migrations`。注册表过期时先运行 `pnpm gen`。模板装配使用同一命令。
+
+- `init` 使用 Drizzle Schema。启用上下文引擎时，先执行模块内的 `sql/prerequisites.sql`，供列类型和检查约束引用。
+- `custom` 先启用 `pg_trgm` 并创建用户搜索索引，再执行 [通用守卫](../libs/db/src/sql/initial-guards.sql) 和已安装模块的约束、函数、触发器及权限收回逻辑。
+- `comment` 从 `*.comments.ts` 生成。修改源文件后可在独立工作副本中重建空库验证。已有库保留原迁移与账本，手写 SQL 的变更须另行追加增量，禁止重建后覆盖历史。
+
 CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 `generate` 只读预演比对 Schema 与迁移快照，只有 `no_changes` 通过。它不连接目标库，也不能判断手写 SQL 是否已在生产执行。若有差异，运行 `pnpm --filter @verluma/db db:generate` 并审查 SQL 和快照。
 
 审查结构迁移后或仅改注释时，运行 `pnpm --filter @verluma/db db:comments:generate`。它在内存 PGlite 中重放本地迁移，与 `*.comments.ts` 比对，有差异时才追加注释迁移。最后用 `pnpm --filter @verluma/db db:check-ddl` 检查 DDL。
@@ -55,7 +61,7 @@ CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 
 
 ### 维护模板和派生工程
 
-改动跃迁表或状态谓词后，用 `pnpm template:check scripts/template/state-transitions.test.mjs scripts/template/operation-context.test.mjs` 对照真实判定函数和操作证据。修改开发指引时，技能保留任务步骤，通用规则链接到根指引的对应章节。`pnpm agent:check` 会检查约定、命令和章节引用，`pnpm template:check scripts/template/agent-check.test.mjs` 另测规则漂移和裁剪场景。
+改动跃迁表或状态谓词后，用 `pnpm template:check scripts/tests/state-transitions.test.mjs scripts/tests/operation-context.test.mjs` 对照真实判定函数和操作证据。修改开发指引时，技能保留任务步骤，通用规则链接到根指引的对应章节。`pnpm agent:check` 会检查约定、命令和章节引用，`pnpm template:check scripts/tests/agent-check.test.mjs` 另测规则漂移和裁剪场景。
 
 模板仓可以按模块选测。下面第三条命令只列出计划里的测试文件。
 
@@ -78,7 +84,13 @@ node scripts/template/verify-matrix.ts
 
 PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑或无法确定影响范围时验证完整矩阵。文件引擎的原生单测和 PDF 样例验收由主 CI 按影响范围执行。派生工程独立构建并验证引擎能实际读写或打印。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
 
-若要单独做 [PostgreSQL 18 试验](../scripts/experiments/pg-trials.ts)，运行 `pnpm trial:pg`。这项试验只接受显式指定的本机独立空库 `vl_phase3_trials`，无需先运行迁移。
+### 历史实验留下的检查项
+
+以下是已移除实验的设计和断言。没有可核对的耗时报告，不能据此判断性能收益。
+
+- PostgreSQL 18 并发更新时，等待行锁前取得的语句时间可能早于前一笔写入。检查更新前后值、软删后的零行返回以及时间是否倒退。父记录隐藏的样例中，全部范围应计 2 条、本人范围 1 条，直接数子表会得到 3 条。
+- 翻页用 10 万条含重复时间戳的样本，按键和创建时间分别升降序核对，时间相同用主键区分。比较分次查询与条件聚合时，先固定可见范围和同一半开时间区间，再核对总数与成功数。
+- PGlite 对照曾尝试跨测试文件共享迁移后的空库快照，每份测试独立恢复。管理台消息延迟编译需要单独计时，避免混入数据库初始化开销。常规测试保留进程内模板。
 
 <!-- template:end -->
 
@@ -226,20 +238,11 @@ pnpm mutation:all
 
 打开 `reports/mutation.html` 检查 **Survived**（执行过但未检出）和 **NoCoverage**（没有测试执行到）。机器报告为 `reports/mutation.json`。增量记录在 `reports/stryker-incremental/`，按目标范围、测试内容、运行配置和锁文件隔离，源码差异由 Stryker 判断。间接依赖或测试辅助代码变化时，显式指定受影响的目标并加 `--force` 重跑。
 
-## 可选的本地初始化对照
-
-如果多份服务测试都花了很长时间初始化 PGlite，可以用同一组文件比较两次运行。第一条命令记录原始开销，第二条尝试复用迁移后的空库快照。
-
-```bash
-node scripts/experiments/pglite-trial.ts --baseline apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
-node scripts/experiments/pglite-trial.ts apps/api/src/infra/db.layer.test.ts apps/api/src/infra/session-store.test.ts
-```
-
-至少两份文件直接调用标准 PGlite 夹具时才会生成快照。每份测试仍恢复到独立数据库，退出时清理快照。要单独比较管理台消息编译开销，保持其他参数不变，再加 `--lazy-messages`，让 Vite 在第一次解析消息导入时才编译。这个试验不改变常规测试的初始化方式。
-
 <!-- module:printing -->
 
 ## 字典 PDF 与打印样例
+
+历史镜像基准分开记录首单、20 次串行、6 组五并发的耗时和峰值内存。500 条长标签及接近输入上限的长文单独测量，小字典不能代表资源上限。异常场景检查排队取消、超时和超限后能否继续编译，以及关机时能否清理临时文件。
 
 运行 `pnpm test:printing` 准备 Typst 和字体，验证编译器及打印接口。手工验证时分别预览含停用项、恰好 500 项和 501 项的字典。前两份清单应完整，最后一次应拒绝生成。另用缺少 `dict:read` 的账号验证拒绝访问。
 
@@ -251,7 +254,7 @@ node scripts/experiments/pglite-trial.ts apps/api/src/infra/db.layer.test.ts app
 
 ## 本地导出 Smoke（已安装导出模块）
 
-先运行 `pnpm build:transfers` 和 `pnpm test:transfers`。API 与 Worker 同步配置 `VERLUMA_TRANSFER_BUDGET`，示例见 `.env.example`。安全预算分别限制输入、输出、解压、临时文件、列、单元格、单条记录及字段字节。可选 `quotas` 按 `imports`、`users`、`dicts`、`params`、`audit_logs`、`login_logs` 设置业务行数。文件任务的槽位成本为 `slotCost`，每个工作流的并发上限为 `maxRuns`。不同工作流的同名分组不共享一个总额度。
+先运行 `pnpm build:transfers` 和 `pnpm test:transfers`。API 与 Worker 在同一份运行配置中设置 `transfers.budget`，示例见 `apps/api/config/runtime.example.json`。安全预算分别限制输入、输出、解压、临时文件、列、单元格、单条记录及字段字节。可选 `quotas` 按 `imports`、`users`、`dicts`、`params`、`audit_logs`、`login_logs` 设置业务行数。文件任务的槽位成本为 `slotCost`，每个工作流的并发上限为 `maxRuns`。不同工作流的同名分组不共享一个总额度。
 
 先用 `pnpm test apps/api/src/infra/spreadsheet.test.ts apps/api/src/features/imports/logic.test.ts apps/api/src/features/exports/logic.test.ts` 检查格式和业务规则。管理台验收时分别下载 CSV 和 XLSX 模板，核对带逗号的角色字段、第一张工作表和无效表头。使用合成账号核对通过行数与错误报告中的空密码列。导出时用相同筛选和列顺序对照两种格式，另测审批、取消和撤权后的下载。
 

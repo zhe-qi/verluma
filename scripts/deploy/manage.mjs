@@ -43,19 +43,24 @@ const output = (...parts) => process.stdout.write(parts.join(' ') + '\n')
 const runtimeExample = `# 不加引号，Compose 按原文传递。改为内网采集器地址。
 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318
 APP_TRUST_PROXY=false
+# 如需运行策略，放在实例目录 certificates/verluma.json，确保运行账号可读。
+# VERLUMA_CONFIG_FILE=/certificates/verluma.json
 # HATCHET_WORKER_SLOTS=16
 # module:exports
 # 未配置文件任务预算时禁用导入导出。只使用通过本机容量验收的参数。
-# VERLUMA_TRANSFER_BUDGET=
+# 在配置文件中设置 transfers.budget。
 # endmodule
 # NODE_EXTRA_CA_CERTS=/certificates/ca.pem
 # 安装 AI 模块时填入实际模型配置；裁剪后无需填写。
-# AI_PROVIDER=openai-compatible
+# 单模型的提供商、模型和容量在配置文件的 ai 下填写。
 # AI_BASE_URL=https://model.internal/v1
 # AI_API_KEY=
-# AI_MODEL=
-# AI_MODEL_CONTEXT_TOKENS=32768
-# AI_MODEL_MAX_OUTPUT_TOKENS=4096
+# 示例：将实例 .env.secrets/ 中的凭证只读挂载给 API 与 Worker。文件单独保管和恢复。
+# AI_API_KEY_FILE=/run/secrets/ai
+# 使用下面的文件时清空 deploy.env 中对应的值。
+# BETTER_AUTH_SECRET_FILE=/run/secrets/auth
+# 仅限外部存储
+# S3_SECRET_ACCESS_KEY_FILE=/run/secrets/storage
 `
 
 function saveSettings(dir, env) {
@@ -128,6 +133,30 @@ function context(directory, settings) {
     const { api, worker } = config.services
     for (const role of [api, worker]) {
       const runtime = role.environment
+      for (const key of [
+        'BETTER_AUTH_SECRET',
+        'S3_ACCESS_KEY_ID',
+        'S3_SECRET_ACCESS_KEY',
+        'HATCHET_CLIENT_TOKEN',
+      ]) {
+        const file = runtime[key + '_FILE']
+        if (file !== undefined) {
+          if (runtime[key]) {
+            throw new Error(key + ' 与文件重复配置')
+          }
+          if (!/^\/run\/secrets\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(file)) {
+            throw new Error(key + '_FILE 需指向 /run/secrets/ 下的文件')
+          }
+          if (
+            (key.startsWith('S3_') && selected.storage !== 'external') ||
+            (key === 'HATCHET_CLIENT_TOKEN' && !selected.cluster)
+          ) {
+            throw new Error(key + ' 由内置服务管理，不能使用文件覆盖')
+          }
+        } else if (!runtime[key] && key !== 'HATCHET_CLIENT_TOKEN') {
+          throw new Error('缺少部署凭证 ' + key)
+        }
+      }
       if (
         Object.hasOwn(runtime, 'REDIS_URL') !== (selected.state === 'redis') ||
         runtime.STATE_PROVIDER !== selected.state ||
@@ -157,7 +186,7 @@ function context(directory, settings) {
   return { directory, settings, env, selected, volumes, call, run, check }
 }
 
-function validate(ctx, install) {
+function validate(ctx, install, runtime) {
   const { env, selected } = ctx
   for (const key of ['ADMIN_ORIGIN', 'S3_ENDPOINT']) {
     const url = URL.parse(env[key])
@@ -179,7 +208,11 @@ function validate(ctx, install) {
   if (install && !env.SEED_SUPER_ADMIN_PASSWORD?.trim()) {
     throw new Error('缺少首次管理员密码')
   }
-  if ((selected.cluster || !install) && !env.HATCHET_CLIENT_TOKEN) {
+  if (
+    (selected.cluster || !install) &&
+    !env.HATCHET_CLIENT_TOKEN &&
+    !runtime.HATCHET_CLIENT_TOKEN_FILE
+  ) {
     throw new Error('缺少 Hatchet 令牌')
   }
   if (selected.cluster && env.HATCHET_CLIENT_TLS_STRATEGY === 'none') {
@@ -567,6 +600,7 @@ async function main() {
       saveSettings(dir, settings)
       writeFileSync(join(dir, 'runtime.env'), runtimeExample, { mode: 0o600 })
       mkdirSync(join(dir, 'certificates'))
+      mkdirSync(join(dir, '.env.secrets'))
       output(
         '请填写 deploy.env 和 runtime.env，确认 HTTPS 域名、可信代理、内网服务及快照策略后执行 install。',
       )
@@ -628,8 +662,8 @@ async function main() {
   if (!['install', 'start', 'upgrade'].includes(command)) {
     throw new Error('未知命令或不支持的部署方式')
   }
-  validate(ctx, install)
   const config = ctx.check()
+  validate(ctx, install, config.services.api.environment)
   const images = resolveImages(config, !ctx.selected.offline)
   if (command === 'start') {
     assertInstalledImages(installed, config, images)

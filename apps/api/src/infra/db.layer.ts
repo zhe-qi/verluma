@@ -529,12 +529,12 @@ function buildDbService(
   })
 }
 
-const registerDbHealthIfAvailable = (client: Base) =>
+const registerDbHealthIfAvailable = (client: Base, name = 'postgres') =>
   Effect.gen(function* () {
     const maybeHealth = yield* Effect.serviceOption(HealthRegistry)
     if (Option.isSome(maybeHealth)) {
       yield* maybeHealth.value.registerScoped({
-        name: 'postgres',
+        name,
         timeoutMs: 2_000,
         check: Effect.asVoid(client.unsafe('SELECT 1')),
       })
@@ -600,6 +600,7 @@ const checkMigrations = Effect.fn('checkMigrations')(function* (client: Base) {
 })
 
 interface PostgresLayerOptions extends TenantRlsLayerOptions {
+  readonly healthName?: string
   readonly checkMigrations?: boolean
   readonly max?: number
   readonly idleTimeoutSeconds?: number
@@ -640,7 +641,7 @@ export class DbService extends Context.Service<DbService, DbServiceShape>()(
           Effect.provideService(PgClient.PgClient, client),
         )
         const context = yield* Effect.context<never>()
-        yield* registerDbHealthIfAvailable(client)
+        yield* registerDbHealthIfAvailable(client, options?.healthName)
         return {
           ...buildDbService({
             client,

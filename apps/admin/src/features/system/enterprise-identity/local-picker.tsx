@@ -7,7 +7,7 @@ import { displayDepartmentName, displayRoleName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 
 import { isDepartmentRoleAllowed } from '@verluma/contract/permissions'
 
@@ -17,13 +17,20 @@ export function LocalPicker({
   onChange,
   disabled,
   clearable,
+  id,
+  error,
+  onBlur,
 }: {
   kind: 'department' | 'role' | 'account'
   value: string
   onChange: (id: string) => void
   disabled?: boolean
   clearable?: boolean
+  id?: string
+  error?: string
+  onBlur?: () => void
 }) {
+  const errorId = useId()
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState<{ value: string; label: string }>()
   const [search, setSearch] = useState('')
@@ -38,6 +45,30 @@ export function LocalPicker({
     ...orpc.users.list.queryOptions({ input }),
     enabled: open && kind === 'account',
   })
+  // 搜索结果只有一页，已保存的映射需要独立回显，不能当作可选项重新授权。
+  const resolveName = !!value && value !== selection?.value
+  const directory = useDepartmentOptions(undefined, kind === 'department' && resolveName)
+  const savedDepartment = directory.data?.items.find((item) => item.id === value)
+  const savedRole = useQuery({
+    ...orpc.roles.getById.queryOptions({ input: { id: value } }),
+    enabled: kind === 'role' && resolveName,
+    retry: false,
+  })
+  const savedAccount = useQuery({
+    ...orpc.users.getById.queryOptions({ input: { id: value } }),
+    enabled: kind === 'account' && resolveName,
+    retry: false,
+  })
+  const savedLabel =
+    kind === 'department'
+      ? savedDepartment
+        ? displayDepartmentName(savedDepartment)
+        : undefined
+      : kind === 'role'
+        ? savedRole.data
+          ? displayRoleName(savedRole.data)
+          : undefined
+        : savedAccount.data?.username
   const choices = {
     department: {
       title: m.enterprise_identity_local_department(),
@@ -68,35 +99,55 @@ export function LocalPicker({
     },
   }[kind]
   return (
-    <div className="flex min-w-0 items-center gap-1">
-      <Combobox
-        aria-label={choices.title}
-        placeholder={choices.title}
-        className="w-full min-w-0"
-        searchable
-        onSearchChange={setSearch}
-        onOpenChange={setOpen}
-        options={choices.options ?? []}
-        loading={choices.loading}
-        value={value}
-        fallbackLabel={selection?.value === value ? selection.label : value}
-        onValueChange={(next) => {
-          setSelection(choices.options?.find((option) => option.value === next))
-          onChange(next)
+    <div className="min-w-0 space-y-1">
+      <div
+        className="flex min-w-0 items-center gap-1"
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            onBlur?.()
+          }
         }}
-        disabled={disabled}
-      />
-      {clearable && value && (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
+      >
+        <Combobox
+          id={id}
+          aria-invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
+          aria-label={choices.title}
+          placeholder={choices.title}
+          className={error ? 'border-destructive w-full min-w-0' : 'w-full min-w-0'}
+          searchable
+          onSearchChange={setSearch}
+          onOpenChange={setOpen}
+          options={choices.options ?? []}
+          loading={choices.loading}
+          value={value}
+          fallbackLabel={selection?.value === value ? selection.label : savedLabel || value}
+          onValueChange={(next) => {
+            setSelection(choices.options?.find((option) => option.value === next))
+            onChange(next)
+          }}
           disabled={disabled}
-          aria-label={m.enterprise_identity_clear({ target: choices.title })}
-          onClick={() => onChange('')}
-        >
-          <X />
-        </Button>
+        />
+        {clearable && value && (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            disabled={disabled}
+            aria-label={m.enterprise_identity_clear({ target: choices.title })}
+            onClick={() => onChange('')}
+          >
+            <X />
+          </Button>
+        )}
+      </div>
+      {kind === 'department' && resolveName && directory.data && !savedDepartment && !error && (
+        <p className="text-muted-foreground text-xs">{m.enterprise_identity_local_names()}</p>
+      )}
+      {error && (
+        <p id={errorId} className="text-destructive text-sm wrap-anywhere">
+          {error}
+        </p>
       )}
     </div>
   )

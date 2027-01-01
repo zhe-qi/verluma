@@ -169,7 +169,6 @@ describe('4 条契约一致性铁律测试（Step 9 机械门禁）', () => {
     HATCHET_CLIENT_TOKEN: '',
     OTEL_EXPORTER_OTLP_ENDPOINT: 'http://localhost:4318',
     OTEL_SERVICE_NAME: 'verluma-api',
-    LOG_LEVEL: 'info',
   })
 
   beforeAll(async () => {

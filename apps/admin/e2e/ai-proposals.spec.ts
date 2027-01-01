@@ -36,14 +36,14 @@ const card = {
 test.describe('管理台受控操作', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '仅使用模拟接口')
   for (const mode of ['off', 'enabled', 'drain']) {
-    test('受控操作入口遵循构建常驻开关和复核能力 ' + mode, async ({ page }) => {
+    test('受控操作入口遵循服务端复核能力 ' + mode, async ({ page }) => {
       await installMockApi(page)
       await page.route('**/api/rpc/admin/proposals/capabilities', (route) =>
         route.fulfill({ json: { json: { inbox: mode !== 'off' } } }),
       )
       await page.goto('/system/dicts')
       await expect(page.locator('[data-slot="admin-header"]')).toBeVisible()
-      const visible = process.env.VITE_AGENT_WRITES === 'true' || mode !== 'off'
+      const visible = mode !== 'off'
       await expect(page.getByRole('button', { name: '受控操作' })).toHaveCount(visible ? 1 : 0)
     })
   }
