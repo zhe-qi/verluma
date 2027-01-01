@@ -10,7 +10,12 @@ import { afterAll, beforeAll, expect, it } from 'vitest'
 
 import { copyDeploymentFiles, seal, verify } from '../deploy/bundle.mjs'
 import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
-import { describeTemplateFile, isProjectFile, isTransferSource } from '../template/delivery.ts'
+import {
+  describeTemplateFile,
+  isContextEngineSource,
+  isProjectFile,
+  isTransferSource,
+} from '../template/delivery.ts'
 import { planTemplateMatrix, selectTemplateFiles } from '../template/modules.mjs'
 import { fixFiles } from '../upgrade/upgrade-patch.ts'
 
@@ -19,8 +24,10 @@ const fullModules = [
   'ai',
   'approvals',
   'context-engine',
+  'csv',
   'departments',
   'enterprise-identity',
+  'excelize',
   'exports',
   'external',
   'imports',
@@ -110,6 +117,15 @@ const embeddingSources = ['embed.py', 'embed_test.py', 'embeddings.in', 'embeddi
 
 it('向量组件只交付脚本、测试和依赖清单，不携带本机权重、缓存或额外脚本', () => {
   const infra = 'apps/api/src/infra/context-engine/'
+  for (const file of [
+    'apps/api/src/testing/context-engine/legacy-parser.ts',
+    'apps/api/src/features/context-engine/parser.service.test.ts',
+    ...['parser.py', 'parser_test.py', 'requirements.in', 'requirements.lock'].map(
+      (name) => infra + name,
+    ),
+  ]) {
+    expect(isProjectFile(file)).toBe(false)
+  }
   for (const name of embeddingSources) {
     expect(describeTemplateFile(infra + name)).toEqual({
       kind: 'source',
@@ -172,16 +188,7 @@ it(
       fullModules.filter((name) => name !== 'context-engine').join(','),
     )
     const infra = 'apps/api/src/infra/context-engine'
-    const sources = [
-      'Cargo.toml',
-      'Cargo.lock',
-      'src/lib.rs',
-      'parser.py',
-      'parser_test.py',
-      'requirements.in',
-      'requirements.lock',
-      ...embeddingSources,
-    ]
+    const sources = ['Cargo.toml', 'Cargo.lock', 'src/lib.rs', ...embeddingSources]
     await Promise.all(
       [
         ...sources.map((path) => join(infra, path)),
@@ -202,6 +209,10 @@ it(
       '.env',
       'target/release/lib.wasm',
       'weights.bin',
+      'parser.py',
+      'parser_test.py',
+      'requirements.in',
+      'requirements.lock',
       'parser_local.py',
       'notes.txt',
       'requirements-dev.lock',
@@ -222,11 +233,18 @@ it('共享的证据判断及其测试只随 AI 或上下文消费者交付', () 
   }
 })
 
-it('上下文端口随任一消费者交付，AI 步骤原文复核只随双模块交付', async () => {
+it('上下文端口随任一消费者交付，AI 步骤原文复核和个人记忆实现只随双模块交付', async () => {
   const provider = 'apps/api/src/shared/context-provider.ts'
-  const evidence = [
+  const shared = [
     'apps/admin/src/features/context-engine/step-evidence.tsx',
     'apps/admin/src/features/context-engine/step-evidence.browser.test.tsx',
+    'apps/api/src/features/context-engine/ai.service.ts',
+    'apps/api/src/features/context-engine/ai.repo.ts',
+    'apps/api/src/features/context-engine/memory.test.ts',
+    'apps/api/src/infra/context-engine/hindsight.ts',
+    'apps/api/src/infra/context-engine/hindsight.test.ts',
+    'libs/db/src/schema/context-engine-memory.ts',
+    'libs/db/src/schema/context-engine-memory.comments.ts',
   ]
   const fragments = [
     ['apps/admin/src/app/modules/context-engine.absent.ts', 'StepEvidence', 'ai'],
@@ -234,6 +252,9 @@ it('上下文端口随任一消费者交付，AI 步骤原文复核只随双模�
     ['apps/admin/src/app/modules/module-fallbacks.test.ts', 'StepEvidence', 'ai'],
     ['apps/admin/src/components/ui/empty.tsx', 'EmptyMedia', 'ai'],
     ['apps/api/src/features/ai/module.ts', 'step-evidence', 'context-engine'],
+    ['apps/api/src/features/ai/module.ts', 'personalMemoryLayer', 'context-engine'],
+    ['apps/api/src/features/ai/module.ts', 'memoryTasks', 'context-engine'],
+    ['apps/api/src/features/ai/module.ts', 'context-engine-memory', 'context-engine'],
   ]
   const sources = await Promise.all(
     fragments.map(async ([file, name, consumer]) => [
@@ -246,7 +267,7 @@ it('上下文端口随任一消费者交付，AI 步骤原文复核只随双模�
   for (const ids of [[], ['context-engine'], ['ai'], ['context-engine', 'ai']]) {
     const selected = new Set(ids)
     expect(selectTemplateFiles([provider], selected)).toEqual(ids.length ? [provider] : [])
-    expect(selectTemplateFiles(evidence, selected)).toEqual(ids.length === 2 ? evidence : [])
+    expect(selectTemplateFiles(shared, selected)).toEqual(ids.length === 2 ? shared : [])
     for (const [file, name, consumer, source] of sources) {
       expect(projectedFiles).toContain(file)
       const projection = projectTemplateFile(file, source, selected)
@@ -320,6 +341,11 @@ it('上下文引擎独立于 AI 和部门，缺省绑定不保留运行账号、
       expect(projectTemplateFile(file, source, new Set()).toString()).not.toMatch(marker)
     }),
   )
+  for (const guide of ['docs/context-engine/docling.md', 'docs/context-engine/hindsight.md']) {
+    expect(isContextEngineSource(guide)).toBe(false)
+    expect(isProjectFile(guide)).toBe(false)
+  }
+  expect(isContextEngineSource('docs/context-engine/evaluation.md')).toBe(false)
   expect(isProjectFile('docs/context-engine/evaluation.md')).toBe(false)
 })
 
@@ -414,18 +440,22 @@ it('企业身份服务、事件订阅及强制租户隔离随企业模块装配�
   }
 })
 
-it('只有企业事件回调需要 saxes，单独交付表格不引入 XML 依赖', async () => {
+it('企业事件回调与知识库文档定位共用 saxes，独立表格不引入 XML 依赖', async () => {
   const path = 'apps/api/package.json'
   const source = await readFile(join(root, path))
   for (const ids of [
     [],
     ['enterprise-identity'],
+    ['context-engine'],
+    ['csv', 'excelize'],
     ['exports'],
     ['enterprise-identity', 'exports'],
   ]) {
     const manifest = projectTemplateFile(path, source, new Set(ids))
     const { dependencies } = JSON.parse(manifest.toString())
-    expect('saxes' in dependencies).toBe(ids.includes('enterprise-identity'))
+    expect('saxes' in dependencies).toBe(
+      ids.includes('enterprise-identity') || ids.includes('context-engine'),
+    )
     expect('string-width' in dependencies).toBe(false)
   }
 })
@@ -489,7 +519,104 @@ it('打印可单独交付，只向私有模板目录放行原生版式，不复�
   }
 })
 
-it('已跟踪与未跟踪的表格源码同属导出模块，裁剪与升级均剔除实验和编译产物', () => {
+it('导入导出必须成对选择且显式选装表格，知识库可独立选择', () => {
+  const preview = (...args) => create('--out', join(workspace, 'tables'), '--dry-run', ...args)
+  expect(() => preview()).toThrow(/--tables/)
+  expect(() => preview('--without', 'imports', '--tables', 'csv')).toThrow(/同时排除/)
+  expect(() => preview('--tables', 'xlsx')).toThrow(/未知的表格组件/)
+  expect(() => preview('--tables', 'csv', '--without', 'csv')).toThrow(/同时选择和排除/)
+  for (const tables of ['', 'csv', 'excelize', 'csv,excelize']) {
+    const args = tables ? ['--tables', tables] : []
+    expect(preview('--preset', 'without-import-export', ...args)).toContain(
+      '表格组件：' + (tables || '无'),
+    )
+  }
+  for (const tables of ['csv', 'excelize', 'csv,excelize']) {
+    expect(preview('--tables', tables)).toContain('表格组件：' + tables)
+  }
+})
+
+it.each([[], ['csv'], ['excelize'], ['csv', 'excelize']].map((ids) => [ids]))(
+  '表格组件 %j 独立裁剪构建、部署和许可证',
+  async (ids) => {
+    const selected = new Set(['context-engine', ...ids])
+    const project = async (path) =>
+      projectTemplateFile(path, await readFile(join(root, path)), selected).toString()
+    const paths = [
+      'Dockerfile',
+      'apps/admin/Dockerfile',
+      'package.json',
+      'apps/api/package.json',
+      '.github/workflows/ci.yml',
+      'scripts/deploy/bundle.mjs',
+      'docs/third-party-notices.md',
+    ]
+    for (const content of await Promise.all(paths.map(project))) {
+      for (const id of ['csv', 'excelize']) {
+        expect(content.includes('libs/' + id + '/') || content.includes('@verluma/' + id)).toBe(
+          selected.has(id),
+        )
+      }
+    }
+    expect((await project('apps/api/vite.config.ts')).includes('csv.wasm')).toBe(
+      selected.has('csv'),
+    )
+    const tests = ['csv', 'xlsx'].map(
+      (name) => 'apps/api/src/infra/context-engine/' + name + '.component.test.ts',
+    )
+    expect(selectTemplateFiles(tests, selected)).toEqual(
+      tests.filter((_, index) => selected.has(index === 0 ? 'csv' : 'excelize')),
+    )
+    expect(selectTemplateFiles(tests, new Set(ids))).toEqual([])
+  },
+)
+
+it('知识库变更要准备源仓组件测试的资产，无组件的派生矩阵无需构建表格', async () => {
+  const { ciChecks } = await import('../verify/ci.mjs')
+  const changes = [{ path: 'apps/api/src/features/context-engine/service.ts', status: 'M' }]
+  expect(ciChecks(changes, planTemplateMatrix(changes))).toMatchObject({
+    buildNative: true,
+    matrixNative: false,
+  })
+})
+
+it('表格矩阵覆盖每个独立组件与无组件场景，中心的双引擎回归和旧解析器均按条件裁剪', async () => {
+  const scenarios = planTemplateMatrix().scenarios.map(({ selected }) => selected)
+  for (const id of ['csv', 'excelize']) {
+    expect(scenarios).toContainEqual(['context-engine', id])
+    expect(scenarios).toContainEqual([id, 'exports', 'imports'])
+  }
+  expect(scenarios).toContainEqual(['context-engine'])
+  const test = 'apps/api/src/infra/spreadsheet.test.ts'
+  expect(selectTemplateFiles([test], new Set(['csv', 'excelize', 'exports', 'imports']))).toEqual([
+    test,
+  ])
+  for (const single of ['csv', 'excelize']) {
+    expect(selectTemplateFiles([test], new Set([single, 'exports', 'imports']))).toEqual([])
+  }
+  const files = [
+    'apps/api/src/features/context-engine/provisioning.files.test.ts',
+    'apps/api/src/infra/context-engine/parse.test.ts',
+  ]
+  await Promise.all(
+    files.map(async (file) => {
+      expect(projectedFiles).toContain(file)
+      const source = projectTemplateFile(
+        file,
+        await readFile(join(root, file)),
+        new Set(['context-engine']),
+      )
+      expect(source.toString()).not.toMatch(
+        /legacy-parser|parser\.py|VERLUMA_TEST_CONTEXT_PARSER_PYTHON|\/\/ endmodule/,
+      )
+      expect(source.toString()).toContain(
+        file.endsWith('/parse.test.ts') ? 'import { locationFor }' : 'import { AuthzService }',
+      )
+    }),
+  )
+})
+
+it('已跟踪与未跟踪的表格源码各归对应组件，裁剪与升级均剔除实验和编译产物', () => {
   const sources = [
     'libs/excelize/go/go.mod',
     'libs/excelize/go/go.sum',
@@ -529,15 +656,21 @@ it('已跟踪与未跟踪的表格源码同属导出模块，裁剪与升级均�
   ]
   for (const file of sources) {
     expect(isTransferSource(file)).toBe(true)
-    expect(describeTemplateFile(file)).toEqual({ kind: 'source', modules: ['exports'] })
+    expect(describeTemplateFile(file)).toEqual({ kind: 'source', modules: [file.split('/')[1]] })
   }
   for (const file of excluded) {
     expect(isTransferSource(file)).toBe(false)
     expect(isProjectFile(file)).toBe(false)
   }
   const files = sources.map((path) => ({ path, before: null, after: describeTemplateFile(path) }))
-  for (const selected of [new Set(), new Set(['exports', 'imports'])]) {
-    const retained = selected.size ? sources : []
+  for (const selected of [
+    new Set(),
+    new Set(['exports', 'imports']),
+    new Set(['excelize']),
+    new Set(['csv']),
+    new Set(['excelize', 'csv']),
+  ]) {
+    const retained = sources.filter((file) => selected.has(file.split('/')[1]))
     expect(selectTemplateFiles(sources, selected)).toEqual(retained)
     expect([...fixFiles({ commits: [{ files }] }, selected).paths]).toEqual(retained)
   }
@@ -661,7 +794,7 @@ it('模块随附文档时保留模块范围，纯文档改动跳过业务测试�
 it('修改导出模块时共同装配导入导出中心，业务测试只选择有改动的导出模块', () => {
   expect(planTemplateMatrix(['apps/api/src/features/exports/service.ts'])).toMatchObject({
     mode: 'affected',
-    scenarios: [{ selected: ['exports', 'imports'] }],
+    scenarios: [{ selected: ['csv', 'excelize', 'exports', 'imports'] }],
     testScopes: { core: false, modules: ['exports'] },
   })
 })
@@ -764,7 +897,7 @@ it('规划 CLI 读取 Git 改名两端；缺失、空或不完整的状态清单
 
 it('预览无写入，拒绝源目录、嵌套目录和非空目标', async () => {
   const preview = join(workspace, 'preview')
-  expect(create('--out', preview, '--dry-run')).toContain('full')
+  expect(create('--out', preview, '--dry-run', '--tables', 'csv')).toContain('full')
   expect(existsSync(preview)).toBe(false)
   for (const invalid of [root, join(root, 'nested-template')]) {
     expect(() => create('--out', invalid)).toThrow(/输出目录必须位于模板仓库之外/)
@@ -784,6 +917,8 @@ it.each(['redis', 'postgres'])('生产预设 %s 与两种存储、联网条件�
         '--out',
         join(workspace, 'preview'),
         '--dry-run',
+        '--tables',
+        'csv',
         '--state',
         state,
         '--storage',
@@ -800,7 +935,15 @@ it.each(['redis', 'postgres'])('生产预设 %s 与两种存储、联网条件�
 it('拒绝未知预设，排除现场凭据和备份', () => {
   for (const option of ['--state', '--storage']) {
     expect(() =>
-      create('--out', join(workspace, 'bad-deployment'), '--dry-run', option, 'unknown'),
+      create(
+        '--out',
+        join(workspace, 'bad-deployment'),
+        '--dry-run',
+        '--tables',
+        'csv',
+        option,
+        'unknown',
+      ),
     ).toThrow(/redis\|postgres/)
   }
   for (const file of [
@@ -919,7 +1062,9 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
     cwd,
     '--preset',
     preset,
-    ...(preset === 'full' ? [] : ['--state', 'postgres', '--storage', 'versitygw', '--offline']),
+    ...(preset === 'full'
+      ? ['--tables', 'csv,excelize']
+      : ['--state', 'postgres', '--storage', 'versitygw', '--offline']),
   )
   const deployment = JSON.parse(await readFile(join(cwd, 'scripts/deploy/preset.json'), 'utf8'))
   expect(deployment).toEqual({
@@ -944,7 +1089,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   expect(lock.modules).toEqual(
     preset === 'full'
       ? fullModules
-      : fullModules.filter((id) => id !== 'exports' && id !== 'imports'),
+      : fullModules.filter((id) => !['csv', 'excelize', 'exports', 'imports'].includes(id)),
   )
   expect(lock.baselineTree).toBe(
     execFileSync('git', ['rev-parse', `${lock.baselineCommit}^{tree}`], {
@@ -1100,7 +1245,7 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
       ].map(async (file) => {
         assert.doesNotMatch(
           await readFile(join(cwd, file), 'utf8'),
-          /(?:libs|@verluma)\/(?:csv|excelize)\b|rustup|golang:|setup-go|:transfers|VERLUMA_TRANSFER_BUDGET|VERLUMA_CSV_ASSET_DIR|EXCELIZE_BIN_PATH/,
+          /(?:libs|@verluma)\/(?:csv|excelize)\b|from=rust-tools|golang:|setup-go|:transfers|VERLUMA_TRANSFER_BUDGET|VERLUMA_CSV_ASSET_DIR|EXCELIZE_BIN_PATH/,
         )
       }),
     )
@@ -1174,7 +1319,9 @@ it.each(presets)('%s 派生工程独立验收', { tags: ['preset'] }, async (pre
   const full = inspect(root)
   const retained = inspect(cwd)
   expect(retained.modules).toEqual(
-    full.modules.filter((name) => !slim || !['imports', 'exports'].includes(name)),
+    full.modules.filter(
+      (name) => !slim || !['csv', 'excelize', 'imports', 'exports'].includes(name),
+    ),
   )
   expect(retained.permissions).toEqual(
     full.permissions.filter((name) => !slim || !/^(import|export):/.test(name)),

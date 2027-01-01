@@ -5,6 +5,7 @@ import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import { transitionSources } from '#shared/transition-sources'
 import {
   EmailSchema,
+  ExportFileFormatSchema,
   ImportJobSchema,
   PasswordSchema,
   RecordStatusSchema,
@@ -31,6 +32,22 @@ export const toImportJob = createRowMapper(ImportJobSchema, [
   'createdAt',
   'updatedAt',
 ])
+
+export function importFormat(filename: string) {
+  const name = filename.toLowerCase()
+  return name.endsWith('.csv') ? 'csv' : name.endsWith('.xlsx') ? 'xlsx' : undefined
+}
+
+// 旧任务固定生成 XLSX。新任务受理时将报告格式与安全预算一同绑定，重试不再选择格式。
+const reportPolicy = z.looseObject({ reportFormat: ExportFileFormatSchema.default('xlsx') })
+export function importPolicy(policy: unknown) {
+  const parsed = reportPolicy.safeParse(policy)
+  if (!parsed.success) {
+    return
+  }
+  const { reportFormat, ...budget } = parsed.data
+  return { reportFormat, budget }
+}
 
 export const IMPORT_PROTOCOL_VERSION = 1
 export const IMPORT_ATTEMPT_LIMIT = 3
@@ -303,21 +320,20 @@ export type ImportFileTypeDecision =
  * 支持 `.xlsx` / `.csv`，并容忍浏览器上传时常见的 `application/octet-stream` 通用类型。
  */
 export function evaluateImportFileType(filename: string, mimeType: string): ImportFileTypeDecision {
-  const lowerName = filename.toLowerCase()
+  const format = importFormat(filename)
   const lowerMime = mimeType.toLowerCase()
-  const isCsv = lowerName.endsWith('.csv')
-  const isXlsx = lowerName.endsWith('.xlsx')
-  if (!isCsv && !isXlsx) {
+  if (!format) {
     return { ok: false, reason: '仅支持 .xlsx 或 .csv 格式的导入文件' }
   }
   const isGenericMime = lowerMime === 'application/octet-stream'
-  const mimeMatches = isCsv
-    ? [spreadsheetFormats.csv.mimeType, 'application/csv'].includes(lowerMime) ||
-      lowerMime === 'text/plain' ||
-      isGenericMime
-    : lowerMime === spreadsheetFormats.xlsx.mimeType ||
-      lowerMime === 'application/vnd.ms-excel' ||
-      isGenericMime
+  const mimeMatches =
+    format === 'csv'
+      ? [spreadsheetFormats.csv.mimeType, 'application/csv'].includes(lowerMime) ||
+        lowerMime === 'text/plain' ||
+        isGenericMime
+      : lowerMime === spreadsheetFormats.xlsx.mimeType ||
+        lowerMime === 'application/vnd.ms-excel' ||
+        isGenericMime
   if (!mimeMatches) {
     return { ok: false, reason: '导入文件的 MIME 类型与扩展名不匹配' }
   }

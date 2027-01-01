@@ -20,6 +20,8 @@ import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-con
 import { adminContract } from '@verluma/contract'
 
 import {
+  getMemory,
+  changeMemory,
   getConversation,
   listAuditConversations,
   listAuditMessages,
@@ -35,6 +37,16 @@ import {
 const ai = implement(adminContract.ai).$context<AppRouterContext>().use(requireAuthMiddleware)
 
 export const adminRouter = {
+  getMemory: ai.getMemory.handler(
+    handlerGen(function* () {
+      return yield* getMemory()
+    }),
+  ),
+  changeMemory: ai.changeMemory.handler(
+    handlerGen(function* ({ input }) {
+      return yield* changeMemory(input)
+    }),
+  ),
   setTaskPreferences: ai.setTaskPreferences.handler(
     handlerGen(function* ({ input }) {
       return yield* setTaskPreferences(input)

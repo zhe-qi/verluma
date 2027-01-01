@@ -24,7 +24,8 @@ if (process.env.VERLUMA_DEV_LITE !== '1' && process.env.VERLUMA_DEV_LITE !== 'tr
   }
   const printing = resolve(root, 'libs/typst/scripts/prepare.ts')
   const transfers = resolve(root, 'scripts/dev/prepare-transfers.mjs')
-  if (existsSync(printing)) {
+  const worker = process.argv.includes('--worker')
+  if (!worker && existsSync(printing)) {
     execFileSync(process.execPath, [printing], { stdio: 'inherit', env })
   }
   const budget =
@@ -34,7 +35,19 @@ if (process.env.VERLUMA_DEV_LITE !== '1' && process.env.VERLUMA_DEV_LITE !== 'tr
           env,
           'VERLUMA_TRANSFER_BUDGET',
         )
-  if (budget && existsSync(resolve(root, 'libs/excelize/scripts/build.mjs'))) {
+  const context =
+    !worker &&
+    (env.CONTEXT_DATABASE_URL ??
+      defaults.CONTEXT_DATABASE_URL ??
+      env.CONTEXT_DATABASE_URL_FILE ??
+      defaults.CONTEXT_DATABASE_URL_FILE) &&
+    (env.CONTEXT_DATABASE_ROLES ?? defaults.CONTEXT_DATABASE_ROLES) &&
+    existsSync(resolve(root, 'apps/api/src/features/context-engine/module.ts'))
+  if (
+    (budget || context) &&
+    existsSync(transfers) &&
+    ['csv', 'excelize'].some((pkg) => existsSync(resolve(root, 'libs', pkg, 'scripts/build.mjs')))
+  ) {
     execFileSync(process.execPath, [transfers], { stdio: 'inherit', env })
   }
 }

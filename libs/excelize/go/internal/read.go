@@ -42,7 +42,7 @@ func (s *session) reserveInput(file *os.File) ([]string, error) {
 	unzip, available := s.Limits.Unzip, s.Limits.Temp-s.bytes
 	var spilled []string
 	for _, z := range archive.File {
-		if strings.Contains(z.Name, "\\") {
+		if strings.Contains(z.Name, "\\") || s.metadata != nil && (strings.HasPrefix(z.Name, "/") || strings.Contains("/"+z.Name+"/", "/../")) {
 			return nil, invalidFile
 		}
 		if z.UncompressedSize64 > uint64(unzip) {
@@ -91,6 +91,11 @@ func (s *session) read() (result error) {
 	if err := s.preflight(input); err != nil {
 		return err
 	}
+	if s.metadata != nil {
+		if err := s.checkSharedStrings(); err != nil {
+			return err
+		}
+	}
 	spilled, err := s.reserveInput(input)
 	if err != nil {
 		return err
@@ -124,6 +129,9 @@ func (s *session) read() (result error) {
 		}) {
 			return invalidFile
 		}
+	}
+	if s.Op == "structured" {
+		return s.structured(book, names)
 	}
 	if s.Op == "inspect" {
 		return s.inspect(book, names)

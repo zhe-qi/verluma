@@ -1,21 +1,34 @@
+// module:template
 import { execFile } from 'node:child_process'
+// endmodule
 import { randomUUID } from 'node:crypto'
+// module:template
 import process from 'node:process'
+// endmodule
+// module:template
 import { fileURLToPath } from 'node:url'
+// endmodule
+// module:template
 import { promisify } from 'node:util'
+// endmodule
 
 import { sql } from 'drizzle-orm'
 import { Effect, Layer } from 'effect'
 import { expect, it } from 'vitest'
+// module:template
 import { z } from 'zod'
+// endmodule
 
 import { AuthzService } from '#infra/authz.layer'
-import { localParser, type ContextParser } from '#infra/context-engine/parse'
+import type { ContextParser } from '#infra/context-engine/parse'
 import { DbService } from '#infra/db.layer'
 import type { HatchetService } from '#infra/hatchet.layer'
 import type { RedisService } from '#infra/redis.layer'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
+// module:template
+import { localParser } from '#testing/context-engine/legacy-parser'
+// endmodule
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub } from '#testing/stubs/hatchet.stub'
 import { redisLayerStub } from '#testing/stubs/redis.stub'
@@ -493,6 +506,7 @@ it('旧的 text-v1 任务仍按原协议构建、发布和重复消费', async (
   )
 }, 30_000)
 
+// module:template
 const python = process.env['VERLUMA_TEST_CONTEXT_PARSER_PYTHON']
 it.skipIf(!python)(
   '原件经独立解析进程、构建和清单交付，Word 子表和小面积印章不能静默成为依据',
@@ -593,3 +607,4 @@ stdout.buffer.write(data.getvalue())
   },
   45_000,
 )
+// endmodule

@@ -53,22 +53,10 @@ GRANT verluma_app, ctx_reader, ctx_source, ctx_intake, ctx_revoker, ctx_worker,
 
 ## 文件接入
 
-- 不安装 Python 可直接传 UTF-8 TXT、Markdown、CSV。目录只展示实际就绪的格式。单份原件和解析后正文分别最多 16 MiB。小于等于 700 KiB 可直接传输，大文件用 512 KiB 分片和原件 SHA-256 封口。Redis 按会话暂存 600 秒，每账号每个 10 分钟窗口最多写入 128 片。分片含原始内容，须像原件一样限制读取、持久化与备份。回执丢失时先按原请求键重试封口。只有明确收到分片不可用才重新暂存。
-- 可选的本机进程处理 PDF、PNG、JPEG、DOCX、XLSX、PPTX。按以下方式在仓库根目录安装，镜像部署时将解释器、依赖与脚本一起放入 API 环境，替换绝对路径。默认镜像不含该 Python 环境。
-
-```sh
-base="$PWD/apps/api/src/infra/context-engine"
-venv="$PWD/.cache/context-parser/venv"
-uv venv --python 3.12 "$venv"
-uv pip sync --python "$venv/bin/python" --require-hashes --only-binary :all: "$base/requirements.lock"
-"$venv/bin/python" -I -B "$base/parser.py" --check </dev/null
-```
-
-```sh
-export CONTEXT_PARSER='{"python":"/opt/parser/bin/python","script":"/opt/parser/parser.py","timeoutMs":60000}'
-```
-
-- 启动自检加载解析依赖和本地 OCR 权重。配置存在但缺脚本、依赖或权重会阻止 API 启动。Worker 只核对入库原件、解析正文和位置映射并构建索引，不重复调用 OCR。API 每个解析器实例并发上限为 1，单次超时可配至 120 秒。部署时隔离不可信文件处理进程，限制文件系统、网络出口、内存和 CPU。现有资源限额不能替代操作系统沙箱。
+- 基础格式只有 UTF-8 TXT、Markdown。Rust CSV 与 Go Excelize 可独立选装，分别接收 CSV 与 XLSX。目录只展示实际就绪的格式。单份原件和解析后正文分别最多 16 MiB。小于等于 700 KiB 可直接传输，大文件用 512 KiB 分片和原件 SHA-256 封口。Redis 按会话暂存 600 秒，每账号每个 10 分钟窗口最多写入 128 片。分片含原始内容，须像原件一样限制读取、持久化与备份。回执丢失时先按原请求键重试封口。只有明确收到分片不可用才重新暂存。
+- 旧 `CONTEXT_PARSER` 和 `context.parser` 已停用。升级前排空或暂停旧解析任务，分别检查 CSV WASM 与配套 Worker、Excelize 二进制与协议。移除组件后禁止新解析，已发布内容、原件映射和可复核的旧证据仍按当前权限与撤销状态读取。原件必须重新解析时先恢复对应组件。
+- PDF、PNG、JPEG、DOCX、PPTX 仅通过独立部署的 Docling 服务逐格式验收后开放。配置变化后重启 API，等待合成样本复验。Worker 只核对原件、正文和位置映射，不重复调用 OCR。本地向量化环境仍需独立维护。
+- 安装 AI 后可额外配置个人长期偏好。默认 `CONTEXT_HINDSIGHT_MODE=disabled`。启用前核对自托管服务、模型策略、清理流程和网络隔离。
 - 原件和正文摘要分开记录。引用支持从 1 起算的页、段落、单元格、幻灯片及左上角为原点的归一化区域。字节半开区间对应实际解析正文。扫描、混排、遗漏风险和识别置信度都须对照原件核验。待复核内容仍可定位，不用于自动确认、计算或送模摘录。授权阅读接口不返回原始二进制。
 
 ## 提交和读取

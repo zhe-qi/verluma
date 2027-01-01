@@ -18,7 +18,11 @@ export function UserTransferDialogs(_props: UserTransferDialogsProps) {
   return null
 }
 
-export function batchImportAction(_onClick: () => void) {
+export function useImportDisabledReason() {
+  return undefined
+}
+
+export function batchImportAction(_onClick: () => void, _disabledReason?: string) {
   return undefined
 }
 

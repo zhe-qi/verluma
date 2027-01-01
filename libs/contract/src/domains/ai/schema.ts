@@ -497,6 +497,7 @@ export const AiToolProjectionSourceSchema = z.object({
 
 export const AiStoredToolPartSchema = AiToolProjectionSourceSchema.extend({
   type: z.string().regex(/^tool-.+$/),
+  retention: z.literal('current').optional(),
 })
 
 export const AiMessageTextPartSchema = z.object({
@@ -595,6 +596,8 @@ const AiMessageMetadataSchema = AiMessagePositionSchema.extend({
   createdAt: IsoDateTimeSchema,
 })
 export const AiMessageSchema = AiMessageMetadataSchema.extend({
+  // 旧消息无法确定隐藏原因。仅目录提供无副作用的重新查询入口。
+  currentOnly: z.enum(['catalog', 'query']).optional(),
   // 仅允许同一身份在后台复核期间预览正文，缺省时必须等复核完成。
   cachePreview: z.literal(true).optional(),
   content: z.discriminatedUnion('visibility', [
@@ -743,3 +746,26 @@ export const AiPageReadResponseSchema = z.strictObject({
   result: AiPageReadResultSchema,
 })
 export type AiPageReadResult = z.infer<typeof AiPageReadResultSchema>
+
+export const AiMemoryPreferenceSchema = z.enum([
+  'table',
+  'list',
+  'examples',
+  'definition',
+  'checklist',
+  'summary',
+])
+export const AiMemoryStateSchema = z.strictObject({
+  available: z.boolean(),
+  enabled: z.boolean(),
+  version: z.int().nonnegative(),
+  preference: AiMemoryPreferenceSchema.nullable(),
+  status: z.enum(['empty', 'pending', 'saved']),
+  cleanupPending: z.boolean(),
+})
+export type AiMemoryState = z.infer<typeof AiMemoryStateSchema>
+export const ChangeAiMemorySchema = z.strictObject({
+  expectedVersion: z.int().nonnegative(),
+  change: AiMemoryPreferenceSchema.or(z.enum(['pause', 'resume', 'delete'])),
+})
+export type ChangeAiMemory = z.infer<typeof ChangeAiMemorySchema>

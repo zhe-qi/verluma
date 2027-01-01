@@ -89,6 +89,12 @@ await runScript(
       ) {
         skills.push('extend-ai-capability')
       }
+      if (domain.id === 'context-engine' || domain.id === 'ai') {
+        skills.push('context-engine')
+      }
+      if (domain.id === 'imports' || domain.id === 'exports') {
+        skills.push('data-transfer')
+      }
       const stateTransitions = await readTransitions(domain)
       const context = {
         ...domain,

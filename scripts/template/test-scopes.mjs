@@ -1,12 +1,34 @@
 import { execFileSync } from 'node:child_process'
 import { relative, resolve } from 'node:path'
 import process from 'node:process'
-import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { readMatrixChanges } from '../verify/ci.mjs'
 import { moduleDependencies } from './modules.gen.mjs'
 import { planTemplateMatrix, testModulesForPath } from './modules.mjs'
+
+/** 与执行入口共用 testScopes。装配矩阵扩大到 full 时，单测仍可能只需部分模块。 */
+export function describeScope(changes) {
+  const { testScopes } = planTemplateMatrix(changes)
+  if (testScopes) {
+    const modules = testScopes.core ? ['core', ...testScopes.modules] : testScopes.modules
+    return { all: false, modules, widePaths: [] }
+  }
+  // 只有全量回退才追溯原因。独立生成物也会触发全量，但有源码归属时只标出未知路径。
+  const candidates = []
+  let source
+  for (const change of changes ?? []) {
+    const scopes = planTemplateMatrix([change]).testScopes
+    if (!scopes) {
+      candidates.push(change)
+    } else if (scopes.core || scopes.modules.length) {
+      source = change
+    }
+  }
+  const widePaths = candidates
+    .filter((change) => !source || !planTemplateMatrix([source, change]).testScopes)
+    .map((change) => change.path)
+  return { all: true, modules: [], widePaths: [...new Set(widePaths)] }
+}
 
 export function selectScopeTests(files, scopes) {
   if (scopes === null) {
@@ -68,6 +90,7 @@ async function run() {
     }),
   )
   const discovered = listed.map(({ file }) => relative(root, file).replaceAll('\\', '/'))
+  const { readMatrixChanges } = await import('../verify/ci.mjs')
   const { files, scopes } =
     diff === undefined
       ? resolveTests(
@@ -89,12 +112,20 @@ async function run() {
   if (files.length > 0) {
     const args = ['test', ...files]
     if (values.report) {
-      args.push('--reporter=default', '--reporter=json', '--outputFile.json=' + values.report)
+      args.push(
+        '--experimental.recordDependencies',
+        '--reporter=default',
+        '--reporter=json',
+        '--outputFile.json=' + values.report,
+      )
     }
     execFileSync('pnpm', args, { cwd: root, stdio: 'inherit' })
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  await run()
+if (import.meta.main) {
+  run().catch((error) => {
+    console.error(error)
+    process.exitCode = 1
+  })
 }

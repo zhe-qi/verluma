@@ -142,11 +142,13 @@ function readField({ raw, mask: part }: { raw: string; mask: string }) {
 const newTask =
   /^(?:请|麻烦|现在|再|帮我|\s)*(?:新任务|另起(?:一项|一个)?任务|独立任务|重新开始|另(?:建|做|创建|办)一(?:份|条|次)|new task\b)[，,。:：\s]*/i
 const cancel =
-  /取消|撤销|暂停|放弃|算了|作废|终止|中止|停止|不(?:要|用|必)?(?:做|办|弄|处理|继续)了|不用了|不要了|\b(?:cancel|abort|stop|instead)\b/i
+  /取消|撤销|暂停|放弃|算了|作废|终止|中止|停止|不(?:要|用|必)?(?:做|办|弄|处理|继续)了|不用了|不要了|\b(?:cancel|abort|stop|instead|never mind|nevermind|forget it)\b/i
+const stopInstruction =
+  /^(?:请|麻烦|帮我|先|还是|please\s+|\s)*(?:取消|撤销|暂停|放弃|作废|终止|中止|停止|算了|不用了|不要了|不办了|\b(?:cancel|abort|stop|never mind|nevermind|forget it)\b)(?!.*(?:吗|呢|会怎么|会怎样|有什么|什么意思|是什么意思|后果))/i
 const negative =
-  /(?:不要|不再|不用|不必|无需|禁止|不准|不许|不得|不能|不允许|请勿|切勿|(?<![分区特])别|莫要|先不|暂时?不|勿|不(?=创建|新建|新增|提交|保存|执行|导出|预填|改)|\b(?:do not|don't|never|must not|no)\b)/i
+  /(?:不要|不再|不用|不必|无需|禁止|不准|不许|不得|不能|不允许|请勿|切勿|(?<![分区特])别|莫要|先不|暂时?不|勿|不(?=创建|新建|新增|提交|保存|执行|导出|预填|改|发布|停用|启用)|\b(?:not|don['’]t|can['’]t|cannot|never|no|without|avoid)\b)/i
 const actionWords =
-  /操作|办理|继续|申请|执行|提交|发起|修改|编辑|更新|变更|改|创建|新建|新增|添加|增加|生成|删除|移除|发布|保存|写入|导出|停用|禁用|启用|批准|审批|预填|填表|填写|填入|填好|勾选|选中|全选|放到|跳转|打开|筛选|切换|\b(?:execute|submit|create|add|edit|update|delete|publish|save|export|disable|enable|approve|pre-?fill|fill)\b/iu
+  /操作|办理|继续|申请|执行|提交|发起|修改|编辑|更新|变更|改|创建|新建|新增|添加|增加|生成|删除|移除|发布|保存|写入|导出|停用|禁用|启用|批准|审批|预填|填表|填写|填入|填好|勾选|选中|全选|放到|跳转|打开|筛选|过滤|前往|切换|\b(?:execute|submit|create|add|edit|update|delete|publish|save|export|disable|enable|approve|pre-?fill|fill|open|go to|navigate|filter)\b/iu
 const prefill =
   /预填|填(?:好|写|入|表)|帮我填|(?:^|请|先|只|给我)填(?:\s|一|这|到|个|公告)|\b(?:pre-?fill|fill(?: in| out)?)\b/i
 const notice = /公告|通知草稿|\b(?:notices?|announcements?)\b/i
@@ -158,6 +160,15 @@ const question =
   /如何|怎么|为什么|什么|哪些|哪种|是否|是不是|能否|可否|有没有|可不可以|能不能|多少|几个|数量|总数|步骤|教程|教我|只(?:查|看|讲|解释)|仅(?:查|看|解释)|[吗呢？?]|\b(?:how|why|guide|whether|can i|could i|has|was|is)\b/i
 const instruction =
   /如何|怎么(?:做|操作|发布|创建|修改|预填|填写)|步骤|教程|教我|手工|(?:^|请)(?:帮我)?(?:解释|讲解|说明|介绍|告诉我)|\b(?:how to|guide|explain)\b/i
+// 引述、示例、预演与讨论不表达执行意图。字段值已经由 splitRequest 和 readField 隔离。
+const discussion =
+  /示例|举例|例如|假如|假设|模拟|演示|翻译|复述|引用|原话|你说|他说|她说|(?:只|仅)(?:需|要)?(?:写|拟|讲|回答|预览|展示)|(?:只|仅)在聊天|在聊天里|只读|草拟|拟一|文案|\b(?:example|pretend|simulate|preview|hypothetical|translate|quote|describe|tutorial|what|when|would|could|should|can you|read.only|just answer|only explain)\b/i
+
+export function unresolvedOperation(text: string) {
+  return /(?:结果|操作|保存|提交|申请|导出|审批|请求|状态|回执)(?:还|仍|尚)?(?:未明|未知|未确认|不确定|不明|超时|没收到回执)|(?:没(?:有)?|未)收到(?:提交|操作|保存|导出)?回执|(?:保存|提交|导出)(?:后|时)(?:断流|断线|断网|连接中断)|\b(?:pending confirmation|(?:outcome|result|status|receipt) (?:is )?(?:still )?(?:unknown|missing|unclear|unconfirmed)|(?:no|missing) receipt|(?:save|submission|export|request) timed out)\b/i.test(
+    text,
+  )
+}
 const uuid = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi
 const scopeWords =
   /当前(?:的)?(?:页|列表|条件|筛选|结果|选中)|本页|这一页|页面|列表中|列表里|已选|所选|勾选|选中|筛选结果|当前范围|\b(?:current|selected|filtered|this page)\b/i
@@ -257,7 +268,7 @@ export function parseTaskRequest(intent: string) {
     .replace(newTask, (prefix) => (/另(?:建|做|创建|办)/.test(prefix) ? '创建' : ''))
     .trim()
   const command = exactCommand(raw)
-  const { parts, unclosed } = splitRequest(command ? '' : raw)
+  const { parts, unclosed } = splitRequest(command ? '' : raw.replace(/^[ \t]*>.*$/gm, ''))
   // 在“取消 A，改为 B”中，后半句必须能独立表达完整的新目标。
   const replacement = parts.findIndex(({ mask }, index) => index > 0 && correction.test(mask))
   const replace =
@@ -304,26 +315,55 @@ export function parseTaskRequest(intent: string) {
     return at !== -1 && actionWords.test(part.slice(at))
   })
   const denies = denied.length > 0
-  const noFilter = denied.some((part) => /筛选|过滤/.test(part))
-  const noJump = denied.some((part) => /跳转|打开|切换|前往/.test(part))
+  const noFilter = denied.some((part) => /筛选|过滤|\bfilter\b/i.test(part))
+  const noJump = denied.some((part) =>
+    /跳转|打开|切换|前往|\b(?:open|go to|navigate)\b/i.test(part),
+  )
   const filterOnly =
     noJump &&
-    denied.every((part) => !actionWords.test(part.replace(/跳转|打开|切换|前往/g, ''))) &&
-    instructions.some((part) => !negative.test(part) && /筛选|过滤/.test(part))
+    denied.every(
+      (part) =>
+        !actionWords.test(part.replace(/跳转|打开|切换|前往|\b(?:open|go to|navigate)\b/gi, '')),
+    ) &&
+    instructions.some((part) => !negative.test(part) && /筛选|过滤|\bfilter\b/i.test(part))
   const openOnly =
     noFilter &&
-    denied.every((part) => !actionWords.test(part.replace(/筛选|过滤/g, ''))) &&
-    instructions.some((part) => !negative.test(part) && /打开|前往|切换|跳转/.test(part))
+    denied.every((part) => !actionWords.test(part.replace(/筛选|过滤|\bfilter\b/gi, ''))) &&
+    instructions.some(
+      (part) => !negative.test(part) && /打开|前往|切换|跳转|\b(?:open|go to)\b/i.test(part),
+    )
   const querying =
     /^(?:请|帮我|麻烦|先|仅|只|再|\s)*(?:查|找|看|核实|统计|列出|显示|筛选|搜索|检索|核对|查看|对比|了解|读取|展示|检查|总结|概括|回顾|分析|复核|验证|核验)|\b(?:show|find|list|search|review|verify|summarize)\b/i.test(
       text,
     )
   const filling = prefill.test(text) && !denied.some((part) => /填|fill/i.test(part))
   const interrogative = question.test(text) || instruction.test(text) || /[？?]\s*$/.test(raw)
+  // 改口可以改变目标，不能消除同一句中尚未核实的操作结果。
+  const unresolved =
+    unresolvedOperation(text) ||
+    (replace && parts.slice(0, replacement).some(({ mask }) => unresolvedOperation(mask)))
+  const stop = instructions.some((part) => stopInstruction.test(part))
+  const resumeOperation =
+    !stop &&
+    !denies &&
+    !instruction.test(text) &&
+    !discussion.test(text) &&
+    /继续|续办|接着|恢复|重试|重新提交|再试一次|\b(?:resume|continue|retry|resubmit)\b/i.test(
+      text,
+    ) &&
+    /导出|操作|任务|提交|审批|申请|保存|预填|创建|停用|禁用|\b(?:export|task|job|operation|request|approval|submit|save|create|disable|pre-?fill)\b/i.test(
+      text,
+    )
+  const readOnly = unresolved || resumeOperation || discussion.test(text)
   const conditionalFill = /(?:没有|找不到|未找到|查不到|不存在|缺失)(?:时|则|就|再|的话)/.test(text)
   const previewOnly =
     filling &&
+    !readOnly &&
+    !unclosed &&
     (!interrogative || conditionalFill) &&
+    !/(?:能否|可否|可不可以|能不能|有哪些|是否|请问|讲解|解释|介绍|如何|怎么).*填|填[^,]*?(?:什么|条件|要求|流程|方法|步骤|吗)/.test(
+      text,
+    ) &&
     !instruction.test(text) &&
     !cancel.test(text) &&
     !/(?:仅|只)(?:要|需)?(?:查|核对|解释)/.test(text) &&
@@ -336,13 +376,17 @@ export function parseTaskRequest(intent: string) {
     notice.test(text) &&
     /草稿|draft/i.test(text) &&
     denies &&
-    denied.every((part) => /发布|publish/i.test(part) && !/创建|新增|提交|create/i.test(part))
+    denied.every(
+      (part) =>
+        /发布|publish/i.test(part) && !actionWords.test(part.replace(/发布|\bpublish\b/gi, '')),
+    )
   const cancellation =
-    !previewOnly &&
-    !draftOnly &&
-    !openOnly &&
-    !filterOnly &&
-    (denies || (cancel.test(text) && !interrogative && !querying))
+    stop ||
+    (!previewOnly &&
+      !draftOnly &&
+      !openOnly &&
+      !filterOnly &&
+      (denies || (cancel.test(text) && !interrogative && !querying)))
   const standaloneCorrection =
     hasAssignment &&
     !notice.test(text) &&
@@ -386,7 +430,7 @@ export function parseTaskRequest(intent: string) {
     notice.test(text) &&
     !ids.length &&
     !/(?:这|那|该|刚才|上一)(?:一)?(?:条|份|个)?公告/.test(text) &&
-    /列出|列表|统计|总数|数量|多少(?:条|个|份)|几(?:条|个|份)|所有公告|全部公告|\b(?:list|count|how many)\b/i.test(
+    /列出|列表|统计|总数|数量|多少(?:条|个|份)|几(?:条|个|份)|所有公告|全部公告|有哪些|哪些公告|\b(?:list|count|how many|which notices|which announcements)\b/i.test(
       text,
     )
   const stateQuestion =
@@ -438,15 +482,20 @@ export function parseTaskRequest(intent: string) {
       /查看|读取|访问|编辑|修改|停用|禁用|\b(?:read|update|disable)\b/i.test(text))
   const checkExport =
     command?.name === 'getExportStatus' ||
+    ((resumeOperation || unresolved) && exporting.test(text)) ||
     (!tutorial &&
       exporting.test(text) &&
-      /进度|回执|查账|结果|完成|成功|失败|生成了吗|下载了吗|怎么样|如何了|状态|审批通过了吗|\b(?:done|status|progress|result)\b/i.test(
+      /进度|回执|查账|结果|完成|成功|失败|生成了吗|下载了吗|怎么样|如何了|状态|审批通过了吗|\b(?:done|status|progress|result|fail|failed|error)\b/i.test(
         text,
       ) &&
-      (ids.length > 0 || /任务|上次|刚才|这次|是否|了吗|了没|回执|查账|如何了/.test(text)))
+      (ids.length > 0 ||
+        /任务|上次|上一次|刚才|刚刚|这次|是否|了吗|了没|回执|查账|如何了|\b(?:last|previous|this|that|task|job)\b/i.test(
+          text,
+        )))
   const informational =
     !previewOnly &&
-    (interrogative ||
+    (readOnly ||
+      interrogative ||
       tutorial ||
       collection ||
       checkNotice ||
@@ -454,7 +503,10 @@ export function parseTaskRequest(intent: string) {
       checkAccess ||
       checkExport ||
       (querying && !/[，,](?:然后|再|并|之后)/.test(text)) ||
-      /只(?:需|要)?(?:说明|查询|核对)|仅(?:回答|查询|说明)/.test(text))
+      /只(?:需|要)?(?:说明|查询|核对)|仅(?:回答|查询|说明)/.test(text) ||
+      /^(?:我|我们|系统)?(?:可以帮你|已经|已)(?:创建|发布|保存|提交|导出|批准)|^(?:审批|申请)(?:已经|已)?通过了|\b(?:i|we|you) (?:can|have|already)\b/i.test(
+        text,
+      ))
   const editing =
     /改|编辑|修订|更新|润色|优化|换成|换为|\b(?:edit|update|revise|rewrite|polish)\b/i.test(text)
   const action =
@@ -463,6 +515,7 @@ export function parseTaskRequest(intent: string) {
       !cancellation &&
       !previewOnly &&
       !standaloneCorrection &&
+      !filling &&
       (create ||
         editing ||
         /导出|批准|审批通过|审批驳回|提交申请|添加|增加|加上|变更|停用|禁用|启用|删除|发布|撤回|申请|执行|\b(?:export|approve|submit|add|disable|enable|delete|insert|publish|revoke)\b/i.test(
@@ -494,6 +547,10 @@ export function parseTaskRequest(intent: string) {
     independent,
     action,
     informational,
+    unresolved,
+    resumeOperation,
+    readOnly,
+    formReply: standaloneCorrection && !cancellation && !informational && !invalidFields,
     cancelled,
     changed,
     checkNotice,
@@ -510,7 +567,14 @@ export function parseTaskRequest(intent: string) {
         ? toolScope(command.name)
         : actionScope(text),
     scope: command ? toolScope(command.name) : actionScope(text),
-    needsReceipt: action || previewOnly || checking || checkAccess || checkExport,
+    needsReceipt:
+      action ||
+      previewOnly ||
+      resumeOperation ||
+      unresolved ||
+      checking ||
+      checkAccess ||
+      checkExport,
   }
 }
 
@@ -550,16 +614,18 @@ function userExportTarget(request: TaskRequest) {
   const target =
     /^(?:请|帮我|麻烦|为我|\s)*导出\s*(全部|所有|启用|停用|禁用)的?用户(?:列表)?(?:\s*(?:为\s*)?(csv|xlsx))?[。！!\s]*$/i.exec(
       request.raw,
+    ) ??
+    /^(?:please\s+)?export\s+(all|active|disabled)\s+users(?:\s+(?:as\s+)?(csv|xlsx))?[.!]?$/i.exec(
+      request.raw,
     )
   if (!target) {
     return
   }
-  const status =
-    target[1] === '全部' || target[1] === '所有'
-      ? undefined
-      : target[1] === '启用'
-        ? 'active'
-        : 'disabled'
+  const status = /^(?:全部|所有|all)$/i.test(target[1]!)
+    ? undefined
+    : /^(?:启用|active)$/i.test(target[1]!)
+      ? 'active'
+      : 'disabled'
   return {
     jobType: 'users',
     format: target[2]?.toLowerCase() ?? 'csv',
@@ -593,14 +659,22 @@ function exportTarget(request: TaskRequest) {
   const rest = clause ? text.replace(clause[0], '') : text
   const active = /启用|\bactive\b/i.test(rest)
   const disabled = /停用|禁用|\bdisabled\b/i.test(rest)
+  const formats = rest.match(/\b(?:csv|xlsx)\b/gi) ?? []
+  if (formats.length > 1) {
+    return
+  }
   const surplus = rest.replace(
-    /(?:请|帮我|再|为我|麻烦|现在|将|把|按|导出|全部|所有|可见|的|启用|停用|禁用|字典|类型|文件|表格|格式|以|为|仅|只|一份|一下|继续|[，,。.\s：:！!])|\b(?:csv|export|the|active|disabled|all|dictionaries|dictionary|as|please|by)\b/gi,
+    /(?:请|帮我|再|为我|麻烦|现在|将|把|按|导出|全部|所有|可见|的|启用|停用|禁用|字典|类型|文件|表格|格式|以|为|仅|只|一份|一下|继续|[，,。.\s：:！!])|\b(?:csv|xlsx|export|the|active|disabled|all|dictionaries|dictionary|as|please|by)\b/gi,
     '',
   )
   if (active === disabled || surplus || keyword === undefined || (clause && !keyword)) {
     return
   }
-  return { status: active ? 'active' : 'disabled', keyword } as const
+  return {
+    status: active ? 'active' : 'disabled',
+    keyword,
+    format: formats[0]?.toLowerCase() ?? 'csv',
+  } as const
 }
 
 function itemTarget(request: TaskRequest) {
@@ -682,7 +756,9 @@ function noticeFields(
         !/^(?:请|再|并|然后)?(?:提交给|交给|交|由|等|待)?(?:我|本人)(?:确认|核对|保存后请核对)$/.test(
           part,
         ) &&
-        !/^(?:请|先|暂时)?(?:不要|不必|不用|无需|不|别|勿)(?:保存|提交|发布|执行)$/.test(part) &&
+        !/^(?:(?:请|先|暂时)?(?:不要|不必|不用|无需|不|别|勿)(?:保存|提交|发布|执行)|(?:please )?(?:do not|don['’]t|never) (?:save|submit|publish|execute)\.?)$/i.test(
+          part,
+        ) &&
         !/^(?:置顶|不置顶|(?:不)?需要置顶|(?:维护|安全)类型|(?:(?:仅|只)?面向|发给|给)?(?:角色|部门)[\s：:0-9a-f、-]+)$/i.test(
           part,
         ),
@@ -754,11 +830,15 @@ function noticeSettings({ text, ids }: TaskRequest) {
 }
 
 const idList = z.array(z.uuid())
+// 创建动词必须直接指向公告草稿。“创建工单，附公告草稿”等复合任务不授权单独建公告。
+const createDraft =
+  /^(?:(?:请|帮我|麻烦|现在|再|先|给我|为我|发起|申请|提交)\s*)*(?:创建|新建|新增|建立)(?:并保存)?(?:一[个份条则])?(?:(?:关于|面向|给|针对|主题为|围绕)[^,]+的)?(?:置顶|维护|安全|系统|普通)*(?:公告|通知)草稿(?=,|$)|^(?:please\s+)?create\s+(?:an?\s+)?(?:(?:notice|announcement) draft|draft (?:notice|announcement))(?=,|\.?$)/i
 function noticeDraftMatches(request: TaskRequest, input: Record<string, unknown>) {
   const settings = noticeSettings(request)
   if (
     !settings ||
     !request.create ||
+    !createDraft.test(request.text) ||
     !notice.test(request.text) ||
     !/草稿|draft/i.test(request.text) ||
     !noticeFields(request, input, 'create') ||
@@ -779,7 +859,14 @@ function noticeDraftMatches(request: TaskRequest, input: Record<string, unknown>
 
 function paramTarget(request: TaskRequest) {
   const { fields, text, ids } = request
-  if (!/参数|\b(?:sys\.|params?\b)/i.test(text) || notice.test(text) || dict.test(text)) {
+  if (
+    !/参数|\b(?:sys\.|params?\b)/i.test(text) ||
+    notice.test(text) ||
+    dict.test(text) ||
+    ambiguousScope.test(text) ||
+    Object.keys(fields).some((name) => !['value', 'description', 'key'].includes(name)) ||
+    /工单|资料|用户|角色|部门|审批|导出|\b(?:user|role|department|ticket|export)\b/i.test(text)
+  ) {
     return
   }
   const keys = [...new Set(text.match(/\b[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+\b/gi))]
@@ -842,8 +929,7 @@ export function matchesPageForm(
     request.invalidFields ||
     request.ids.length ||
     request.informational ||
-    (request.cancelled &&
-      !(pending && request.changed && !negative.test(text) && !cancel.test(text)))
+    (request.cancelled && !(pending && request.formReply))
   ) {
     return false
   }
@@ -857,8 +943,7 @@ export function matchesPageForm(
       ) {
         return false
       }
-      const followup =
-        pending && request.changed && (!!fields.title || !!fields.content) && !request.create
+      const followup = pending && request.formReply && (!!fields.title || !!fields.content)
       if (!followup && (!request.previewOnly || !notice.test(text))) {
         return false
       }
@@ -871,7 +956,10 @@ export function matchesPageForm(
         return false
       }
       if (input['ask'] === true) {
-        return !followup && (!fields.title || !fields.content)
+        return Object.keys(input).length === 1 && !followup && (!fields.title || !fields.content)
+      }
+      if (Object.keys(input).some((name) => name !== 'title' && name !== 'content')) {
+        return false
       }
       if (followup) {
         const original = source ? parseTaskRequest(source) : undefined
@@ -917,11 +1005,20 @@ export function requestedPageAction(
   if (!title) {
     return
   }
-  const { raw, text, command, cancelled, previewOnly, noFilter, noJump } = parseTaskRequest(intent)
+  const { raw, text, command, cancelled, previewOnly, noFilter, noJump, readOnly, invalidFields } =
+    parseTaskRequest(intent)
   if (command) {
     return command.name === name && sameTarget(command.args, input) ? input : undefined
   }
-  if (cancelled || previewOnly || instruction.test(text) || (noJump && current !== pathname)) {
+  if (
+    cancelled ||
+    previewOnly ||
+    readOnly ||
+    invalidFields ||
+    instruction.test(text) ||
+    /如何|怎么|为什么|哪些|是否|能否|可否|[吗呢]|\b(?:how|why|can i)\b/i.test(text) ||
+    (noJump && current !== pathname)
+  ) {
     return
   }
   const parts = text.split(',').filter((part) => !negative.test(part))
@@ -934,6 +1031,7 @@ export function requestedPageAction(
     /筛选|筛出|筛(?:启用|停用)|过滤|放到|应用到|显示在|清除|清空|重置|\bfilter\b/i.test(positive)
   if (name === 'openPage') {
     return named &&
+      !noJump &&
       !filter &&
       /打开|前往|跳转|切换|切到|进入|去|带我到|\b(?:open|go to)\b/i.test(positive)
       ? input
@@ -1018,10 +1116,11 @@ export function matchesDisableSelection(intent: string) {
 }
 
 export function matchesDepartmentSelection(intent: string, department: string) {
-  const { text, ids, cancelled, informational } = parseTaskRequest(intent)
+  const { text, ids, cancelled, informational, readOnly } = parseTaskRequest(intent)
   if (
     ids.length ||
     cancelled ||
+    readOnly ||
     (informational && !/^筛选并(?:选中|勾选|全选)/.test(text)) ||
     ambiguousScope.test(text) ||
     userActive.test(text)
@@ -1059,9 +1158,7 @@ export function matchesWriteTarget(name: string, value: unknown, intent: string)
     case 'setUserStatus': {
       const target = statusTarget(request)
       return (
-        target?.ids.length === 1 &&
-        target.ids[0] === input['id'] &&
-        target.status === input['status']
+        target?.ids.length === 1 && sameTarget(input, { id: target.ids[0], status: target.status })
       )
     }
     case 'updateSystemParam':
@@ -1079,7 +1176,12 @@ export function matchesWriteTarget(name: string, value: unknown, intent: string)
       return (
         request.editing &&
         ids.length === 1 &&
-        dict.test(request.text) &&
+        /(?:字典项|\bdictionary item)\s*(?:编号|id)?\s*[:=]?\s*$/i.test(
+          request.text.toLowerCase().split(ids[0]!)[0]!,
+        ) &&
+        !ambiguousScope.test(request.text) &&
+        Object.keys(fields).every((name) => name === 'label' || name === 'value') &&
+        (fields.label?.mode === 'exact' || fields.value?.mode === 'exact') &&
         sameTarget(input, {
           id: ids[0],
           ...(fields.label?.mode === 'exact' && { label: fields.label.value }),
@@ -1099,9 +1201,7 @@ export function matchesWriteTarget(name: string, value: unknown, intent: string)
       }
       return (
         !!scope &&
-        input['jobType'] === 'dicts' &&
-        (input['format'] ?? 'csv') === 'csv' &&
-        sameTarget(input['filters'], filters)
+        sameTarget({ format: 'csv', ...input }, { jobType: 'dicts', format: scope.format, filters })
       )
     }
     default:
@@ -1157,7 +1257,11 @@ export function matchesChange(
     }
     case 'export': {
       const target = exportTarget(request)
-      return !!target && target.status === change.status && target.keyword === change.keyword
+      return (
+        target?.format === 'csv' &&
+        target.status === change.status &&
+        target.keyword === change.keyword
+      )
     }
   }
 }
@@ -1215,8 +1319,14 @@ export function normalizedGoal(request: TaskRequest) {
         const filters = z
           .strictObject({ status: z.enum(['active', 'disabled']), keyword: z.string().optional() })
           .safeParse(args['filters']).data
-        return args['jobType'] === 'dicts' && (args['format'] ?? 'csv') === 'csv' && filters
-          ? { kind: 'export', status: filters.status, keyword: filters.keyword ?? '' }
+        const format = args['format'] ?? 'csv'
+        return args['jobType'] === 'dicts' && (format === 'csv' || format === 'xlsx') && filters
+          ? {
+              kind: 'export',
+              status: filters.status,
+              keyword: filters.keyword ?? '',
+              ...(format === 'xlsx' && { format }),
+            }
           : request.command
       }
       default:
@@ -1236,7 +1346,8 @@ export function normalizedGoal(request: TaskRequest) {
   }
   const scope = exportTarget(request)
   if (scope) {
-    return { kind: 'export', ...scope }
+    const { format, ...selection } = scope
+    return { kind: 'export', ...selection, ...(format === 'xlsx' && { format }) }
   }
   if (notice.test(text)) {
     const kind = request.create ? 'createNoticeDraft' : 'notice'

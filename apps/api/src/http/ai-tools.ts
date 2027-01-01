@@ -17,6 +17,7 @@ import { estimateAiTokens, type AiJson } from '#features/ai/logic'
 import { requiredActions } from '#features/proposals/logic'
 import { newProposalsEnabled } from '#features/proposals/ports'
 import { type AiCapabilityRegistryShape } from '#shared/ai/capabilities'
+import type { ExportToolInputs } from '#shared/controlled-export'
 import { AppError } from '#shared/errors'
 import {
   ProposedChangeSchema,
@@ -180,6 +181,21 @@ export function describeAiTools(...args: Parameters<typeof availableAiTools>): A
   )
 }
 
+export function availableChanges(
+  allowed: ReadonlySet<Permission>,
+  approvals: boolean,
+  csv = false,
+) {
+  return ProposedChangeSchema.options.filter(
+    (schema) =>
+      (schema.shape.kind.value !== 'disable' || approvals) &&
+      (schema.shape.kind.value !== 'export' || csv) &&
+      requiredActions(schema.shape.kind.value, false).every(
+        (action) => isPermission(action) && allowed.has(action),
+      ),
+  )
+}
+
 function availableAiTools(
   registry: AiCapabilityRegistryShape,
   allowed: ReadonlySet<Permission>,
@@ -188,6 +204,7 @@ function availableAiTools(
   selectionView = false,
   options?: {
     approvals: boolean
+    exportInputs?: ExportToolInputs
     preview: boolean
     formPath?: string
     pageProtocol?: 2
@@ -257,21 +274,26 @@ function availableAiTools(
     return [{ name: tool.name, description, schema, riskTier: 'read' as const }]
   })
   const allowChanges = !onlyRead
-  const write = registry.listWriteTools().flatMap((tool) =>
-    allowChanges &&
-    !legacyWriteBlocked(tool.name) &&
-    allowed.has('ai:mutate') &&
-    allowed.has(tool.permission)
-      ? [
-          {
-            name: tool.name,
-            description: `${tool.description}（需人工审批）`,
-            schema: z.toJSONSchema(tool.schema, { io: 'input' }),
-            riskTier: 'write' as const,
-          },
-        ]
-      : [],
-  )
+  const write = registry.listWriteTools().flatMap((tool) => {
+    const schema = tool.name === 'createExportJob' ? options?.exportInputs?.schema : tool.schema
+    if (
+      !schema ||
+      !allowChanges ||
+      legacyWriteBlocked(tool.name) ||
+      !allowed.has('ai:mutate') ||
+      !allowed.has(tool.permission)
+    ) {
+      return []
+    }
+    return [
+      {
+        name: tool.name,
+        description: `${tool.description}（需人工审批）`,
+        schema: z.toJSONSchema(schema, { io: 'input' }),
+        riskTier: 'write' as const,
+      },
+    ]
+  })
   const pages = registry.listPages().filter((page) => allowed.has(page.permission))
   const pagePathnames = pages.map((page) => page.pathname)
   const layout = pagePathnames.includes('/dashboard')
@@ -289,13 +311,7 @@ function availableAiTools(
         ]
       : []
   const definitions = [...read, ...write, ...layout, ...preview, ...forms, ...cancel]
-  const changes = ProposedChangeSchema.options.filter(
-    (schema) =>
-      (schema.shape.kind.value !== 'disable' || options?.approvals) &&
-      requiredActions(schema.shape.kind.value, false).every(
-        (action) => isPermission(action) && allowed.has(action),
-      ),
-  )
+  const changes = availableChanges(allowed, !!options?.approvals, options?.exportInputs?.csv)
   const proposalTools =
     allowChanges && newProposalsEnabled() && allowed.has('ai:mutate') && changes.length
       ? [
@@ -303,7 +319,11 @@ function availableAiTools(
             name: 'proposeChange',
             riskTier: 'client' as const,
             description:
-              '仅用户明确要求变更时单独提出一项操作，等待管理台决定。notice 仅按已核实的公告 ID 修改现有草稿的标题或正文，不能发布或修改受众。item 为已有类型下新增普通字典项，export 为按明确状态及关键词（无则空串）导出字典 CSV，disable 仅接受用户明确提供的完整账号 ID 列表，禁止从样本推断全选。不可声称已执行。',
+              '仅用户明确要求变更时单独提出一项操作，等待管理台决定。notice 仅按已核实的公告 ID 修改现有草稿的标题或正文，不能发布或修改受众。item 为已有类型下新增普通字典项，' +
+              (changes.some(({ shape }) => shape.kind.value === 'export')
+                ? 'export 为按明确状态及关键词（无则空串）导出字典 CSV，'
+                : '') +
+              'disable 仅接受用户明确提供的完整账号 ID 列表，禁止从样本推断全选。不可声称已执行。',
             schema: z.toJSONSchema(z.strictObject({ change: z.union(changes) }), { io: 'input' }),
           },
         ]
@@ -397,7 +417,10 @@ export function failedToolPermission(
 export function classifyAiToolError(failure: unknown): AiActionableToolError {
   if (failure instanceof AppError) {
     const actionable = AiActionableToolErrorSchema.safeParse(failure.cause)
-    if (actionable.success && actionable.data.code === 'AMBIGUOUS_MATCH') {
+    if (
+      actionable.success &&
+      (actionable.data.code === 'AMBIGUOUS_MATCH' || actionable.data.code === 'INVALID_INPUT')
+    ) {
       return actionable.data
     }
   }

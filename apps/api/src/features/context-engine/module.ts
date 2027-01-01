@@ -5,10 +5,11 @@ import { Context, Effect, Layer } from 'effect'
 import { z } from 'zod'
 
 import { AuthzService } from '#infra/authz.layer'
+import { openParsers } from '#infra/context-engine/components'
+import { doclingParser } from '#infra/context-engine/docling'
 import { loadJieba } from '#infra/context-engine/jieba'
 import { openLedger, readDeepSeekBalance } from '#infra/context-engine/ledger'
 import { hostedModels, type ModelProvider } from '#infra/context-engine/models'
-import { localParser } from '#infra/context-engine/parse'
 import { localRetrieval } from '#infra/context-engine/retrieval'
 import { DbService } from '#infra/db.layer'
 import type { AppEnv } from '#infra/env'
@@ -19,6 +20,7 @@ import { CreationReview } from '#shared/creation-binding'
 import type { ModuleManifest } from '#shared/module-manifest'
 import type { ContextAssessment, ContextAssessmentInput } from '@verluma/contract'
 
+import { tableComponents } from '../../composition/table-components.gen.ts'
 import { locates, planRetrieval, reviewRelation } from './logic.ts'
 import { ContextBackend, ContextDatabase, ContextModels, withReviewedTransaction } from './ports.ts'
 import { checkDatabaseRoles } from './repo.ts'
@@ -46,6 +48,7 @@ export function contextDatabaseLayer(
     AppEnv,
     | 'APP_ROLE'
     | 'CONTEXT_PARSER'
+    | Extract<keyof AppEnv, `CONTEXT_DOCLING_${string}`>
     | 'CONTEXT_RETRIEVAL'
     | 'CONTEXT_SEGMENTER_WASM'
     | 'CONTEXT_DATABASE_URL'
@@ -103,14 +106,39 @@ export function contextDatabaseLayer(
       if (retrieval) {
         yield* Effect.addFinalizer(() => Effect.sync(retrieval.close))
       }
-      const parserConfig = env.CONTEXT_PARSER
-      const parser =
-        parserConfig && env.APP_ROLE !== 'worker'
-          ? yield* Effect.tryPromise({
-              try: async (signal) => localParser(parserConfig, signal),
-              catch: () => new Error('上下文解析组件配置或自检失败，请检查本机解释器、脚本和依赖'),
-            })
-          : undefined
+      if (env.CONTEXT_PARSER) {
+        yield* Effect.logWarning(
+          'CONTEXT_PARSER 已停用。请按格式选装表格组件或配置独立 Docling 服务',
+        )
+      }
+      const components =
+        env.APP_ROLE === 'worker'
+          ? undefined
+          : yield* Effect.acquireRelease(
+              Effect.promise(() =>
+                openParsers(
+                  tableComponents,
+                  env.CONTEXT_DOCLING_URL
+                    ? doclingParser({
+                        url: env.CONTEXT_DOCLING_URL,
+                        key: env.CONTEXT_DOCLING_KEY,
+                        version: env.CONTEXT_DOCLING_VERSION ?? '',
+                        formats: env.CONTEXT_DOCLING_FORMATS?.split(',').map((f) => f.trim()) ?? [],
+                        timeoutMs: Number(env.CONTEXT_DOCLING_TIMEOUT_MS ?? 15_000),
+                        concurrency: Number(env.CONTEXT_DOCLING_CONCURRENCY ?? 1),
+                      })
+                    : undefined,
+                ),
+              ),
+              (resource) => Effect.promise(resource.close),
+            )
+      const parser = components?.parser
+      if (parser && tableComponents.csv && !parser.formats.includes('csv')) {
+        yield* Effect.logWarning('CSV 解析不可用，请检查 Rust 资产和协议')
+      }
+      if (parser && tableComponents.xlsx && !parser.formats.includes('xlsx')) {
+        yield* Effect.logWarning('XLSX 解析不可用，请检查 Excelize 资产和协议')
+      }
       return { db, roles, wakeup, segment, retrieval, parser }
     }),
   )
@@ -312,6 +340,7 @@ export const moduleManifest = {
   id: 'context-engine',
   registry: { bindings: ['admin:context-engine'] },
   files: [
+    '.agents/skills/context-engine/SKILL.md',
     'apps/api/src/features/context-engine/**',
     'apps/api/src/infra/context-engine/**',
     'apps/api/src/shared/context-engine/**',

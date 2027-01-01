@@ -12,12 +12,18 @@ const files = (specs: TestSpecification[]) => new Set(specs.map((s) => projectPa
 
 const byPath = (left: string, right: string) => left.localeCompare(right, 'en')
 
-function compare(plan: Set<string>, related: Set<string>, fallback: Set<string>) {
+function compare(
+  plan: Set<string>,
+  related: Set<string>,
+  fallback: Set<string>,
+  pr: Set<string> | null,
+) {
   // 无依赖记录、上次失败等原因会使 Vitest 无条件选中测试，不能据此推断有依赖。
   const matches = related.difference(fallback)
   const comparable = plan.difference(fallback)
   return {
     unconditional: fallback.size,
+    outsidePrPlan: pr ? [...matches.difference(pr)].sort(byPath) : null,
     comparableInPlan: comparable.size,
     matches: matches.size,
     outsidePlan: [...matches.difference(plan)].sort(byPath),
@@ -25,13 +31,18 @@ function compare(plan: Set<string>, related: Set<string>, fallback: Set<string>)
   }
 }
 
-async function relatedTo(vitest: Vitest, planned: Set<string>, paths: string[]) {
+async function relatedTo(
+  vitest: Vitest,
+  planned: Set<string>,
+  paths: string[],
+  pr: Set<string> | null,
+) {
   const select = async (input: string[]) => {
     vitest.config.related = input
     return files(await vitest.getRelevantTestSpecifications())
   }
   const fallback = await select([resolve('verluma-probe-' + randomUUID())])
-  return compare(planned, await select(paths), fallback)
+  return compare(planned, await select(paths), fallback, pr)
 }
 
 type ImportSite = { test: string; line: number; specifier: string }
@@ -118,7 +129,7 @@ export async function compareTests(
     } else {
       planned = files(await vitest.globTestSpecifications(step.slice(1)))
     }
-    const fromSource = await relatedTo(vitest, planned, paths)
+    const fromSource = await relatedTo(vitest, planned, paths, pr)
     // 依赖缓存是否启用在 Vitest 实例创建时确定，不能在已有实例上临时切换。
     const recorded = await createVitest('test', {
       watch: false,
@@ -131,7 +142,7 @@ export async function compareTests(
         planned: planned.size,
         direct: await directImports(vitest, all, new Set(changes.map((c) => c.path)), planned, pr),
         static: fromSource,
-        recorded: await relatedTo(recorded, planned, paths),
+        recorded: await relatedTo(recorded, planned, paths, pr),
       }
     } finally {
       await recorded.close()

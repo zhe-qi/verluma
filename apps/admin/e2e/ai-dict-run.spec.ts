@@ -131,7 +131,9 @@ async function open(page: Page, pilot: Pilot) {
 test.describe('字典助手', () => {
   test.skip(Boolean(process.env.E2E_BASE_URL), '固定授权、字典与 Run 回执，隔离实际写入')
 
-  test('字典规范原文只在本轮读取，换版不自动预填，跳过资料需要再次确认', async ({ page }) => {
+  test('字典规范原文只在本轮读取，换版不自动预填，跳过资料需要再次确认 @step-evidence', async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 360, height: 740 })
     if (!isPermission('context:read')) {
       await open(page, {

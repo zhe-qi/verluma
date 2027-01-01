@@ -11,6 +11,7 @@ import {
   listImportIssues,
   downloadImportTemplate,
   getImportJobById,
+  listImportFormats,
   listImportJobs,
   presignImportErrorReportDownload,
   presignImportUpload,
@@ -22,6 +23,11 @@ const admImports = implement(adminContract.imports)
   .use(requireAuthMiddleware)
 
 export const adminRouter = {
+  formats: admImports.formats.handler(
+    handlerGen(function* () {
+      return yield* listImportFormats()
+    }),
+  ),
   list: admImports.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listImportJobs(input)

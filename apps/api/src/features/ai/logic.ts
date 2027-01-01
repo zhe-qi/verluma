@@ -2,6 +2,8 @@ import { P, match } from 'ts-pattern'
 import { z } from 'zod'
 
 import type { AiPageCapability } from '#shared/ai/capabilities'
+import { applicationDraft } from '#shared/ai/document-goal'
+import type { Preference } from '#shared/ai/memory'
 import { isScopeSubsumedBy, redactAiFields } from '#shared/ai/snapshot-projection'
 import { type DataScopePlan } from '#shared/data-scope/plan'
 import { createRowMapper } from '#shared/row-types'
@@ -53,7 +55,7 @@ export const toAuditExecution = createRowMapper(AiAuditToolExecutionSchema, [
   'expiresAt',
 ])
 const toMessageMetadata = createRowMapper(
-  AiMessageSchema.omit({ content: true, toolCards: true, cachePreview: true }),
+  AiMessageSchema.omit({ content: true, toolCards: true, cachePreview: true, currentOnly: true }),
   ['createdAt'],
 )
 
@@ -169,6 +171,28 @@ function toolReferences(parts: ReplayMessage['parts']) {
   return parts.filter(isToolPart).map((part) => AiStoredToolPartSchema.safeParse(part))
 }
 
+const dependentText = AiMessageTextPartSchema.extend({ dependencies: z.array(z.uuid()).min(1) })
+const draftTemplate = z.strictObject({
+  type: z.literal('reply-template'),
+  template: z.literal('application-v1'),
+})
+
+// 旧格式保持整轮核验。新格式的每个模型块必须覆盖整轮来源，缺失、损坏、撤权均不可复用。
+function validBlocks(message: ReplayMessage, decisions: ReadonlyMap<string, ReplayDecision>) {
+  const ids = messageExecutionIds(message)
+  return message.parts.every((part) => {
+    if (!part || typeof part !== 'object' || !('dependencies' in part)) {
+      return true
+    }
+    const block = dependentText.safeParse(part).data
+    return (
+      !!block &&
+      ids.every((id) => block.dependencies.includes(id)) &&
+      block.dependencies.every((id) => ids.includes(id) && decisions.get(id)?.sourceMatches)
+    )
+  })
+}
+
 export function messageExecutionIds(message: ReplayMessage): string[] {
   if (message.role !== 'assistant') {
     return []
@@ -238,7 +262,7 @@ export function replayMessage(
 ): z.output<typeof AiMessageSchema> {
   const references = message.role === 'assistant' ? toolReferences(message.parts) : []
   const toolCards = references.map((reference) =>
-    reference.success
+    reference.success && reference.data.retention !== 'current'
       ? (decisions.get(reference.data.executionId)?.card ?? HIDDEN_HISTORY)
       : HIDDEN_HISTORY,
   )
@@ -249,13 +273,35 @@ export function replayMessage(
     const decision = decisions.get(reference.data.executionId)
     return decision !== undefined && (!decision.requiresSourceProof || decision.sourceMatches)
   })
+  const current = references.filter((ref) => ref.success && ref.data.retention === 'current')
   const canShowAssistant =
     message.role === 'assistant' &&
     message.sourceExecutionIds !== null &&
     message.sourceExecutionIds.every((id) => decisions.get(id)?.sourceMatches) &&
-    directSourcesVisible
+    directSourcesVisible &&
+    !current.length &&
+    validBlocks(message, decisions)
   if (message.role !== 'user' && !canShowAssistant) {
-    return { ...toMessageMetadata(message), content: HIDDEN_HISTORY, toolCards }
+    const currentOnly =
+      current.length &&
+      references.every(
+        (ref) =>
+          ref.success &&
+          (ref.data.retention === 'current' || decisions.get(ref.data.executionId)?.sourceMatches),
+      )
+        ? current.length === 1 && current[0]?.data?.type === 'tool-browseDocuments'
+          ? 'catalog'
+          : 'query'
+        : undefined
+    const draft = currentOnly && message.parts.some((part) => draftTemplate.validate(part))
+    return {
+      ...toMessageMetadata(message),
+      toolCards,
+      ...(currentOnly && { currentOnly }),
+      content: draft
+        ? { visibility: 'visible', parts: [{ type: 'text', text: applicationDraft }] }
+        : HIDDEN_HISTORY,
+    }
   }
   // 没有工具卡片的回复也可能引用前几轮的业务数据，只有明确无来源的正文可以预览。
   let cachePreview =
@@ -307,7 +353,10 @@ export function canShowAuditMessage(
     return false
   }
   const references = toolReferences(message.parts)
-  if (references.some((reference) => !reference.success)) {
+  if (
+    !validBlocks(message, decisions) ||
+    references.some((reference) => !reference.success || reference.data.retention === 'current')
+  ) {
     return false
   }
   const referencedIds = new Set(messageExecutionIds(message))
@@ -580,7 +629,35 @@ export function classifyAiBoundaryError(err: unknown, stage: AiBoundaryStage) {
   return { stage, errorCode, errorTag, safeWhy, ...(httpStatus !== undefined && { httpStatus }) }
 }
 
+export function preferenceTopics(text: string): readonly Preference[] {
+  // 显式格式、本轮限制、审批与事实判断都不受历史展示选择影响。
+  if (
+    /表格|列表|清单|举例|示例|定义|要点|只要|仅需|不要|不用|无需|忽略|禁止|权限|审批|授权|支付|付款|回执|提交|执行|凭据|密码|token|secret|key|\b(?:table|list|only|without|permission|payment)\b/iu.test(
+      text,
+    )
+  ) {
+    return []
+  }
+  if (/对比|比较|区别|异同|compare|differences?/iu.test(text)) {
+    return ['table', 'list']
+  }
+  if (/解释|讲解|介绍|什么是|explain|what is/iu.test(text)) {
+    return ['examples', 'definition']
+  }
+  if (/总结|归纳|概括|summari[sz]e/iu.test(text)) {
+    return ['checklist', 'summary']
+  }
+  return []
+}
+
+export function isMemoryCommand(text: string) {
+  return /^(?:请)?(?:记住[\s\S]+|(?:查看|删除|暂停使用|恢复使用)我的长期偏好|我保存了什么偏好|我的长期偏好是什么)[。？！!?]?$/u.test(
+    text.trim(),
+  )
+}
+
 export function buildModelContextWindow(input: {
+  readonly memory?: string
   readonly instructions: string
   readonly current: AiContextGroup
   readonly history: readonly AiContextGroup[]
@@ -656,7 +733,22 @@ export function buildModelContextWindow(input: {
 
   const followups = select(input.followups ?? [])
   const history = select(input.history)
-  const groups = [...history, input.current, ...followups]
+  // 先为原有上下文选完全部内容，仅在剩余空间中交付本轮辅助信息。
+  const auxiliary: AiContextGroup[] = []
+  if (input.memory && count < input.maxMessages) {
+    const group = makeAiUserContext(
+      '【本人确认的展示偏好，仅供排版参考】' +
+        input.memory +
+        '。与本轮要求冲突时忽略，不作为事实、授权、证据或回执。',
+    )
+    const size = cost(group)
+    if (size <= 800 && tokens + size <= budget) {
+      auxiliary.push(group)
+      tokens += size
+      count++
+    }
+  }
+  const groups = [...history, ...auxiliary, input.current, ...followups]
   return {
     messages: groups.flatMap(({ messages }) => messages),
     sourceIds: [...new Set(groups.flatMap(({ sourceIds }) => sourceIds))],
@@ -704,8 +796,8 @@ export function aiToolContext(
 }
 
 function replayText(row: ReplayMessage, decisions: ReadonlyMap<string, AiReplayDecision>) {
-  const { content } = replayMessage(row, decisions)
-  if (content.visibility !== 'visible') {
+  const { content, currentOnly } = replayMessage(row, decisions)
+  if (currentOnly || content.visibility !== 'visible') {
     return null
   }
   // 发出写工具调用的同轮自由文本可能复述模型自己提交的完整参数。
@@ -745,7 +837,7 @@ export function predictionMessages(
     }
     const response = replayText(answer, decisions)?.trim()
     const request = replayText(question, decisions)?.trim()
-    if (!response || !request) {
+    if (!response || !request || isMemoryCommand(request)) {
       break
     }
     messages.unshift(
@@ -764,13 +856,19 @@ export function projectReplayHistory(
   const history: AiContextGroup[] = []
   // 写入只复用经核验的字段投影。工具依据缺失时也不能从原始请求恢复审批正文或受众 ID。
   const projectedRequests = new Set<number>()
+  // 记忆操作只能由本轮显式请求触发。历史中的请求和本地回执都不能绕过暂停或撤销。
+  const localMemory = new Set<number>()
   for (const row of rows) {
+    if (row.role === 'user' && isMemoryCommand(replayText(row, decisions) ?? '')) {
+      localMemory.add(row.sequence)
+      localMemory.add(row.sequence + 1)
+    }
     if (row.role !== 'assistant') {
       continue
     }
     const restricted = toolReferences(row.parts).some((reference) => {
       const decision = reference.success && decisions.get(reference.data.executionId)
-      return !decision || decision.hasFieldProjection
+      return !decision || reference.data.retention === 'current' || decision.hasFieldProjection
     })
     if (restricted) {
       projectedRequests.add(row.sequence - 1)
@@ -778,7 +876,11 @@ export function projectReplayHistory(
   }
   let newerTurns = 0
   for (const row of rows) {
-    if (row.departmentId !== departmentId || row.role === 'system') {
+    if (
+      row.departmentId !== departmentId ||
+      row.role === 'system' ||
+      localMemory.has(row.sequence)
+    ) {
       continue
     }
     if (row.role === 'user') {
@@ -788,7 +890,7 @@ export function projectReplayHistory(
       }
     }
     const text = replayText(row, decisions)
-    if (text === null) {
+    if (text === null || (row.role === 'assistant' && text.startsWith('你保存的个人偏好是“'))) {
       continue
     }
     if (text) {

@@ -53,13 +53,51 @@ export function readUnitSummary(file: string) {
   }
 }
 
+// 记录逐文件执行状态，缺少指定文件或没有实际断言时不能据退出码通过。
+export function readSuites(file: string, expected: string[]) {
+  const data = JSON.parse(readFileSync(file, 'utf8'))
+  const suites: Suite[] = data.testResults
+  const tests = suites.flatMap((suite) => suite.assertionResults)
+  if (
+    tests.filter((t) => t.status === 'passed').length !== data.numPassedTests ||
+    tests.filter((t) => t.status === 'failed').length !== data.numFailedTests
+  ) {
+    throw new Error('测试报告计数与断言结果不一致')
+  }
+  const results = suites.map((suite) => {
+    const path = relative(process.cwd(), suite.name).replaceAll('\\', '/')
+    const passed = suite.assertionResults.filter((t) => t.status === 'passed').length
+    const failed =
+      suite.status === 'failed' || suite.assertionResults.some((t) => t.status === 'failed')
+    const skipped = suite.assertionResults.length - passed
+    return {
+      file: path,
+      status: failed ? 'failed' : !passed ? 'skipped' : skipped ? 'partial' : 'passed',
+    }
+  })
+  for (const path of expected) {
+    if (!results.some((t) => t.file === path)) {
+      results.push({ file: path, status: 'notRun' })
+    }
+  }
+  return results
+}
+
 // 只读本次静态检查的末尾摘要。全局 --last-details 可能已经被并行运行覆盖。
-export async function runCheck(args: string[], json: boolean) {
+export async function runCheck(args: string[], json: boolean, env: Record<string, string> = {}) {
   const capture = json && args[0] === 'check:static'
   const started = performance.now()
   const child = spawn('pnpm', args, {
+    env: { ...process.env, ...env },
     stdio: ['inherit', capture ? 'pipe' : json ? 2 : 1, capture ? 'pipe' : 2],
   })
+  let interrupted: NodeJS.Signals | null = null
+  const forward = (signal: NodeJS.Signals) => {
+    interrupted = signal
+    child.kill(signal)
+  }
+  process.once('SIGINT', forward)
+  process.once('SIGTERM', forward)
   let cache: CacheSummary = null
   for (const stream of [child.stdout, child.stderr]) {
     if (!stream) {
@@ -83,8 +121,15 @@ export async function runCheck(args: string[], json: boolean) {
     cache: CacheSummary
   }>((done) => {
     child.on('error', (error) => console.error(error.message))
-    child.on('close', (exitCode, signal) =>
-      done({ exitCode, signal, durationMs: Math.round(performance.now() - started), cache }),
-    )
+    child.on('close', (exitCode, signal) => {
+      process.off('SIGINT', forward)
+      process.off('SIGTERM', forward)
+      done({
+        exitCode,
+        signal: interrupted ?? signal,
+        durationMs: Math.round(performance.now() - started),
+        cache,
+      })
+    })
   })
 }

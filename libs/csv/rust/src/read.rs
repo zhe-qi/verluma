@@ -83,6 +83,7 @@ impl Record {
 
 pub(super) struct Reader {
     limits: Limits,
+    source_positions: bool,
     total: usize,
     line: u32,
     cells: u32,
@@ -97,9 +98,10 @@ pub(super) struct Reader {
 }
 
 impl Reader {
-    pub(super) fn new(limits: Limits) -> Self {
+    pub(super) fn new(limits: Limits, source_positions: bool) -> Self {
         Self {
             limits,
+            source_positions,
             total: 0,
             line: 1,
             cells: 0,
@@ -145,16 +147,14 @@ impl Reader {
         let paired = byte == b'\n' && self.cr;
         self.cr = byte == b'\r';
         let newline = matches!(byte, b'\r' | b'\n');
-        if newline && self.record.state != State::Quoted {
-            if paired {
-                return Ok(false);
-            }
-            let emit = self.record.raw > 0;
-            if emit {
-                self.complete()?;
-            }
+        let terminator = newline && self.record.state != State::Quoted;
+        if terminator && paired {
+            return Ok(false);
+        }
+        // 普通导入忽略空行，原件定位模式保留空行并计入行数和单元格预算。
+        if terminator && self.record.raw == 0 && !self.source_positions {
             self.next_line()?;
-            return Ok(emit);
+            return Ok(false);
         }
 
         let record = &mut self.record;
@@ -168,6 +168,11 @@ impl Reader {
             if self.cells == self.limits.cells {
                 return Err(Reason::MaxCells.at(line, 1));
             }
+        }
+        if terminator {
+            self.complete(self.total - 1)?;
+            self.next_line()?;
+            return Ok(true);
         }
         if record.raw == self.limits.record {
             return Err(Reason::MaxRecordBytes.at(line, column));
@@ -240,7 +245,7 @@ impl Reader {
         len
     }
 
-    fn complete(&mut self) -> Result<(), Error> {
+    fn complete(&mut self, end: usize) -> Result<(), Error> {
         let record = &mut self.record;
         record.end_field(self.line)?;
         if self.cells == 0 {
@@ -252,6 +257,19 @@ impl Reader {
         self.cells += record.columns;
         record.bytes[..4].copy_from_slice(&record.start.to_le_bytes());
         record.bytes[4..8].copy_from_slice(&record.columns.to_le_bytes());
+        if self.source_positions {
+            // 半开区间不含记录终止符，起始 BOM 归表头。此时无需预读 CR 后的字节。
+            let start = if self.ordinal == 0 {
+                0
+            } else {
+                end - record.raw
+            };
+            record.bytes.extend_from_slice(&self.line.to_le_bytes());
+            record
+                .bytes
+                .extend_from_slice(&(start as u32).to_le_bytes());
+            record.bytes.extend_from_slice(&(end as u32).to_le_bytes());
+        }
         self.pending = true;
         Ok(())
     }
@@ -339,7 +357,7 @@ impl Reader {
             return Err(Reason::UnclosedQuote.at(self.line, self.record.columns));
         }
         if self.record.raw > 0 {
-            self.complete()?;
+            self.complete(self.total)?;
             return Ok(self.emit(batch, 1));
         }
         if self.cells == 0 {

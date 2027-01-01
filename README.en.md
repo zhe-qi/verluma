@@ -187,13 +187,13 @@ From the template repository root, choose a new or empty directory outside the r
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm template create --out ../my-app
+pnpm template create --out ../my-app --tables csv,excelize
 cd ../my-app
 pnpm install --frozen-lockfile
 pnpm context
 ```
 
-The last command lists the features in your new project. The generator includes all modules by default. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops,printing`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
+The last command lists the features in your new project. This example includes both Rust CSV and Go Excelize. With imports and exports enabled, specify `--tables csv`, `--tables excelize`, or both as shown above. Without imports and exports, you can still select either component for the knowledge base. Omitting both leaves TXT and Markdown available unless you configure a document service. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops,printing`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
 
 The generator rebuilds the registries, routes, Cedar schema, and initial migration for your selection. The directory name `my-app` does not determine the package names. To rename packages and database roles, run `pnpm rename` before initializing the database. See the [template customization guide](https://zheqi.mom/docs/create-project), then follow the quick start above.
 

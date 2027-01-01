@@ -36,6 +36,7 @@ import {
 import { EXPORT_FORMAT_BADGES } from './constants'
 import { FileDropzone } from './file-dropzone'
 import { ImportReview } from './import-review'
+import { FormatNotice, useExportFormat, useTransferFormats } from './transfer-formats'
 import { useTaskSubmitted } from './use-task-submitted'
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -67,6 +68,8 @@ function downloadTemplate(template: { filename: string; mimeType: string; conten
 }
 
 function UserImportDialog({ close }: { close: () => void }) {
+  const availability = useTransferFormats('imports')
+  const { formats } = availability
   const [files, setFiles] = useState<File[]>([])
   const file = files.length === 1 ? files[0] : undefined
   const client = useQueryClient()
@@ -76,7 +79,10 @@ function UserImportDialog({ close }: { close: () => void }) {
     mutationFn: (format: ExportFileFormat) =>
       orpcClient.imports.downloadTemplate({ jobType: 'users', format }),
     onSuccess: downloadTemplate,
-    onError: (error) => applyServerError(error),
+    onError: (error) => {
+      void availability.refresh()
+      applyServerError(error)
+    },
   })
   const [upload, setUpload] = useState<AbortController | null>(null)
   useEffect(() => () => upload?.abort(), [upload])
@@ -114,6 +120,7 @@ function UserImportDialog({ close }: { close: () => void }) {
       }
     },
     onError: (error) => {
+      void availability.refresh()
       if (error.name === 'AbortError') {
         setFiles([])
       } else if (error.name === 'TimeoutError') {
@@ -125,7 +132,8 @@ function UserImportDialog({ close }: { close: () => void }) {
     onSettled: () => setUpload(null),
   })
   const busy = preflight.isPending
-  const fileError = files.length > 1 ? m.transfer_import_one_file() : getUserImportFileError(file)
+  const fileError =
+    files.length > 1 ? m.transfer_import_one_file() : getUserImportFileError(file, formats)
 
   return (
     <Dialog
@@ -156,38 +164,48 @@ function UserImportDialog({ close }: { close: () => void }) {
                   : m.transfer_import_department_disabled()}{' '}
                 {m.transfer_import_roles()}
               </p>
-              <p className="text-muted-foreground text-sm">{m.transfer_import_limits()}</p>
+              <FormatNotice availability={availability} />
+              {formats.includes('xlsx') && (
+                <p className="text-muted-foreground text-sm">{m.transfer_import_limits()}</p>
+              )}
+              {formats.includes('csv') && (
+                <p className="text-muted-foreground text-sm">{m.transfer_import_limits_csv()}</p>
+              )}
               <div className="flex flex-wrap gap-2">
-                <Button disabled={template.isPending} onClick={() => template.mutate('xlsx')}>
-                  <Download />
-                  {m.imports_download_xlsx()}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={template.isPending}
-                  onClick={() => template.mutate('csv')}
-                >
-                  {m.imports_download_csv()}
-                </Button>
+                {formats.includes('xlsx') && (
+                  <Button disabled={template.isPending} onClick={() => template.mutate('xlsx')}>
+                    <Download />
+                    {m.imports_download_xlsx()}
+                  </Button>
+                )}
+                {formats.includes('csv') && (
+                  <Button
+                    variant="outline"
+                    disabled={template.isPending}
+                    onClick={() => template.mutate('csv')}
+                  >
+                    {m.imports_download_csv()}
+                  </Button>
+                )}
               </div>
             </section>
 
             <section className="space-y-2 border-t pt-4">
               <h3 className="text-sm font-medium">{m.imports_field_file()}</h3>
               <FileDropzone
-                accept=".xlsx,.csv"
+                accept={formats.map((value) => '.' + value).join(',')}
                 file={file}
-                disabled={busy || !canRead}
+                disabled={busy || !canRead || !formats.length}
                 pending={busy}
                 errorId={fileError ? 'users-import-file-error' : undefined}
                 onFilesChange={(nextFiles) => {
-                  if (busy || !canRead) {
+                  if (busy || !canRead || !formats.length) {
                     return
                   }
                   setFiles(nextFiles)
                   preflight.reset()
                   const nextFile = nextFiles[0]
-                  if (nextFiles.length === 1 && !getUserImportFileError(nextFile)) {
+                  if (nextFiles.length === 1 && !getUserImportFileError(nextFile, formats)) {
                     const controller = new AbortController()
                     setUpload(controller)
                     preflight.mutate({ file: nextFile, signal: controller.signal })
@@ -229,14 +247,16 @@ function UserImportDialog({ close }: { close: () => void }) {
   )
 }
 
-function getUserImportFileError(file: File | undefined) {
+function getUserImportFileError(file: File | undefined, formats: readonly ExportFileFormat[]) {
   if (!file) {
     return null
   }
   if (file.size === 0) {
     return m.common_file_empty()
   }
-  return /\.(csv|xlsx)$/i.test(file.name) ? null : m.transfer_import_format_error()
+  return !formats.length || formats.some((format) => file.name.toLowerCase().endsWith('.' + format))
+    ? null
+    : m.transfer_import_format_error({ formats: formats.join(' / ').toUpperCase() })
 }
 
 export function UsersExportFilters({
@@ -297,7 +317,8 @@ function UserExportDialog({
   selection: UsersExportSelection
   close: () => void
 }) {
-  const [format, setFormat] = useState<ExportFileFormat>('xlsx')
+  const availability = useExportFormat()
+  const { format, formats, setSelection } = availability
   const formatGroup = useId()
   const columnsLabel = useId()
   const { filters, departmentLabel } = selection
@@ -321,7 +342,10 @@ function UserExportDialog({
       submitted()
       close()
     },
-    onError: (error) => applyServerError(error),
+    onError: (error) => {
+      void availability.refresh()
+      applyServerError(error)
+    },
   })
   const anyFilter = Boolean(filters.keyword?.trim() || filters.status || filters.departmentId)
   const user = useAuthStore((state) => state.auth.user)
@@ -458,6 +482,7 @@ function UserExportDialog({
           )}
         </fieldset>
 
+        <FormatNotice availability={availability} />
         <DialogFooter className="flex-row flex-wrap items-center justify-between gap-x-3 border-t pt-3 sm:justify-between">
           <fieldset className="flex items-center gap-2">
             <legend className="sr-only">{m.exports_col_format()}</legend>
@@ -465,7 +490,7 @@ function UserExportDialog({
               {m.exports_col_format()}
             </span>
             <div className="bg-muted flex rounded-md p-0.5">
-              {(['xlsx', 'csv'] as const).map((value) => (
+              {formats.map((value) => (
                 <label key={value} className="cursor-pointer">
                   <input
                     type="radio"
@@ -474,7 +499,7 @@ function UserExportDialog({
                     className="peer sr-only"
                     checked={format === value}
                     disabled={mutation.isPending}
-                    onChange={() => setFormat(value)}
+                    onChange={() => setSelection(value)}
                   />
                   <span className="text-muted-foreground peer-checked:bg-background peer-checked:text-foreground peer-focus-visible:ring-ring flex h-7 items-center rounded-sm px-2.5 text-xs font-medium peer-checked:shadow-xs peer-focus-visible:ring-2 peer-disabled:opacity-50">
                     {EXPORT_FORMAT_BADGES[value]()}
@@ -488,8 +513,15 @@ function UserExportDialog({
               {m.common_cancel()}
             </Button>
             <Button
-              disabled={blocked || !columns.length || matchCount.isLoading || mutation.isPending}
-              onClick={() => mutation.mutate({ filters, columns, format })}
+              disabled={
+                !format || blocked || !columns.length || matchCount.isLoading || mutation.isPending
+              }
+              onClick={() => {
+                if (format) {
+                  setSelection(format)
+                  mutation.mutate({ filters, columns, format })
+                }
+              }}
             >
               {m.transfer_export_submit()}
             </Button>

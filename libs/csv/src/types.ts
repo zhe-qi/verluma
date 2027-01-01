@@ -1,6 +1,8 @@
 export type CsvOptions = {
   signal: AbortSignal
   timeoutMs: number
+  /** 读取时返回原件位置并保留空行。首行为空时拒绝空表头。 */
+  sourcePositions?: boolean
   limits: {
     maxBytes: number
     maxRows?: number
@@ -17,9 +19,15 @@ export type CsvOptions = {
   }
 }
 
-export type CsvRow = { ordinal: number; line: number; fields: readonly string[] }
+export type CsvSource = { firstLine: number; lastLine: number; fromByte: number; toByte: number }
+export type CsvRow = {
+  ordinal: number
+  line: number
+  fields: readonly string[]
+  source?: CsvSource
+}
 export type CsvEvent =
-  | { kind: 'header'; fields: readonly string[] }
+  | { kind: 'header'; fields: readonly string[]; source?: CsvSource }
   | { kind: 'rows'; rows: readonly CsvRow[] }
 export type CsvCell = string | number | boolean | bigint | null | undefined
 

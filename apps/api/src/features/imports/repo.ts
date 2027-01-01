@@ -12,6 +12,7 @@ import { requireJobTransition } from '#shared/job-attempt'
 import { type ModuleManifest } from '#shared/module-manifest'
 import { noPendingWorkflowIntent } from '#shared/outbox-sql'
 import { outcome } from '#shared/outcome'
+import { spreadsheetFormats } from '#shared/spreadsheet-formats'
 import {
   offsetPageOrder,
   requireReturningRow,
@@ -45,6 +46,7 @@ import {
   IMPORT_PROTOCOL_VERSION,
   IMPORT_ATTEMPT_LIMIT,
   importJobSourcesFor,
+  importPolicy,
 } from './logic.ts'
 
 export type ImportJobRow = typeof importJobs.$inferSelect
@@ -802,14 +804,18 @@ export const registerReportRepo = Effect.fnUntraced(function* (
   job: ImportJobRow,
   report: NonNullable<ImportJobRow['snapshot']>,
 ) {
+  const format = importPolicy(job.policy)?.reportFormat
+  if (!format) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导入报告格式无效' })
+  }
   const db = yield* DbService
   const rows = yield* db.use((d) =>
     d
       .insert(resources)
       .values({
         ...report,
-        originalName: '导入失败报告-' + job.id + '.xlsx',
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        originalName: '导入失败报告-' + job.id + '.' + format,
+        mimeType: spreadsheetFormats[format].mimeType,
         purpose: 'import_error_report',
         visibility: 'private',
         status: 'uploaded',

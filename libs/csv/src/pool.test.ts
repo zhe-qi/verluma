@@ -372,3 +372,49 @@ it('已取消出队但仍在限时清理的源也归停机等待', async () => {
   expect(await result).toMatchObject({ code: 'CANCELLED' })
   expect(closedAtShutdown).toBe(true)
 })
+
+it('按需保留表头、跨行、空行和末行的原件行号与 UTF-8 字节边界，普通导入仍跳过空行', async () => {
+  const pool = await open()
+  const bytes = Buffer.from('\uFEFF"甲\r\n乙",b\r\n"1""2\r3",4\r\r\n尾')
+  async function* split() {
+    for (const b of bytes) {
+      yield Uint8Array.of(b)
+    }
+  }
+  const plain = await Array.fromAsync(pool.readCsv(split(), policy()))
+  expect(plain).toEqual([
+    { kind: 'header', fields: ['甲\r\n乙', 'b'] },
+    { kind: 'rows', rows: [{ ordinal: 1, line: 3, fields: ['1"2\r3', '4'] }] },
+    { kind: 'rows', rows: [{ ordinal: 2, line: 6, fields: ['尾'] }] },
+  ])
+  const events = await Array.fromAsync(
+    pool.readCsv(split(), { ...policy(), sourcePositions: true }),
+  )
+  expect(events).toMatchObject([
+    { kind: 'header', source: { firstLine: 1, lastLine: 2, fromByte: 0, toByte: 15 } },
+    { rows: [{ source: { firstLine: 3, lastLine: 4, fromByte: 17, toByte: 27 } }] },
+    { rows: [{ fields: [''], source: { firstLine: 5, lastLine: 5, fromByte: 28, toByte: 28 } }] },
+    { rows: [{ source: { firstLine: 6, lastLine: 6, fromByte: 30, toByte: 33 } }] },
+  ])
+})
+
+it.each([
+  [{ maxRows: 1 }, 'MAX_ROWS'],
+  [{ maxCells: 2 }, 'MAX_CELLS'],
+] as const)('定位模式的空行也受 %s 限制', async (limits, reason) => {
+  const pool = await open()
+  const options = policy()
+  async function* source() {
+    yield Buffer.from('A\r\n\r\n\r\n')
+  }
+  const events = pool.readCsv(source(), {
+    ...options,
+    sourcePositions: true,
+    limits: { ...options.limits, ...limits },
+  })
+  await expect(Array.fromAsync(events)).rejects.toMatchObject({
+    code: 'LIMIT_EXCEEDED',
+    reason,
+    line: 3,
+  })
+})

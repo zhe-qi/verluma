@@ -1,3 +1,4 @@
+import { useTransferFormats } from '@/features/system/exports/transfer-formats'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import type { QueryClient } from '@tanstack/react-query'
@@ -18,9 +19,14 @@ export function resolveTaskCenterTab(
   return canReadImports && (requested === 'imports' || !canReadExports) ? 'imports' : 'exports'
 }
 
-export function batchImportAction(onClick: () => void) {
+export function useImportDisabledReason() {
+  return useTransferFormats('imports').reason
+}
+
+export function batchImportAction(onClick: () => void, disabledReason?: string) {
   return {
     label: m.users_batch_import(),
+    disabledReason,
     icon: Upload,
     permission: 'import:create' as const,
     onClick,

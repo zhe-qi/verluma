@@ -55,6 +55,7 @@ export const registryOutputPaths = [
   'apps/api/src/composition/scope-mode.gen.ts',
   externalOutput,
   aiNavigationOutput,
+  'apps/api/src/composition/table-components.gen.ts',
 ] as const
 
 /** 模块清单仅用于模板仓，数据库守卫也由派生工程按已安装模块生成。 */
@@ -2051,6 +2052,14 @@ function domainIndex(
     const featureRoots = ['apps/admin/src/features/', 'apps/admin/src/features/system/'].map(
       (prefix) => prefix + adminPath,
     )
+    // frontend 只供浏览目录。选测保留原始匹配范围，删除文件后仍能按声明找到消费者。
+    const selectionGlobs = [
+      ...new Set([
+        ...featureRoots.map((root) => root + '/**'),
+        'apps/admin/src/routes/**/' + adminPath + '.tsx',
+        ...(manifest?.files ?? []).filter((pattern) => pattern.startsWith('apps/admin/src/')),
+      ]),
+    ]
     const adminFiles = files.filter(
       (file) =>
         file.startsWith('apps/admin/src/') &&
@@ -2086,6 +2095,7 @@ function domainIndex(
       contract,
       backend,
       frontend,
+      selectionGlobs,
       permissions,
       dependencies: manifest?.deps ?? [],
       agentQueries: featureQueries(feature, declarations, actions, toolNames),
@@ -2292,6 +2302,19 @@ async function runSyncRegistries(
     { path: registryOutputPaths[7], content: modules.content },
     { path: registryOutputPaths[8], content: modules.scope },
     { path: registryOutputPaths[9], content: modules.mode },
+    {
+      path: registryOutputPaths[12],
+      content: renderFile(
+        [
+          ...(ids.has('csv') ? [renderImport('#infra/csv-adapter', ['csv'])] : []),
+          ...(ids.has('excelize') ? [renderImport('#infra/workbook-adapter', ['xlsx'])] : []),
+          renderImport('#infra/table-components', ['type TableComponents']),
+        ],
+        [
+          `export const tableComponents: TableComponents = { ${[ids.has('csv') && 'csv', ids.has('excelize') && 'xlsx'].filter(Boolean).join(', ')} }`,
+        ],
+      ),
+    },
     ...bindings.map(({ path, installed }) => ({
       path: `${path}.gen.ts`,
       content: renderFile([

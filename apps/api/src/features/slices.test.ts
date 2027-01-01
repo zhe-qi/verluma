@@ -9,11 +9,11 @@ import { createHttpApp } from '#http/app'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { EnvService, parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { buildRandomObjectKey, StorageService } from '#infra/storage.layer'
+import { CsvService, transferFormats } from '#infra/table-capabilities'
 import { transferPolicy } from '#infra/transfer-policy'
 import { SseHubService, type SseEventMessage } from '#shared/sse-hub'
 import { createHttpTestRouters } from '#testing/http-routers'
@@ -735,8 +735,11 @@ describe('管理台跨模块接口集成', () => {
               wideEventSink: ctx.wideEventSink,
             })
 
+            const [format] = yield* transferFormats
+            expect(format).toBeDefined()
             const createdJob = yield* Effect.promise(() =>
               ctx.rpcCall<{ id: string; status: string }>('admin/exports/create', {
+                format,
                 jobType: 'params',
                 filters: { isPublic: true, keyword: 'site_name' },
               }),
@@ -782,7 +785,8 @@ describe('管理台跨模块接口集成', () => {
               ),
             )
             expect(dl.statusCode).toBe(200)
-            expect(dl.data?.filename).toMatch(/^params-export-.*\.csv$/)
+            expect(dl.data?.filename).toMatch(/^params-export-/)
+            expect(dl.data?.filename.endsWith('.' + format)).toBe(true)
             expect(dl.data?.downloadUrl).toContain('X-Stub-Sign=download')
 
             // 兜底巡检：超时 pending 任务重新派发，无法确认调度状态时保留 running 任务

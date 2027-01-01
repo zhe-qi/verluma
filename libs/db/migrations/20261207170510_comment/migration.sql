@@ -155,6 +155,10 @@ COMMENT ON TABLE "public"."jwks" IS 'Better Auth JWT 签名密钥';
 --> statement-breakpoint
 COMMENT ON TABLE "public"."login_logs" IS '登录安全日志表（登录、禁用、锁定与会话撤销事件）';
 --> statement-breakpoint
+COMMENT ON TABLE "public"."memory_owners" IS '个人展示偏好的所有权和使用开关';
+--> statement-breakpoint
+COMMENT ON TABLE "public"."memory_sources" IS '本人确认的展示偏好版本和远端同步、撤销清理凭据';
+--> statement-breakpoint
 COMMENT ON TABLE "public"."notice_reads" IS '系统公告已读回执表（复合主键保证幂等去重）';
 --> statement-breakpoint
 COMMENT ON TABLE "public"."notices" IS '系统公告表（读扩散模型，支持全员/部门/角色定向展示）';
@@ -1272,6 +1276,36 @@ COMMENT ON COLUMN "public"."login_logs"."user_id" IS '关联用户 ID';
 COMMENT ON COLUMN "public"."login_logs"."user_name" IS '用户姓名快照';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."login_logs"."username" IS '登录账号快照';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_owners"."bank" IS '远端个人记忆库随机标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_owners"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_owners"."enabled" IS '是否允许保存和召回，暂停不清除历史';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_owners"."user_id" IS '偏好所属账号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_owners"."version" IS '本人操作的并发版本';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."claim" IS '当前同步操作的认领标识';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."cleaned_at" IS '远端确认清除时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."created_at" IS '创建时间（UTC）';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."document" IS '本版独立的远端幂等文档键';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."next_attempt" IS '可领取时间，也用于写入租期和定期授权复查';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."preference" IS '限定展示偏好代码，撤销即置空';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."revoked_at" IS '本地失效时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."synced_at" IS '远端确认写入时间';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."user_id" IS '所属账号';
+--> statement-breakpoint
+COMMENT ON COLUMN "public"."memory_sources"."version" IS '保存时的主体版本';
 --> statement-breakpoint
 COMMENT ON COLUMN "public"."notice_reads"."notice_id" IS '公告 ID';
 --> statement-breakpoint

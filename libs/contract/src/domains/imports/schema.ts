@@ -12,6 +12,12 @@ import { ExportFileFormatSchema, ImportJobStatusSchema } from '#enums'
 
 import { MimeTypeSchema } from '../resources/schema.ts'
 
+export const ImportFormatsOutputSchema = z.object({
+  formats: z
+    .array(ExportFileFormatSchema)
+    .meta({ description: '当前可用于导入的文件格式，空数组表示暂不可用' }),
+})
+
 export const IMPORT_JOB_TYPES = ['users'] as const
 export const ImportJobTypeSchema = z
   .enum(IMPORT_JOB_TYPES)

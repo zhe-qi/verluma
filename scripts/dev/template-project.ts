@@ -7,6 +7,8 @@ export const projectedFiles = [
   'apps/api/dev/deployment-check/transfers.mjs',
   'apps/api/vite.config.ts',
   'apps/api/src/features/ai/module.ts',
+  'apps/api/src/infra/context-engine/parse.test.ts',
+  'apps/api/src/features/context-engine/provisioning.files.test.ts',
   'apps/api/src/features/proposals/service.ts',
   'apps/api/src/features/roles/agent.ts',
   'apps/api/src/infra/audit.layer.ts',
@@ -40,6 +42,7 @@ export const projectedFiles = [
   'scripts/deploy/bundle.mjs',
   'scripts/deploy/verify.mjs',
   'scripts/docker/smoke-api.ts',
+  'scripts/dev/smoke-export.ts',
   'scripts/verify/test-impact.ts',
   'scripts/verify/verify.ts',
   'docs/versions.md',
@@ -66,8 +69,10 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     ...(selected.has('ai') ? [] : ['ai', '@ai-sdk/openai-compatible']),
     ...(selected.has('external') ? [] : ['@better-auth/mcp', '@better-auth/oauth-provider']),
     ...(selected.has('printing') ? [] : ['@verluma/typst']),
-    ...(selected.has('exports') ? [] : ['@verluma/excelize', '@verluma/csv', 'fflate']),
-    ...(selected.has('enterprise-identity') ? [] : ['saxes']),
+    ...(selected.has('csv') ? [] : ['@verluma/csv']),
+    ...(selected.has('excelize') ? [] : ['@verluma/excelize']),
+    ...(selected.has('exports') || selected.has('excelize') ? [] : ['fflate']),
+    ...(selected.has('enterprise-identity') || selected.has('context-engine') ? [] : ['saxes']),
   ]
   switch (path) {
     case 'apps/api/config/runtime.example.json': {
@@ -105,6 +110,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'apps/api/dev/deployment-check/transfers.mjs':
     case 'apps/api/vite.config.ts':
     case 'apps/api/src/features/ai/module.ts':
+    case 'apps/api/src/infra/context-engine/parse.test.ts':
+    case 'apps/api/src/features/context-engine/provisioning.files.test.ts':
     case 'apps/api/src/features/proposals/service.ts':
     case 'apps/api/src/features/roles/agent.ts':
     case 'apps/api/src/infra/audit.layer.ts':
@@ -121,6 +128,7 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'scripts/deploy/bundle.mjs':
     case 'scripts/deploy/verify.mjs':
     case 'scripts/docker/smoke-api.ts':
+    case 'scripts/dev/smoke-export.ts':
     case 'libs/db/src/generate-baseline.ts':
     case 'libs/db/src/sql/initial-guards.sql':
     case 'scripts/verify/test-impact.ts':
@@ -145,6 +153,8 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
     case 'libs/csv/package.json': {
       const pkg = JSON.parse(content.toString('utf8'))
       delete pkg.scripts.bench
+      delete pkg.scripts['bench:history']
+      delete pkg.scripts['load:history']
       return Buffer.from(JSON.stringify(pkg, null, 2) + '\n')
     }
     case 'pnpm-workspace.yaml': {
@@ -193,9 +203,16 @@ export function projectTemplateFile(path: string, content: Buffer, selected: Rea
         delete pkg.scripts['build:printing']
         delete pkg.scripts['test:printing']
       }
-      if (!selected.has('exports')) {
+      if (!selected.has('excelize') && !selected.has('csv')) {
         delete pkg.scripts['build:transfers']
         delete pkg.scripts['test:transfers']
+      } else if (!selected.has('excelize')) {
+        pkg.scripts['build:transfers'] = 'pnpm --filter @verluma/csv build'
+        pkg.scripts['test:transfers'] = 'pnpm --filter @verluma/csv test'
+      } else if (!selected.has('csv')) {
+        pkg.scripts['build:transfers'] = 'pnpm --filter @verluma/excelize build'
+        pkg.scripts['test:transfers'] =
+          'pnpm --filter @verluma/excelize test && pnpm test libs/excelize/src'
       }
       delete pkg.scripts.template
       delete pkg.scripts['template:check']

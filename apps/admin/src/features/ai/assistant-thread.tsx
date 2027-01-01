@@ -16,6 +16,7 @@ import { AgentPage } from './agent-page'
 import { HistoryChatMessage, LiveChatMessage, ReadToolCard } from './chat-messages'
 import { ConversationHistory } from './conversation-history'
 import { DrawerSurface } from './drawer-surface'
+import { MemorySettings } from './memory-settings'
 import { TaskSettings } from './task-settings'
 import { useAssistantRuntime, type ThreadProps } from './use-assistant-runtime'
 import { WorkbenchReceiptCard } from './workbench-turn'
@@ -59,6 +60,7 @@ export function AssistantThread(props: ThreadProps) {
         <div className="min-w-0 flex-1">
           <ConversationHistory {...conversations} />
         </div>
+        {open && <MemorySettings />}
         <Button
           variant="ghost"
           size="icon-sm"
@@ -158,7 +160,12 @@ function AssistantMessages({
       )}
       {historyMessages.map((message) => (
         <MessageScrollerItem key={message.id} messageId={message.id}>
-          <HistoryChatMessage message={message} openPage={openSource} approval={approval} />
+          <HistoryChatMessage
+            message={message}
+            openPage={openSource}
+            approval={approval}
+            onBrowse={() => send(m.ai_catalog_question())}
+          />
         </MessageScrollerItem>
       ))}
       {liveMessages.map((message) => (

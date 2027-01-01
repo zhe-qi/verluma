@@ -16,6 +16,7 @@ import type {
   ContextCatalogInput,
   ContextVersions,
   ContextVersionsInput,
+  ContextFileFormat,
   ContextSourceMap,
   ContextRebuild,
   ContextSubmitInput,
@@ -251,6 +252,31 @@ export const makeContextRepository = Effect.fnUntraced(function* (
           to_jsonb(min(CASE WHEN valid_from>${at}::timestamptz THEN valid_from WHEN valid_to>${at}::timestamptz THEN valid_to END)) AS "recheckAt",
           coalesce(bool_or(applicable AND build_id IS NULL),false) AS missing
         FROM authorized a`)
+    },
+    // 先按生效文档分页，再从当前构建取一个可打开的位置。无需读取正文、集合名或统计证据单元。
+    readerPage(scope: ReadScope, after: string | undefined, limit: number) {
+      return db.executeRows<
+        Attempt & {
+          title: string
+          format: ContextFileFormat | null
+          ordinal: number | null
+          id: string | null
+        }
+      >(sql`
+        ${effective(scope)}, page AS (
+          SELECT DISTINCT ON (document_id) workspace_id,document_id,revision_id,build_id,attempt
+          FROM active ${after ? sql`WHERE document_id>${after}::uuid` : sql``}
+          ORDER BY document_id,accepted_at DESC,revision_id LIMIT ${limit}
+        )
+        SELECT p.*,r.title,r.source_map->>'format' AS format,m.ordinal,m.unit_id AS id
+        FROM page p
+        JOIN public.context_revisions r ON (r.workspace_id,r.document_id,r.id)=(p.workspace_id,p.document_id,p.revision_id)
+        LEFT JOIN LATERAL (
+          SELECT u.ordinal,u.unit_id FROM public.context_chunk_units u
+          WHERE (u.workspace_id,u.document_id,u.revision_id,u.build_id,u.attempt)=
+            (p.workspace_id,p.document_id,p.revision_id,p.build_id,p.attempt)
+          ORDER BY u.ordinal,u.unit_id LIMIT 1
+        ) m ON true ORDER BY p.document_id`)
     },
     inventory(scope: ReadScope, when?: ContextAssessmentInput['asOf']) {
       return db.executeRows<{ visible: number; incomplete: boolean }>(sql`

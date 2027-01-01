@@ -42,7 +42,7 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 ## 执行步骤
 
 1. **底座先跑通一张表**：`libs/db/src/schema/<slice>.ts` 用 `pgTable.withRLS` + `...tenantColumns` + `tenantRlsPolicy('<表>_tenant_isolation')`，配 `uniqueIndex(...).on(t.tenantId, t.code)`、`index().on(t.tenantId)`、复合 `foreignKey`（`columns: [t.xxxId, t.tenantId]`）。同步补 `schema/<slice>.comments.ts`（`tenantColumnComments`）、`schema/index.ts` 导出、`comments.ts` 聚合。
-2. **迁移门禁**。运行 `db:generate`，确认迁移 SQL 含 `ENABLE ROW LEVEL SECURITY` 与 `CREATE POLICY`。再运行 `db:comments:generate` 和 `db:check-ddl`，在验证库执行迁移后运行 `db:comments:check`。
+2. **迁移门禁**。运行 `db:generate`，确认迁移 SQL 含 `ENABLE ROW LEVEL SECURITY` 与 `CREATE POLICY`。再按[迁移指南](../safe-db-migration/SKILL.md)生成注释迁移、核对快照并检查 DDL，在验证库执行迁移后运行 `db:comments:check`。
 3. **认证与租户归属**：按决策 1 接线；产出统一适配器 `loadTenantMembership(userId, tenantId)`（放 `apps/api/src/shared/`，勿放 feature `repo.ts`）。
 4. **入口解析**：用 `createTenantMiddleware(resolveTenant)` 生成中间件，校验「租户存在 + 未冻结 + 成员有效」，失败早返回 `appError('TENANT_ACCESS_DENIED', { tenantId })`。逐个核对 `admin` / `client` / `public` / `mcp` / `openapi` / `ai-tools` / `webhook` / `sse` 入口。
 5. **service 取租户**：`yield* CurrentTenant`（读）与 `withCurrentTenant(effect)`（包事务读写）；主体仍用 `yield* CurrentActor`。
@@ -69,10 +69,11 @@ description: 在 Verluma 把单租户系统改造为 PostgreSQL RLS 多租户，
 
 ## 验收
 
-按[验证约定](../../../AGENTS.md#验证)预览并执行跨模块检查，确认类型检查覆盖 `CurrentTenant` 注入，补跑计划中未覆盖的专项测试和门禁。
+租户注入影响共享行为，按[验证约定](../../../AGENTS.md#验证)先预览选测范围。并行改动时显式传入本任务全部路径。核对 `CurrentTenant` 注入的类型检查和跨租户读写拒绝实测，以下命令只补尚未覆盖的项目。
 
 ```bash
 pnpm test <新增/改动的租户隔离测试路径>
+pnpm --filter @verluma/db db:check-migrations
 pnpm --filter @verluma/db db:check-ddl
 pnpm --filter @verluma/db db:comments:check
 pnpm --filter @verluma/authz authz:validate      # 有权限点变更时

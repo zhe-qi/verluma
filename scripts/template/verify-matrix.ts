@@ -12,7 +12,13 @@ import { Effect } from 'effect'
 import { runScript, tryAsync, trySync } from '../effect-script.ts'
 import { readMatrixChanges } from '../verify/ci.mjs'
 import { moduleDeliverables } from './modules.gen.mjs'
-import { anyOfModules, guardExemptTables, planTemplateMatrix, requiredModules } from './modules.mjs'
+import {
+  anyOfModules,
+  guardExemptTables,
+  planTemplateMatrix,
+  requiredModules,
+  tableModules,
+} from './modules.mjs'
 
 const compareNames = (left: string, right: string) => left.localeCompare(right, 'en')
 
@@ -39,6 +45,7 @@ const verify = Effect.fnUntraced(function* (
 ) {
   const label = selected.length ? selected.join(',') : 'core'
   const cwd = join(workspace, label)
+  const components = tableModules.filter((id: string) => selected.includes(id))
   const env = {
     ...process.env,
     EXCELIZE_BIN_PATH: undefined,
@@ -57,6 +64,7 @@ const verify = Effect.fnUntraced(function* (
         'create',
         '--out',
         cwd,
+        ...(components.length ? ['--tables', components.join(',')] : []),
         ...(without.length ? ['--without', without.join(',')] : []),
       ],
       { stdio: 'inherit' },
@@ -124,6 +132,9 @@ const verify = Effect.fnUntraced(function* (
   }
   assert.equal(tables.includes('proposals'), agent)
   assert.equal(tables.includes('ai_runs'), selected.includes('ai'))
+  const memory = selected.includes('ai') && selected.includes('context-engine')
+  assert.equal(tables.includes('memory_owners'), memory)
+  assert.equal(tables.includes('memory_sources'), memory)
   // 存量主库的回退表不属于新建工程。所有模板均使用标准会话表。
   assert.ok(tables.includes('session'))
   assert.equal(tables.includes('state_sessions'), false)
@@ -160,9 +171,25 @@ const verify = Effect.fnUntraced(function* (
   )
   assert.equal(browserPlan.trim(), ['core', ...checks].join(' '))
   const apiPackage = yield* tryAsync(() => readFile(join(cwd, 'apps/api/package.json'), 'utf8'))
-  assert.equal(apiPackage.includes('"fflate"'), transfers)
-  for (const pkg of ['excelize', 'csv']) {
-    assert.equal(existsSync(join(cwd, 'libs', pkg)), selected.includes('exports'), pkg)
+  assert.equal(apiPackage.includes('"fflate"'), transfers || selected.includes('excelize'))
+  assert.equal(
+    apiPackage.includes('"saxes"'),
+    selected.includes('context-engine') || selected.includes('enterprise-identity'),
+  )
+  const lock = yield* tryAsync(() => readFile(join(cwd, 'verluma.lock'), 'utf8'))
+  assert.deepEqual(JSON.parse(lock).modules, selected)
+  const dependencies = yield* tryAsync(() => readFile(join(cwd, 'pnpm-lock.yaml'), 'utf8'))
+  for (const pkg of tableModules) {
+    const included = selected.includes(pkg)
+    assert.equal(existsSync(join(cwd, 'libs', pkg)), included, pkg)
+    assert.equal(apiPackage.includes('"@verluma/' + pkg + '"'), included, pkg)
+    assert.equal(dependencies.includes('libs/' + pkg + ':'), included, pkg)
+    const test = (pkg === 'csv' ? 'csv' : 'xlsx') + '.component.test.ts'
+    assert.equal(
+      existsSync(join(cwd, 'apps/api/src/infra/context-engine', test)),
+      included && selected.includes('context-engine'),
+      test,
+    )
   }
   const printing = selected.includes('printing')
   const enterprise = selected.includes('enterprise-identity')
@@ -223,9 +250,11 @@ const verify = Effect.fnUntraced(function* (
       assert.doesNotMatch(source, /typst|printing-check|:printing/i, file)
     }
   }
-  if (selected.includes('exports')) {
+  if (components.length) {
     // CSV 构建含读写冒烟。Excelize 另验证派生工程内的二进制，完整引擎测试由主 CI 负责。
     yield* pnpm('build:transfers')
+  }
+  if (selected.includes('excelize')) {
     yield* trySync(() =>
       execFileSync(process.execPath, ['libs/excelize/scripts/check.mjs'], {
         cwd,
@@ -254,16 +283,30 @@ const verify = Effect.fnUntraced(function* (
       import { randomUUID } from 'node:crypto'
       import { Effect, Layer } from 'effect'
       import { moduleRegistry } from './apps/api/src/composition/modules.gen.ts'
+      import { tableComponents } from './apps/api/src/composition/table-components.gen.ts'
       import { createAppHatchetTasks } from './apps/api/src/composition/tasks.ts'
       import { ACTIONS, adminContract } from './libs/contract/src/index.ts'
       const installed = moduleRegistry.installedModuleIds
       const hasContext = installed.includes('context-engine')
+      const formats = ['csv', 'xlsx'].filter(format => installed.includes(format === 'csv' ? 'csv' : 'excelize'))
+      assert.deepEqual(Object.keys(tableComponents).sort(), formats)
+      if (hasContext) {
+        const { openParsers } = await import('./apps/api/src/infra/context-engine/components.ts')
+        const { parser, close } = await openParsers(tableComponents)
+        try {
+          assert.deepEqual(parser.formats, formats)
+        } finally {
+          await close()
+        }
+      }
       assert.equal(Object.hasOwn(adminContract, 'contextEngine'), hasContext)
       for (const action of ['context:read', 'context:write']) {
         assert.equal(Object.hasOwn(ACTIONS, action), hasContext)
       }
       assert.equal(createAppHatchetTasks().some(task => task.name === 'context-engine.build'), hasContext)
       assert.equal(createAppHatchetTasks(false, {}).some(task => task.name === 'context-engine.build'), false)
+      assert.equal(createAppHatchetTasks().some(task => task.name === 'context-engine.memory'), hasContext && installed.includes('ai'))
+      assert.equal(createAppHatchetTasks(false, {}).some(task => task.name === 'context-engine.memory'), false)
       const hasEnterprise = installed.includes('enterprise-identity')
       assert.equal(Object.hasOwn(adminContract, 'enterpriseIdentity'), hasEnterprise)
       const enterpriseEnv = {
@@ -319,7 +362,7 @@ const verify = Effect.fnUntraced(function* (
       }))
     `,
         ],
-        { cwd, encoding: 'utf8' },
+        { cwd, env: { ...env, NODE_ENV: 'test' }, encoding: 'utf8' },
       ),
     ),
   )
@@ -384,6 +427,14 @@ const verify = Effect.fnUntraced(function* (
           'apps/api/src/features/ai/logic.property.test.ts',
         ]
       : []),
+    ...(selected.includes('context-engine')
+      ? components.map(
+          (id: string) =>
+            'apps/api/src/infra/context-engine/' +
+            (id === 'csv' ? 'csv' : 'xlsx') +
+            '.component.test.ts',
+        )
+      : []),
     ...scopeTests,
   )
   // check:static 的 check:registry 已执行 gen:check，注册表漂移会使该步骤失败。
@@ -398,12 +449,25 @@ const verify = Effect.fnUntraced(function* (
   for (const entry of ['server', 'worker', 'migrate', 'seed']) {
     assert.ok(existsSync(join(cwd, 'apps/api/dist', entry + '.js')), `生产入口缺失 ${entry}`)
   }
+  for (const pkg of tableModules) {
+    const check = join(cwd, 'apps/api/dist', pkg + '-check.js')
+    assert.equal(existsSync(check), selected.includes(pkg), check)
+    if (selected.includes(pkg)) {
+      yield* trySync(() =>
+        execFileSync(process.execPath, [check], {
+          cwd,
+          env: {
+            ...env,
+            NODE_ENV: 'test',
+            ...(pkg === 'csv' ? { VERLUMA_CSV_ASSET_DIR: join(cwd, 'apps/api/dist/csv') } : {}),
+          },
+          stdio: 'inherit',
+        }),
+      )
+    }
+  }
   for (const asset of ['csv-worker.mjs', 'csv.wasm']) {
-    assert.equal(
-      existsSync(join(cwd, 'apps/api/dist/csv', asset)),
-      selected.includes('exports'),
-      asset,
-    )
+    assert.equal(existsSync(join(cwd, 'apps/api/dist/csv', asset)), selected.includes('csv'), asset)
   }
   yield* pnpm('--filter', '@verluma/admin', 'build')
   console.log(`通过：装配 ${label}，初始迁移 ${tables.length} 张表`)

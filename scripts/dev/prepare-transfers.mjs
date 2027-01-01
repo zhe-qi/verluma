@@ -15,31 +15,14 @@ import process from 'node:process'
 
 const root = resolve(import.meta.dirname, '../..')
 const platform = process.platform + '-' + process.arch
-const excel = 'verluma-excelize' + (process.platform === 'win32' ? '.exe' : '')
-const sources = [
-  'libs/excelize/go/**/*.{go,mod,sum}',
-  'libs/excelize/scripts/build.mjs',
-  'libs/csv/rust/src/**/*.rs',
-  'libs/csv/rust/Cargo.{toml,lock}',
-  'libs/csv/scripts/build.mjs',
-  'libs/csv/src/{worker,wasm,protocol,types,frame}.ts',
-]
-const files = globSync(sources, { cwd: root })
-  .map((file) => file.replaceAll('\\', '/'))
-  .sort()
-const hash = createHash('sha256')
-for (const file of files) {
-  hash
-    .update(file)
-    .update('\0')
-    .update(readFileSync(resolve(root, file), 'utf8').replaceAll('\r\n', '\n'))
-    .update('\0')
+const sources = {
+  excelize: ['go/**/*.{go,mod,sum}', 'src/protocol.ts'],
+  csv: ['rust/src/**/*.rs', 'rust/Cargo.{toml,lock}', 'src/{worker,wasm,protocol,types,frame}.ts'],
 }
-const tag = 'transfers-' + hash.digest('hex').slice(0, 20)
-const packed = resolve(root, 'dist/transfers', tag)
+
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
-function download(name) {
+function download(packed, tag, name) {
   const local = resolve(packed, name)
   if (existsSync(local)) {
     return readFileSync(local)
@@ -68,23 +51,19 @@ function download(name) {
   )
 }
 
-function prepare(pkg, assets) {
-  const newest = Math.max(
-    ...files
-      .filter((f) => f.startsWith('libs/' + pkg + '/'))
-      .map((f) => statSync(resolve(root, f)).mtimeMs),
-  )
-  const entries = Object.entries(assets).map(([name, file]) => [name, resolve(root, file)])
+function prepare(pkg, assets, files, tag, packed) {
+  const newest = Math.max(...files.map((f) => statSync(f).mtimeMs))
+  const entries = Object.entries(assets)
   if (entries.every(([, file]) => existsSync(file) && statSync(file).mtimeMs >= newest)) {
     return
   }
   let pending
   try {
     pending = entries.map(([name, file]) => {
-      const expected = download(name + '.sha256')
+      const expected = download(packed, tag, name + '.sha256')
         .toString()
         .trim()
-      const bytes = download(name)
+      const bytes = download(packed, tag, name)
       if (sha(bytes) !== expected) {
         throw new Error(name + ' SHA-256 校验失败')
       }
@@ -109,41 +88,61 @@ function prepare(pkg, assets) {
   }
 }
 
-if (process.argv.includes('--pack')) {
-  mkdirSync(packed, { recursive: true })
-  function pack(name, file) {
-    const bytes = readFileSync(resolve(root, file))
-    writeFileSync(resolve(packed, name), bytes)
-    writeFileSync(resolve(packed, name + '.sha256'), sha(bytes) + '\n')
+const packing = process.argv.includes('--pack')
+for (const [pkg, patterns] of Object.entries(sources)) {
+  const dir = resolve(root, 'libs', pkg)
+  if (!existsSync(resolve(dir, 'scripts/build.mjs'))) {
+    continue
   }
-  for (const target of [
-    'darwin-arm64',
-    'darwin-x64',
-    'linux-arm64',
-    'linux-x64',
-    'win32-arm64',
-    'win32-x64',
-  ]) {
-    const name = 'verluma-excelize' + (target.startsWith('win32') ? '.exe' : '')
-    pack(target + '-' + name, 'libs/excelize/bin/' + target + '/' + name)
+  if (
+    !packing &&
+    (pkg === 'csv' ? process.env.VERLUMA_CSV_ASSET_DIR : process.env.EXCELIZE_BIN_PATH)
+  ) {
+    continue
   }
-  for (const file of ['csv.wasm', 'csv-worker.mjs']) {
-    pack(file, 'libs/csv/dist/' + file)
+  // 每个组件独立发布；派生工程不含另一组件的源码，必须能算出同一标签。
+  const files = globSync([...patterns, 'scripts/build.mjs', 'LICENSES.md'], { cwd: dir })
+    .map((file) => file.replaceAll('\\', '/'))
+    .sort()
+  const hash = createHash('sha256')
+  for (const file of files) {
+    hash
+      .update(file)
+      .update('\0')
+      .update(readFileSync(resolve(dir, file), 'utf8').replaceAll('\r\n', '\n'))
+      .update('\0')
   }
-  for (const pkg of ['excelize', 'csv']) {
-    pack(pkg + '-LICENSES.md', 'libs/' + pkg + '/LICENSES.md')
+  const tag = 'transfers-' + pkg + '-' + hash.digest('hex').slice(0, 20)
+  const packed = resolve(root, 'dist/transfers', tag)
+  const assets = {}
+  if (pkg === 'excelize') {
+    for (const target of packing
+      ? ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'win32-arm64', 'win32-x64']
+      : [platform]) {
+      const name = 'verluma-excelize' + (target.startsWith('win32') ? '.exe' : '')
+      assets[target + '-' + name] = resolve(dir, 'bin', target, name)
+    }
+  } else {
+    for (const file of ['csv.wasm', 'csv-worker.mjs']) {
+      assets[file] = resolve(dir, 'dist', file)
+    }
   }
-  console.log(tag)
-} else {
-  if (!process.env.EXCELIZE_BIN_PATH) {
-    prepare('excelize', {
-      [platform + '-' + excel]: 'libs/excelize/bin/' + platform + '/' + excel,
-    })
-  }
-  if (!process.env.VERLUMA_CSV_ASSET_DIR) {
-    prepare('csv', {
-      'csv.wasm': 'libs/csv/dist/csv.wasm',
-      'csv-worker.mjs': 'libs/csv/dist/csv-worker.mjs',
-    })
+  if (packing) {
+    mkdirSync(packed, { recursive: true })
+    assets[pkg + '-LICENSES.md'] = resolve(dir, 'LICENSES.md')
+    for (const [name, file] of Object.entries(assets)) {
+      const bytes = readFileSync(file)
+      writeFileSync(resolve(packed, name), bytes)
+      writeFileSync(resolve(packed, name + '.sha256'), sha(bytes) + '\n')
+    }
+    console.log(tag)
+  } else {
+    prepare(
+      pkg,
+      assets,
+      files.map((file) => resolve(dir, file)),
+      tag,
+      packed,
+    )
   }
 }

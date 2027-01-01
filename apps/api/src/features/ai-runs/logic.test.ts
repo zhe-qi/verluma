@@ -39,6 +39,15 @@ describe('字典任务的目标和回执', () => {
     expect(resolveGoal('查字典 paid 或 failed', { ...order, code: 'paid' })?.code).toBeNull()
     expect(resolveGoal('查订单状态，没有就填表，不要保存', order)).toEqual(order)
   })
+  it.each([
+    '订单状态，说明“没有就填好表单”是什么意思',
+    '订单状态，没有就帮我预填。算了，只讲方法',
+    '订单状态，保存结果未知，重试预填',
+    '订单状态，继续上次的预填',
+    '订单状态，预填需要什么条件',
+  ])('引述、撤回或续办不能被模型解释成新建草稿 %s', (intent) => {
+    expect(resolveGoal(intent, order)).toEqual({ ...order, prefill: false })
+  })
   it('明确的完整编码、约定的名称和人工补充均可使用', () => {
     expect(resolveGoal('订单状态，没有就预填', order)).toEqual(order)
     const code = 'Sales_12.order-state:raw'

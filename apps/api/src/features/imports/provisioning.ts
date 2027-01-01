@@ -9,8 +9,8 @@ import { z } from 'zod'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
-import { writeSpreadsheet, readSpreadsheet, type SpreadsheetBatch } from '#infra/spreadsheet'
 import { type TransferPolicy } from '#infra/transfer-policy'
+import { writeSpreadsheet, readSpreadsheet, type SpreadsheetBatch } from '#infra/transfer-sheet'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
 import { toAuthzPrincipalSlice, type AuthenticatedUser } from '#shared/data-scope/access'
 import {
@@ -30,12 +30,14 @@ import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import { prepareUserProvisioning } from '../users/provisioning.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
+  importPolicy,
   invalidReportCell,
   projectFailureRow,
   validateUserImportHeaders,
   validateUserImportRow,
   type ParsedUserImportRow,
 } from './logic.ts'
+import { requireImportFormat } from './ports.ts'
 import {
   appendImportRecordsRepo,
   commitImportRowRepo,
@@ -120,10 +122,6 @@ export const authorizeImportOwner = Effect.fnUntraced(function* (job: ImportJobR
   }
   return principal
 })
-
-function importFormat(job: ImportJobRow) {
-  return job.originalFilename.toLowerCase().endsWith('.csv') ? ('csv' as const) : ('xlsx' as const)
-}
 
 function hashKey(value: string) {
   return createHash('sha256').update(value).digest('hex')
@@ -294,7 +292,7 @@ export const preflightRows = Effect.fnUntraced(function* (
   policy: TransferPolicy,
 ) {
   const actor = yield* authorizeImportOwner(job)
-  const format = importFormat(job)
+  const format = yield* requireImportFormat(job.originalFilename)
   let totalRows = 0
   let validatedRows = 0
   const digest = createHash('sha256')
@@ -484,7 +482,7 @@ const replayRows = Effect.fnUntraced(function* <R>(
 ) {
   yield* authorizeImportOwner(job)
   const snapshot = yield* verifyRecords(job)
-  const format = importFormat(job)
+  const format = yield* requireImportFormat(job.originalFilename)
   let ordinal = 0
   yield* readSpreadsheet({ ...snapshot, format, policy }, (batch) =>
     Effect.gen(function* () {
@@ -567,7 +565,7 @@ async function* reportRows(file: FileHandle) {
   }
 }
 
-/** 两张表分别暂存脱敏投影，完全关闭读取器后再申请写入名额。 */
+/** CSV 仅提供问题位置与说明。XLSX 另含清空密码的失败行，两者都在读取器退出后再申请写入名额。 */
 export const generateReport = Effect.fnUntraced(function* (
   job: ImportJobRow,
   objectKey: string,
@@ -576,22 +574,26 @@ export const generateReport = Effect.fnUntraced(function* (
   return yield* Effect.scoped(
     Effect.gen(function* () {
       const startedAt = yield* Clock.currentTimeMillis
-      const format = importFormat(job)
+      const format = yield* requireImportFormat(job.originalFilename)
+      const reportFormat = importPolicy(job.policy)?.reportFormat
+      if (!reportFormat) {
+        return yield* invalidValidation()
+      }
       // 重读时先为每份输入留足空间。CSV 不另占临时文件，XLSX 剩余空间由解压与报告投影分摊。
       const available =
         policy.maxTempBytes - job.sourceSize! * spreadsheetFormats[format].inputCopies
       const projectionBytes = format === 'xlsx' ? Math.floor(available / 2) : available
       if (
         projectionBytes <= 0 ||
-        policy.maxSheets < 2 ||
-        (job.failedRows ?? 0) > spreadsheetFormats.xlsx.maxDataRows
+        (reportFormat === 'xlsx' && policy.maxSheets < 2) ||
+        (job.failedRows ?? 0) > spreadsheetFormats[reportFormat].maxDataRows
       ) {
         return yield* appError('INTERNAL_SERVER_ERROR', undefined, {
           retryable: false,
           why: '失败报告超出工作簿或临时盘预算',
         })
       }
-      const failed = yield* temporaryFile()
+      const failed = reportFormat === 'xlsx' ? yield* temporaryFile() : undefined
       const issues = yield* temporaryFile()
       let bytes = 0,
         count = 0
@@ -616,8 +618,8 @@ export const generateReport = Effect.fnUntraced(function* (
             return
           }
           count++
-          const projection = projectFailureRow(row.fields)
-          if (projection) {
+          const projection = failed && projectFailureRow(row.fields)
+          if (failed && projection) {
             yield* append(failed, projection)
           }
           yield* append(issues, [
@@ -626,7 +628,7 @@ export const generateReport = Effect.fnUntraced(function* (
             String(record.ordinal),
             record.code,
             record.field ? USER_IMPORT_HEADERS[USER_IMPORT_FIELDS.indexOf(record.field)]! : '整行',
-            projection && record.reason && !invalidReportCell(record.reason)
+            (!failed || projection) && record.reason && !invalidReportCell(record.reason)
               ? record.reason
               : '仅提供问题位置，请核对原文件',
           ])
@@ -644,7 +646,7 @@ export const generateReport = Effect.fnUntraced(function* (
       }
       // 读取已完全退出，写入阶段只为实际暂存的报告投影扣减配额。
       return yield* writeSpreadsheet({
-        format: 'xlsx',
+        format: reportFormat,
         policy: {
           ...policy,
           maxTempBytes: policy.maxTempBytes - bytes,
@@ -652,7 +654,9 @@ export const generateReport = Effect.fnUntraced(function* (
         },
         objectKey,
         sheets: [
-          { name: '失败行', headers: USER_IMPORT_HEADERS, rows: reportRows(failed) },
+          ...(failed
+            ? [{ name: '失败行', headers: USER_IMPORT_HEADERS, rows: reportRows(failed) }]
+            : []),
           {
             name: '错误说明',
             headers: ['工作表', '原始行号', '记录序号', '问题码', '字段', '错误原因'],

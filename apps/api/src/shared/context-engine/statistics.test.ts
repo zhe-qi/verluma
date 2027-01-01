@@ -1,6 +1,7 @@
 import * as fc from 'fast-check'
 import { expect, it } from 'vitest'
 
+import { csvMap } from '#testing/context-engine/csv-fixture'
 import {
   ContextAssessmentInputSchema,
   ContextAssessmentSchema,
@@ -9,7 +10,6 @@ import {
 } from '@verluma/contract'
 
 import { fileSections } from '../../infra/context-engine/chunking.ts'
-import { parseContextFile } from '../../infra/context-engine/parse.ts'
 import { assembleAssessment } from './assembly.ts'
 import { calculateRows, enumerateRows } from './statistics.ts'
 
@@ -392,12 +392,8 @@ it('按工作表独立核对表头和列号，拒绝合并、跨行、缺行及�
   expect(enumerateRows([merged], selection)).toBeUndefined()
 })
 
-async function csvEvidence(text: string) {
-  const { body, sourceMap } = await parseContextFile(
-    'csv',
-    Buffer.from(text),
-    new AbortController().signal,
-  )
+function csvEvidence(body: string, columns: number, count: number) {
+  const sourceMap = csvMap(columns, [1, ...Array.from({ length: count }, () => 2)])
   const units = [...new Set(fileSections('表格', body, sourceMap).map((p) => p.unit))]
   const bytes = Buffer.from(body)
   return units.map(({ anchor, exceptions }, i) => {
@@ -421,13 +417,15 @@ async function csvEvidence(text: string) {
   })
 }
 
-it('原生 CSV 经真实解析和分片重组后，多行值、字节序标记、离散表头均可回溯，缺片拒绝', async () => {
+it('历史 CSV 经分片重组后，多行值、字节序标记、离散表头均可回溯，缺片拒绝', () => {
   const rows = Array.from(
     { length: 180 },
     (_, i) => '"编号,' + i + '\r\n续",北区,1.25,' + '描述'.repeat(24),
   )
-  const evidence = await csvEvidence(
+  const evidence = csvEvidence(
     '\uFEFF编号,区域,金额（元）,说明\r\n' + rows.join('\r\n') + '\r\n',
+    4,
+    rows.length,
   )
   expect(evidence.length).toBeGreaterThan(3)
   expect(evidence[1]!.item.locations).toHaveLength(2)
@@ -439,14 +437,16 @@ it('原生 CSV 经真实解析和分片重组后，多行值、字节序标记�
   expect(calculateRows(evidence, sum)).toBeUndefined()
 })
 
-it('原生重值含逗号、换行、引号与空格，筛选、去重、定位和统计在 JSON 传输后仍保持一致', async () => {
-  const data = await csvEvidence(
+it('原生重值含逗号、换行、引号与空格，筛选、去重、定位和统计在 JSON 传输后仍保持一致', () => {
+  const data = csvEvidence(
     [
       '编号,区域,金额（元）',
       '" 001,""甲""\r\n乙 "," 北,区 ",3.20',
       '" 001,""甲""\r\n乙 "," 北,区 ",4.05',
       '" 001,""甲""\r\n乙 ","北,区",50.00',
     ].join('\r\n'),
+    3,
+    3,
   )
   const condition = { column: '区域', equals: ' 北,区 ' }
   const result = enumerateRows(data, { ...selection, filter: condition })

@@ -35,7 +35,6 @@ import { AI_QUOTA_SCRIPTS, acquireAiStream } from '#infra/ai/quota'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
@@ -43,8 +42,10 @@ import { buildOtelLayer } from '#infra/otel.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import { WebhookService } from '#infra/webhook.layer'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import { noMemory, PersonalMemory, type PersonalMemoryPort } from '#shared/ai/memory'
 import { StepContextProvider } from '#shared/context-provider'
 import { ProposalExports } from '#shared/controlled-export'
 import { appError } from '#shared/errors'
@@ -305,7 +306,9 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       beforeTool?: (name: string) => Promise<void>
       beforeStep?: (step: number) => Promise<void>
       beforeQuery?: (sql: string) => Effect.Effect<void>
+      memory?: PersonalMemoryPort
       contextProvider?: typeof StepContextProvider.Service
+      catalog?: string
     } = {},
   ) {
     const env = parseEnv(defaults)
@@ -417,11 +420,38 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         WebhookService.layer().pipe(Layer.provide(Layer.mergeAll(dbLayer, hatchetLayer))),
         authLayer,
         Layer.succeed(AiService, ai),
-        AiCapabilityRegistry.layer(createFeatureAiCapabilities()),
+        AiCapabilityRegistry.layer(
+          createFeatureAiCapabilities().map((contribution) =>
+            !hooks.catalog || !('readTools' in contribution) || !contribution.readTools
+              ? contribution
+              : {
+                  ...contribution,
+                  readTools: contribution.readTools.map((tool) =>
+                    tool.name !== 'browseDocuments'
+                      ? tool
+                      : {
+                          ...tool,
+                          parse(input: unknown) {
+                            return {
+                              ...tool.parse(input),
+                              execute: () =>
+                                Effect.succeed({ catalog: hooks.catalog, empty: false }),
+                            }
+                          },
+                        },
+                  ),
+                },
+          ),
+        ),
         Layer.succeed(EnvService, env),
         Layer.succeed(AiEnvService, aiEnv),
         Layer.succeed(ModuleRegistry, moduleRegistry),
         Layer.succeed(ProposalExports, proposalExports),
+        Layer.succeed(
+          CsvService,
+          CsvService.of({ formats: ['csv', 'xlsx'], templates: new Map() }),
+        ),
+        Layer.succeed(PersonalMemory, hooks.memory),
         Layer.succeed(StepContextProvider, hooks.contextProvider),
         RuntimeServicesLive,
         SseHubService.layer({ subscribeBroadcast: false }),
@@ -511,6 +541,112 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
     const selected = await dashboard('selectWorkbench', { versionId: null, revision })
     expect(selected.statusCode).toBe(200)
   }
+
+  it('偏好指令就地处理且不回放，无关任务不召回，工具续轮只复核同一候选', async () => {
+    await setScope('ALL')
+    const label = '对比时优先使用表格'
+    const candidate = { document: randomUUID(), version: 1, preference: 'table' as const }
+    const recall = vi.fn<PersonalMemoryPort['recall']>(() => Effect.succeed(candidate))
+    const validate = vi.fn<PersonalMemoryPort['validate']>(() =>
+      Effect.succeed<string | undefined>(label),
+    )
+    const command = vi.fn<PersonalMemoryPort['command']>(() =>
+      Effect.succeed('你保存的个人偏好是“' + label + '”。'),
+    )
+    let step = 0
+    const api = await build(
+      {},
+      {
+        memory: {
+          recall,
+          validate,
+          command,
+          get: Effect.succeed(noMemory),
+          change: () => Effect.succeed(noMemory),
+          synchronize: () => Effect.succeed({ processed: 0 }),
+        },
+        beforeStep: async (number) => {
+          if (number === 1) {
+            validate.mockReturnValueOnce(Effect.succeed(undefined))
+          }
+        },
+        doStream: () =>
+          step++ === 1
+            ? toolStep('catalog', 'listWorkbenchComponents', {})
+            : textStep('查询已完成', stepUsage(12, 3)),
+      },
+    )
+    try {
+      const saved = await api.chat(aiRequest('记住' + label))
+      const id = sessionFrame.parse(frames(saved.body)[0]).data.conversationId
+      expect(command).toHaveBeenCalledWith('记住' + label)
+      expect(api.visits).toHaveLength(0)
+      await api.chat(aiRequest('你好', id))
+      expect(JSON.stringify(api.visits[0]?.payload.prompt)).not.toContain(label)
+      expect(recall).not.toHaveBeenCalled()
+      await api.chat(aiRequest('对比工作台的组件'))
+      expect(recall).toHaveBeenCalledExactlyOnceWith('local', ['table', 'list'])
+      expect(validate).toHaveBeenCalledTimes(2)
+      expect(JSON.stringify(api.visits[1]?.payload.prompt).split(label)).toHaveLength(2)
+      expect(JSON.stringify(api.visits[2]?.payload.prompt)).not.toContain(label)
+      expect(JSON.stringify(events)).not.toContain(label)
+    } finally {
+      await api.close()
+    }
+  })
+
+  it('偏好计入模型预留，日额度仅够原请求时保留正文并跳过偏好', async () => {
+    await setScope('ALL')
+    const label = '对比时优先使用表格'
+    const candidate = { document: randomUUID(), version: 1, preference: 'table' as const }
+    const memory: PersonalMemoryPort = {
+      get: Effect.succeed(noMemory),
+      change: () => Effect.succeed(noMemory),
+      recall: () => Effect.succeed(candidate),
+      validate: () => Effect.succeed(label),
+      command: () => Effect.succeed(''),
+      synchronize: () => Effect.succeed({ processed: 0 }),
+    }
+    async function send(budget: number, port?: PersonalMemoryPort) {
+      const api = await build(
+        { AI_DAILY_TOKEN_BUDGET: String(budget) },
+        {
+          memory: port,
+          doStream: () => textStep('两种流程不同', stepUsage(undefined, undefined)),
+        },
+      )
+      try {
+        const response = await api.chat(aiRequest('对比两种流程'))
+        expect(response.statusCode).toBe(200)
+        expect(api.visits).toHaveLength(1)
+        const prompt = JSON.stringify(api.visits[0]?.payload.prompt)
+        expect(prompt).toContain('对比两种流程')
+        const id = sessionFrame.parse(frames(response.body)[0]).data.conversationId
+        const db = await dbRuntime.runPromise(DbService)
+        const [row] = await db.adapterDb
+          .select()
+          .from(aiMessages)
+          .where(and(eq(aiMessages.conversationId, id), eq(aiMessages.role, 'assistant')))
+        return { prompt, amount: (row?.inputTokens ?? 0) + (row?.outputTokens ?? 0) }
+      } finally {
+        await api.close()
+      }
+    }
+    const base = await send(500000)
+    const enriched = await send(500000, memory)
+    expect(enriched.prompt).toContain(label)
+    expect(enriched.amount).toBeGreaterThan(base.amount)
+    expect(enriched.amount - base.amount).toBeLessThanOrEqual(800)
+    // 两次请求的 ISO 时间小数位数可不同。为小数点和最多九位小数保留十字节。
+    const limited = await send(base.amount + 10, memory)
+    expect(limited.prompt).not.toContain(label)
+    expect(Math.abs(limited.amount - base.amount)).toBeLessThanOrEqual(10)
+    await vi.waitFor(() =>
+      expect(
+        events.findLast((event) => event.fields.aiPreferenceUsage)?.fields.aiPreferenceUsage,
+      ).toMatchObject({ candidates: 1, includedSteps: 0, filteredSteps: 1, estInput: 0 }),
+    )
+  })
 
   it('目前有哪些组件可直接查目录，普通用户只看到个人卡片且不生成版本', async () => {
     await setScope('ALL', false, true, [])
@@ -2011,6 +2147,186 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
   })
 
   describe('任务约束独立复核', () => {
+    it.runIf(isPermission('context:read'))(
+      '同一会话先浏览目录再询问业务，无模型、记录、审批或旧资料复用',
+      async () => {
+        await setScope(
+          'ALL',
+          true,
+          true,
+          ['context:read', 'notice:read', 'notice:write', 'ai:mutate'].filter(isPermission),
+        )
+        const catalog = randomUUID()
+        const api = await build({}, { catalog })
+        try {
+          const first = await api.chat(aiRequest('有什么建议吗，知识库里面有什么内容吗'))
+          const { conversationId } = sessionFrame.parse(frames(first.body)[0]).data
+          expect(first.body).toContain('先列出以下几份资料')
+          expect(first.body).toContain(catalog)
+          expect(first.body).not.toMatch(/个人权限|位小数|回执|queryDocuments/)
+          const second = await api.chat(aiRequest('有哪些业务我可以询问的', conversationId))
+          expect(second.body).toContain('可查询')
+          expect(second.body).toContain('可拟稿')
+          expect(second.body).toContain('可申请变更')
+          expect(second.body).not.toMatch(
+            /queryUsers|queryDocuments|browseDocuments|回执|未核验|审批|权限|数据范围/,
+          )
+          expect(second.body).not.toContain(catalog)
+          expect(api.visits).toHaveLength(0)
+          const db = (await dbRuntime.runPromise(DbService)).adapterDb
+          const records = await db
+            .select()
+            .from(aiToolExecutions)
+            .where(eq(aiToolExecutions.conversationId, conversationId))
+          expect(records).toMatchObject([
+            { toolName: 'browseDocuments', argsJson: {}, snapshotJson: null },
+          ])
+          const stored = await db
+            .select()
+            .from(aiMessages)
+            .where(eq(aiMessages.conversationId, conversationId))
+          const history = await api.rpc('listMessages', { id: conversationId })
+          expect(history.body).toContain('"currentOnly":"catalog"')
+          expect(history.body).toContain('可拟稿')
+          await api.chat(aiRequest('如何计算两个集合的交集？', conversationId))
+          expect(api.visits).toHaveLength(1)
+          expect(JSON.stringify([history.body, records, stored, api.visits, events])).not.toContain(
+            catalog,
+          )
+          expect(JSON.stringify(api.visits[0]?.payload.prompt)).not.toContain(
+            '知识库里面有什么内容吗',
+          )
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it('只读目录对缺权、未安装和纯文本模型均不宣称空库或执行写入', async () => {
+      await setScope('ALL', false)
+      const api = await scriptedChat()
+      try {
+        const response = await api.chat(aiRequest('查看知识库目录', undefined, 'small'))
+        expect(response.body).toMatch(/当前账号无法读取知识库目录|当前环境未启用知识库/)
+        const second = await api.chat(aiRequest('有哪些业务我可以询问的', undefined, 'small'))
+        expect(second.body.match(/可拟稿/g)).toHaveLength(3)
+        expect(second.body).not.toMatch(/可查询|可申请变更|跳转|打开页面|回执|无权限/)
+        expect(api.visits).toHaveLength(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it.runIf(isPermission('context:read'))(
+      '只保留独立草稿，资格缺口、原文、回执和资料结论不进入历史、搜索或模型',
+      async () => {
+        await setScope('ALL', true, true, ['context:read'].filter(isPermission))
+        const api = await scriptedChat(
+          () => toolStep('find', 'queryDocuments', { purpose: 'find', topic: '报销制度' }),
+          () => textStep('请说明想了解的内容。', stepUsage(10, 2)),
+        )
+        try {
+          const reply = await api.chat(aiRequest('查报销制度，看看我能否申请，先拟一段理由'))
+          expect(reply.body).toContain('申请理由草稿')
+          expect(reply.body).toContain('个人资格尚未核验')
+          const { conversationId } = sessionFrame.parse(frames(reply.body)[0]).data
+          const history = await api.rpc('listMessages', { id: conversationId })
+          expect(history.body).toContain('申请理由草稿')
+          expect(history.body).not.toContain('个人资格尚未核验')
+          const db = (await dbRuntime.runPromise(DbService)).adapterDb
+          const stored = await db
+            .select()
+            .from(aiMessages)
+            .where(eq(aiMessages.conversationId, conversationId))
+          await api.chat(aiRequest('继续说明', conversationId))
+          expect(api.visits).toHaveLength(2)
+          expect(JSON.stringify([stored, api.visits, events])).not.toContain('个人资格尚未核验')
+          expect(JSON.stringify(api.visits.at(-1)?.payload.prompt)).not.toMatch(
+            /报销制度|申请理由草稿/,
+          )
+          expect(await writeCount(conversationId)).toBe(0)
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it.runIf(isPermission('context:read'))(
+      '结构化建议允许一次修正，不能改写口径或循环重试',
+      async () => {
+        await setScope('ALL', true, true, ['context:read'].filter(isPermission))
+        const bad = () =>
+          toolStep(randomUUID(), 'queryDocuments', { purpose: 'find', topic: '无关词语' })
+        const api = await scriptedChat(bad, bad, bad, () =>
+          toolStep('fixed', 'queryDocuments', { purpose: 'find', topic: '差旅报销' }),
+        )
+        try {
+          const query = '总结一下差旅报销的例外条件'
+          const first = await api.chat(aiRequest(query))
+          expect(api.visits).toHaveLength(2)
+          expect(first.body).toContain('原问中的词语')
+          expect(first.body).not.toContain('无关词语')
+          const second = await api.chat(aiRequest(query))
+          expect(api.visits).toHaveLength(4)
+          expect(second.body).toContain('文档来源暂不可用')
+        } finally {
+          await api.close()
+        }
+      },
+    )
+
+    it('导出原因缺少唯一目标时保留排查建议，不调用业务工具或重试', async () => {
+      await setScope('ALL', false, true, ['export:read', 'export:create', 'ai:mutate'])
+      const api = await scriptedChat()
+      try {
+        const response = await api.chat(aiRequest('为什么导出失败，帮我查一下刚才那次'))
+        expect(response.body).toContain('常见原因')
+        expect(response.body).toContain('你指的是哪次导出')
+        expect(response.body).not.toMatch(/tool-output|data-proposal|已重试/)
+        expect(api.visits).toHaveLength(0)
+      } finally {
+        await api.close()
+      }
+    })
+
+    it('普通说明保留独立句子，逐字跨块的虚假完成声明与推理分开处理', async () => {
+      await setScope('ALL')
+      const safe = '可以帮你创建公告。已发布的公告有哪些？你说的‘已导出’是什么意思？'
+      const api = await scriptedChat(() =>
+        providerStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'reasoning-start', id: 'thinking' },
+          { type: 'reasoning-delta', id: 'thinking', delta: '审批通过了。' },
+          { type: 'reasoning-end', id: 'thinking' },
+          ...[safe, '我**已经**导', '出了。', '可以先检查筛选条件。'].flatMap((sentence, index) => [
+            { type: 'text-start' as const, id: String(index) },
+            ...Array.from(sentence, (delta) => ({
+              type: 'text-delta' as const,
+              id: String(index),
+              delta,
+            })),
+            { type: 'text-end' as const, id: String(index) },
+          ]),
+          {
+            type: 'finish',
+            finishReason: { unified: 'stop', raw: undefined },
+            usage: stepUsage(10, 2),
+          },
+        ]),
+      )
+      try {
+        const response = await api.chat(aiRequest('请举例', undefined, 'reasoning'))
+        const text = frames(response.body)
+          .filter((f) => f.type === 'text-delta')
+          .map((f) => f.delta)
+          .join('')
+        expect(text).toBe(safe + '未收到可核实的操作回执，无法确认操作结果。可以先检查筛选条件。')
+        expect(api.visits).toHaveLength(1)
+      } finally {
+        await api.close()
+      }
+    })
+
     it('用户取消后即使模型没有调用取消工具，旧指针仍失效；新请求只预填原表单', async () => {
       await setScope('ALL', true, true, writePermissions)
       const db = (await dbRuntime.runPromise(DbService)).adapterDb
@@ -2106,7 +2422,7 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           ]) {
             const response = await api.chat(aiRequest(query))
             expect(response.body).not.toContain('总计 123 元')
-            expect(response.body).toMatch(/文档来源暂不可用|请明确资料范围/)
+            expect(response.body).toMatch(/文档来源暂不可用|请确认要统计的列|无法准确限定资料范围/)
           }
           expect(api.visits).toHaveLength(6)
         } finally {
@@ -2875,6 +3191,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
         payload: { json },
       })
     try {
+      const directory = await api.chat(aiRequest('有哪些业务我可以询问的'))
+      expect(directory.body).toContain('可申请变更')
+      expect(directory.body).toContain('导出启用字典 CSV')
+      expect(api.visits).toHaveLength(0)
       const [included, excluded] = await db
         .insert(dictTypes)
         .values([
@@ -2910,6 +3230,10 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
       expect((await decide()).json().json).toEqual(confirmed)
       expect(await count()).toBe(before + 1)
       const id = confirmed.result.id
+      const lookup = await api.chat(aiRequest('继续刚才的导出', conversationId))
+      expect(lookup.body).toContain('已受理，尚未生成文件')
+      expect(lookup.body).not.toMatch(/data-proposal|文件已生成/)
+      expect(await count()).toBe(before + 1)
       expect((await reconcile()).json().json).toMatchObject({
         state: 'confirmed',
         jobStatus: 'pending',
@@ -2946,10 +3270,18 @@ describe('AI 流式 HTTP 与管理端可见性', () => {
           and(eq(auditLogs.resourceId, id), eq(auditLogs.action, 'export:create')),
         ),
       ).toBe(1)
+      const another = await api.chat(
+        aiRequest('新任务，请按关键词 ' + code + ' 导出启用字典 CSV', conversationId),
+      )
+      expect(another.body).toContain('data-proposal')
+      const ambiguous = await api.chat(aiRequest('继续刚才的导出', conversationId))
+      expect(ambiguous.body).toContain('你指的是哪次导出')
+      expect(ambiguous.body).not.toMatch(/tool-output|data-proposal|文件已生成/)
+      expect(await count()).toBe(before + 1)
       await setScope('ALL', false, true, ['ai:mutate', 'export:read'])
       expect((await rpc('exports/presignDownload', { id })).statusCode).toBe(403)
       expect((await reconcile()).statusCode).toBe(403)
-      expect(api.visits).toHaveLength(1)
+      expect(api.visits).toHaveLength(2)
     } finally {
       vi.unstubAllEnvs()
       await api.close()

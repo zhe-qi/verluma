@@ -37,7 +37,6 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 
 import {
-  EXPORT_FILE_FORMATS,
   CreateUsersExportInputSchema,
   EXPORT_JOB_READ_PERMISSION,
   EXPORT_JOB_STATUSES,
@@ -59,6 +58,7 @@ import {
   JOB_TYPE_LABELS,
 } from './constants'
 import type { TaskTabProps } from './index'
+import { FormatNotice, useExportFormat } from './transfer-formats'
 import { USER_EXPORT_COLUMN_LABELS, UsersExportFilters } from './user-transfer-dialogs'
 
 /**
@@ -76,7 +76,8 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
     (value) => value !== 'users' && evaluateUserPermission(user, EXPORT_JOB_READ_PERMISSION[value]),
   )
   const createJobType = allowedTypes.find((value) => value === requestedType) ?? allowedTypes.at(0)
-  const [createFormat, setCreateFormat] = useState<ExportFileFormat>('xlsx')
+  const availability = useExportFormat()
+  const { format: createFormat, formats, setSelection } = availability
 
   const listQuery = useQuery({
     ...orpc.exports.list.queryOptions({
@@ -103,7 +104,10 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
   const submit = useMutation({
     mutationFn: (id: string) => submitBusinessApproval(queryClient, 'export.users.full', id),
     onSuccess: () => toast.success(m.approvals_start_success()),
-    onError: (err) => applyServerError(err),
+    onError: (err) => {
+      void availability.refresh()
+      applyServerError(err)
+    },
     onSettled: (_, __, id) => {
       void queryClient.invalidateQueries({
         queryKey: orpc.exports.getById.queryKey({ input: { id } }),
@@ -119,7 +123,10 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
       setDialogOpen(false)
       void queryClient.invalidateQueries({ queryKey: orpc.exports.list.key() })
     },
-    onError: (err) => applyServerError(err),
+    onError: (err) => {
+      void availability.refresh()
+      applyServerError(err)
+    },
   })
 
   const downloadMutation = useMutation({
@@ -221,13 +228,32 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
           <div className="flex items-center gap-2">
             <Can permission="export:create">
               {createJobType && (
-                <Button size="lg" onClick={() => setDialogOpen(true)}>
-                  <FileSpreadsheet className="size-4" />
-                  {m.exports_create()}
-                </Button>
+                <>
+                  {!dialogOpen && !formats.length && <FormatNotice availability={availability} />}
+                  <Button
+                    size="lg"
+                    disabled={!formats.length}
+                    onClick={() => {
+                      setSelection(undefined)
+                      setDialogOpen(true)
+                    }}
+                  >
+                    <FileSpreadsheet className="size-4" />
+                    {m.exports_create()}
+                  </Button>
+                </>
               )}
             </Can>
-            <Button variant="outline" size="icon-lg" onClick={() => void listQuery.refetch()}>
+            <Button
+              variant="outline"
+              size="icon-lg"
+              onClick={() => {
+                void listQuery.refetch()
+                if (evaluateUserPermission(user, 'export:create')) {
+                  void availability.refresh()
+                }
+              }}
+            >
               <RefreshCw className="size-4" />
             </Button>
           </div>
@@ -316,8 +342,15 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
                     detailQuery.data.deadlineAt &&
                     Date.parse(detailQuery.data.deadlineAt) > detailQuery.dataUpdatedAt && (
                       <Can permission="user:read">
+                        {!formats.includes(detailQuery.data.format) && (
+                          <FormatNotice availability={availability} blocked />
+                        )}
                         <Button
-                          disabled={submit.isPending || detailQuery.isFetching}
+                          disabled={
+                            submit.isPending ||
+                            detailQuery.isFetching ||
+                            !formats.includes(detailQuery.data.format)
+                          }
                           onClick={() => submit.mutate(detailId)}
                         >
                           {m.approvals_start_confirm()}
@@ -370,16 +403,22 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
               <div className="space-y-1.5">
                 <p className="text-sm font-medium">{m.exports_field_format()}</p>
                 <Combobox
-                  value={createFormat}
-                  onValueChange={(value) => setCreateFormat(value as ExportFileFormat)}
-                  options={EXPORT_FILE_FORMATS.map((value) => ({
+                  value={createFormat ?? ''}
+                  disabled={!formats.length || createMutation.isPending}
+                  onValueChange={(value) => setSelection(value as ExportFileFormat)}
+                  options={formats.map((value) => ({
                     value,
                     label: EXPORT_FORMAT_LABELS[value](),
                   }))}
                   aria-label={m.exports_field_format()}
                   className="w-full"
                 />
-                <p className="text-muted-foreground text-xs">{m.exports_format_hint()}</p>
+                <FormatNotice availability={availability} />
+                {createFormat && (
+                  <p className="text-muted-foreground text-xs">
+                    {createFormat === 'csv' ? m.exports_format_hint_csv() : m.exports_format_hint()}
+                  </p>
+                )}
               </div>
             </div>
             <DialogFooter>
@@ -388,10 +427,13 @@ export function ExportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
               </Button>
               <Button
                 type="button"
-                disabled={createMutation.isPending}
-                onClick={() =>
-                  createMutation.mutate({ jobType: createJobType, format: createFormat })
-                }
+                disabled={!createFormat || createMutation.isPending}
+                onClick={() => {
+                  if (createFormat) {
+                    setSelection(createFormat)
+                    createMutation.mutate({ jobType: createJobType, format: createFormat })
+                  }
+                }}
               >
                 {m.exports_confirm_create()}
               </Button>

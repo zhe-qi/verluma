@@ -5,6 +5,7 @@ import {
   matchesDisableSelection,
   matchesPageForm,
   matchesWriteTarget,
+  requestedPageAction,
 } from '#shared/ai/task-target'
 import { applyWorkbenchEdits, createWorkbenchPreset, workbenchEntries } from '@verluma/contract'
 
@@ -448,6 +449,129 @@ describe('写卡、页面交接与任务目标一致', () => {
     matchesWriteTarget('createNoticeDraft', input, intent)
 
   it.each([
+    '算了，只讲方法',
+    '请取消这项操作，怎么手工创建公告草稿？',
+    'Never mind, just explain how to create an announcement draft.',
+    'Stop, how do I export users?',
+  ])('明确停止优先于同轮的方法追问 %s', (intent) => {
+    const pending = nextTaskRule(undefined, taskIntent(notice), user, 'a'.repeat(64))
+    const request = taskIntent(intent)
+    expect(request).toMatchObject({ cancelled: true, goal: undefined, formReply: false })
+    const stopped = nextTaskRule(pending.rule, request, other, null)
+    expect(stopped.supersede).toBe(user)
+    expect(stopped.rule).toMatchObject({ operation: null, repeatOf: null })
+  })
+
+  it.each([
+    '可以帮你创建公告草稿',
+    '我已经创建公告草稿',
+    '请翻译：创建公告草稿',
+    '> 创建公告草稿\n这句话是什么意思',
+    '示例：创建公告草稿',
+    'Please translate: create an announcement draft',
+    'I can create a notice draft',
+    'Don’t create a notice draft',
+    'Please do not create a notice draft',
+    'Create a notice draft, just preview it',
+  ])('能力说明、引述、预览和否定不产生待审批卡 %s', (intent) => {
+    expect(proposal(intent)).toBe(false)
+    expect(taskIntent(intent).goal).toBeUndefined()
+  })
+
+  it('英文预填禁止提交，取消后不能冒领待答表单，明确创建仍可申请审批', () => {
+    const fields = { title: 'Meeting', content: 'Monday' }
+    const fill = 'Please prefill a notice, title: Meeting, content: Monday, do not submit'
+    expect(matchesPageForm(fill, '/system/notices', fields, false)).toBe(true)
+    expect(matchesPageForm(fill, '/system/notices', { ...fields, submit: true }, false)).toBe(false)
+    expect(proposal(fill, fields)).toBe(false)
+    expect(proposal('Create a notice draft, title: Meeting, content: Monday', fields)).toBe(true)
+    const cancel = 'Never mind, title: Meeting, content: Monday'
+    expect(taskIntent(cancel).formReply).toBe(false)
+    expect(matchesPageForm(cancel, '/system/notices', fields, true, fill)).toBe(false)
+  })
+
+  it('导出目标必须完整，续办只能读状态，不重新生成写卡或提案', () => {
+    const users = { jobType: 'users', format: 'csv', filters: { status: 'active' } }
+    expect(matchesWriteTarget('createExportJob', users, 'Export active users as CSV')).toBe(true)
+    for (const text of ['Export users', 'Export disabled users', 'Export active users except me']) {
+      expect(matchesWriteTarget('createExportJob', users, text)).toBe(false)
+    }
+    for (const text of ['继续刚才的导出', '继续导出启用字典', 'Resume the previous export']) {
+      expect(taskIntent(text)).toMatchObject({
+        checkExport: true,
+        resumeOperation: true,
+        goal: undefined,
+        cancel: false,
+      })
+      expect(matchesWriteTarget('createExportJob', users, text)).toBe(false)
+      expect(
+        matchesProposalTarget({ kind: 'export', status: 'active', keyword: '' }, text, [], true),
+      ).toBe(false)
+    }
+    expect(taskIntent('如何恢复出厂设置？')).toMatchObject({
+      resumeOperation: false,
+      checkExport: false,
+      needsReceipt: false,
+    })
+    expect(taskIntent('Why did the previous export fail?')).toMatchObject({
+      checkExport: true,
+      goal: undefined,
+    })
+    expect(taskIntent('Why do exports fail?').checkExport).toBe(false)
+    expect(taskIntent('已发布的公告有哪些')).toMatchObject({
+      checkNotice: false,
+      needsReceipt: false,
+    })
+  })
+
+  it.each([
+    '导出状态未知，请重试',
+    '刚才没收到回执，再创建公告草稿',
+    '保存超时，取消原操作，改为创建公告草稿',
+    '提交后断流，继续创建公告草稿',
+    'The submission timed out. Create a notice draft.',
+    'The result is unknown, please resubmit',
+  ])('结果未知时改口与下一轮重述都不能自动重试 %s', (text) => {
+    const plan = taskIntent(text)
+    expect(plan).toMatchObject({ condition: 'unresolved', goal: undefined })
+    expect(proposal(text)).toBe(false)
+    const blocked = nextTaskRule(undefined, plan, user, null)
+    const next = nextTaskRule(blocked.rule, taskIntent(notice), other, 'a'.repeat(64))
+    expect(next.rule).toMatchObject({ operation: null, condition: 'unresolved', repeatOf: null })
+  })
+
+  it('跳转与筛选分别核对，引用和询问不能触发页面命令', () => {
+    const pathname = '/system/users'
+    const open = (intent: string) =>
+      requestedPageAction(intent, 'openPage', { pathname }, '/dashboard', () => '用户管理')
+    expect(open('Open /system/users, do not filter')).toEqual({ pathname })
+    expect(open('Do not open /system/users, filter active accounts')).toBeUndefined()
+    expect(open('翻译：打开用户管理')).toBeUndefined()
+    expect(open('> 打开用户管理')).toBeUndefined()
+    expect(open('How can I open /system/users?')).toBeUndefined()
+    expect(open('我已经打开用户管理，使用了哪些筛选？')).toBeUndefined()
+  })
+
+  it('跨资源的编号和附加字段不能被复用为写入目标', () => {
+    const input = { id: user, value: '1' }
+    const edit = '更新字典项 ' + user + '，值为1'
+    expect(matchesWriteTarget('upsertDictItem', input, edit)).toBe(true)
+    expect(
+      matchesWriteTarget('upsertDictItem', input, '工单 ' + user + '，更新字典项，值为1'),
+    ).toBe(false)
+    expect(
+      matchesWriteTarget('updateSystemParam', input, '更新用户 ' + user + ' 的系统参数，值为1'),
+    ).toBe(false)
+    expect(
+      matchesWriteTarget(
+        'setUserStatus',
+        { id: user, status: 'disabled', all: true },
+        '停用用户 ' + user,
+      ),
+    ).toBe(false)
+  })
+
+  it.each([
     '请提交更改供人工批准',
     '请检查下面的文案“创建公告草稿”',
     '请问能否创建公告草稿',
@@ -462,6 +586,9 @@ describe('写卡、页面交接与任务目标一致', () => {
     '不要创建这份公告草稿，请预填另一条公告',
     '请预填公告草稿，不要保存',
     '把原公告改成草稿',
+    '创建工单，附上公告草稿',
+    'Create a notice draft for another team',
+    'Create a notice draft and publish it',
   ])('不允许从未知、询问、引用或否定中推导写入授权 %s', (text) => {
     expect(proposal(text)).toBe(false)
   })

@@ -38,8 +38,10 @@ import {
 } from './constants'
 import { ImportReview } from './import-review'
 import type { TaskTabProps } from './index'
+import { FormatNotice, useTransferFormats } from './transfer-formats'
 
 export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
+  const availability = useTransferFormats('imports')
   const listPagination = useListPagination()
   const [filterJobType, setFilterJobType] = useState<ImportJobType | undefined>(undefined)
   const [filterStatus, setFilterStatus] = useState<ImportJobStatus | undefined>(undefined)
@@ -166,6 +168,7 @@ export function ImportsTab({ tabBar, detailId, setDetailId }: TaskTabProps) {
         tableDisplay={display}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            <FormatNotice availability={availability} />
             <Button variant="outline" size="icon-lg" onClick={() => void listQuery.refetch()}>
               <RefreshCw className="size-4" />
             </Button>

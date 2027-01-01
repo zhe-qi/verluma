@@ -55,13 +55,15 @@ If no profiles exist or the correct one is missing, proceed to Step 5.
 
 ## Step 5: Create a Profile
 
-You need a Hatchet API token for the target deployment (Hatchet Cloud or the self-hosted instance). Ask the user for one if you do not have it. Then create a profile:
+If the user can approve a request in their browser, log in and let the dashboard create the token. Add `--host <dashboard URL>` for a self-hosted instance:
 
 ```bash
-hatchet profile add --name HATCHET_PROFILE --token <API_TOKEN>
+hatchet login HATCHET_PROFILE
 ```
 
-Replace `HATCHET_PROFILE` with a descriptive name (e.g. `local`, `staging`, `production`) and `<API_TOKEN>` with the actual token.
+The command waits until the user approves the request in the dashboard, then saves the profile. If the browser does not open, ask the user to open the link the command prints.
+
+浏览器授权不可用时，通过目标实例的安全凭据渠道在本机配置令牌。用 `hatchet profile add --help` 核对已安装版本的参数。不要把令牌粘贴到对话、日志或仓库文件中。
 
 To set it as the default profile (so `-p` is optional in future commands):
 
@@ -82,5 +84,5 @@ If this returns a JSON response (even with an empty rows list), the profile is c
 ## Troubleshooting
 
 - **"command not found"** after install: The CLI binary may not be on your PATH. Check `~/.local/bin/hatchet` or re-run the install script.
-- **Authentication error**: The API token may be invalid or expired. Ask the user for a new token and run `hatchet profile update`.
+- **Authentication error**: The API token may be invalid or expired. 按第 5 步重新授权并核对目标实例。
 - **Connection refused**: The profile points at a server that is not running. Embedded mode needs no server; prefer it for local development (see `local-dev-embedded.md`). Use `hatchet server start` only when the user explicitly wants a full local stack (dashboard, separate services).

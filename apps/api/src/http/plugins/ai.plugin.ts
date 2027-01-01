@@ -80,6 +80,9 @@ import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
 import type { AppEnv } from '#infra/env'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import { exportAdvice } from '#shared/ai/dialogue'
+import { applicationDraft, requestsApplicationDraft } from '#shared/ai/document-goal'
+import { PersonalMemory } from '#shared/ai/memory'
 import {
   matchesDisableSelection,
   matchesPageForm,
@@ -111,7 +114,7 @@ import { wideEventContext, type WideEventCollector } from '@verluma/runtime'
 import { OPEN_PAGE, APPLY_FILTERS, planPageNavigation } from '../ai-page-action.ts'
 import { provideAiBrowserPage, readAiBrowserPage } from '../ai-page-read.ts'
 import { confirmPageNavigation } from '../ai-page-receipt.ts'
-import { createTurnOutput } from '../ai-stream-output.ts'
+import { checkedProse, createTurnOutput } from '../ai-stream-output.ts'
 import {
   DISABLE_SELECTION_TOOL,
   aiActionDisabled,
@@ -209,9 +212,13 @@ function toolRounds(
     const assistant: AiAssistantContent[] = []
     const outputs: AiToolResult[] = []
     const sourceIds: string[] = []
+    const text = message.content
+      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+      .join('')
+    const safe = !requireEvidence && checkedProse(text) === text
     for (const part of message.content) {
       // 后续步骤只接收已执行的工具、受控参数和实际投影，不能拿模型先前的猜测当证据。
-      if (!requireEvidence && (part.type === 'text' || part.type === 'reasoning')) {
+      if (safe && (part.type === 'text' || part.type === 'reasoning')) {
         assistant.push({ type: part.type, text: part.text })
       }
       if (part.type !== 'tool-call') {
@@ -396,6 +403,9 @@ function streamTurn(
     }
     const handoffState = { requested: false, truncated: false, verifyAnswer: false }
     const verificationRequests = new Set<string>()
+    let independentDraft = false
+    let documentAttempts = 0
+    let documentError: AiActionableToolError | undefined
     let pageReadCount = 0
     let redactHits = 0
     let guardStop = false
@@ -405,6 +415,12 @@ function streamTurn(
     let stepStart = performance.now()
     // 已开始与已回调 onStepEnd 的步数：中断或供应商错误时差值为未结算步，收尾需按估算补记。
     const stepUsageCount = { started: 0, reported: 0 }
+    const preferenceUsage = {
+      candidates: 0,
+      filteredSteps: 0,
+      includedSteps: 0,
+      estInput: 0,
+    }
     const stepReserves = new Map<number, number>()
     let usageEstimated = false
     const elapsed = () => Math.max(0, Math.round(performance.now() - stepStart))
@@ -488,9 +504,7 @@ function streamTurn(
     const output = createTurnOutput(
       writer,
       turn,
-      [...verifiedTools].some((name) => name !== 'getNoticeStatus') ||
-        verifyBusiness ||
-        turn.checkDocuments,
+      verifyBusiness || turn.checkDocuments || !!continuation,
       turn.needsReceipt,
     )
     const { handoff, sendToolOutput } = output
@@ -588,6 +602,71 @@ function streamTurn(
       redactHits += execution.redactHits
       return { kind: 'card' as const, card: execution.card }
     }
+    async function answerLocally() {
+      await run(withCurrentAiAuthority(assertCurrentAiTurn(turn)), { signal })
+      writer.write({ type: 'start', messageId: turn.assistantId })
+      if (turn.local === 'memory') {
+        const port = Context.get(context, PersonalMemory)
+        const answer = port
+          ? await run(
+              withCurrentAiAuthority(port.command(turn.intent)).pipe(
+                Effect.catch(() =>
+                  Effect.succeed('无法确认个人偏好操作结果，请到个人长期偏好中核对。'),
+                ),
+              ),
+              { signal },
+            )
+          : '当前未启用个人记忆服务。'
+        output.sendText('personal-preference', answer)
+        return
+      }
+      if (turn.localReply) {
+        output.sendText('directory', turn.localReply)
+        return
+      }
+      const catalog = turn.local === 'catalog'
+      const name = catalog ? 'browseDocuments' : 'getExportStatus'
+      if (!catalog && !turn.exportTarget) {
+        const reason = turn.definitions.length
+          ? '你指的是哪次导出？可以从导出任务列表复制任务编号。'
+          : '本轮无法读取导出任务。请在导出任务中查看状态。'
+        output.sendText(
+          'clarify-export',
+          [turn.restriction, /失败|报错|原因/.test(turn.intent) && exportAdvice, reason]
+            .filter(Boolean)
+            .join('\n\n'),
+        )
+        return
+      }
+      if (!budget.takeTool()) {
+        handoff('本轮查询时间已用完，请稍后再试。')
+        return
+      }
+      const input = catalog ? {} : { id: turn.exportTarget }
+      const callId = randomUUID()
+      try {
+        const result = await readTool(name, input, callId, signal)
+        sendToolOutput(name, callId, result)
+        const empty = z.object({ empty: z.literal(true) }).safeParse(result.card.result).success
+        const answer = catalog
+          ? empty
+            ? '当前没有可阅读的已发布资料。'
+            : '先列出以下几份资料。点击标题可以查看原文。'
+          : (calls.get(callId)?.finalAnswer ?? '暂时无法核实这次导出的状态。')
+        output.sendText('local-result', answer)
+      } catch (error) {
+        signal.throwIfAborted()
+        const failure = await recordToolFailure(name, callId, input, error, signal)
+        handoff(
+          catalog
+            ? failure.code === 'PERMISSION_DENIED'
+              ? '当前账号无法读取知识库目录。'
+              : '知识库目录暂时无法读取，请稍后再试。'
+            : '暂时无法核实这次导出的状态，请在导出任务中查看。',
+        )
+      }
+    }
+
     async function completeChecks() {
       const actorId = Context.get(context, CurrentActor).id
       const required = [...businessChecks]
@@ -595,7 +674,11 @@ function streamTurn(
         required.unshift('queryDocuments')
       }
       for (const name of required) {
-        if (verificationRequests.has(name) || !verifiedTools.has(name)) {
+        if (
+          verificationRequests.has(name) ||
+          !verifiedTools.has(name) ||
+          (name === 'queryDocuments' && documentAttempts > 0)
+        ) {
           continue
         }
         const args =
@@ -637,12 +720,13 @@ function streamTurn(
           if (existing) {
             return existing
           }
-          // 资料入口固定使用本轮原问。相同或改写的重复调用都不能另领预算。
+          // 只有参数校验失败且尚未发起检索时，才允许在下一步纠正一次。
           if (name === 'queryDocuments' && documentsStarted) {
             return Promise.resolve(null)
           }
           if (name === 'queryDocuments') {
             documentsStarted = true
+            documentAttempts++
           }
           if (!budget.takeTool()) {
             guardStop = true
@@ -819,6 +903,17 @@ function streamTurn(
           return result
         },
       )
+      const memory =
+        !continuation && turn.memoryTopics?.length
+          ? Context.get(context, PersonalMemory)
+          : undefined
+      const candidate =
+        memory && turn.memoryTopics
+          ? await run(memory.recall(turn.model.egressPolicyId, turn.memoryTopics), { signal })
+          : undefined
+      if (candidate) {
+        preferenceUsage.candidates++
+      }
       const generation = ai.generate({
         model: turn.model,
         reasoningEffort: turn.reasoningEffort,
@@ -858,21 +953,47 @@ function streamTurn(
             ) {
               throw appError('VALIDATION_ERROR')
             }
-            const reserved = await run(
-              turn.quota.reserveStep(
-                stepNumber,
-                window.windowStats.estInput,
-                turn.model.maxOutputTokens,
-              ),
+            const label =
+              candidate && memory
+                ? await run(memory.validate(candidate, turn.model.egressPolicyId), { signal })
+                : undefined
+            const enriched = label
+              ? buildModelContextWindow({
+                  ...turn.limits,
+                  history: turn.history,
+                  followups: stepNumber === 0 ? undefined : followups,
+                  memory: label,
+                })
+              : undefined
+            const reserve = (selected: typeof firstWindow) =>
+              turn.quota
+                .reserveStep(stepNumber, selected.windowStats.estInput, turn.model.maxOutputTokens)
+                .pipe(Effect.map((reserved) => ({ reserved, selected })))
+            const { reserved, selected } = await run(
+              enriched && enriched.tokens > window.tokens
+                ? reserve(enriched).pipe(
+                    Effect.catch((error) =>
+                      error.code === 'RATE_LIMITED' ? reserve(window) : Effect.fail(error),
+                    ),
+                  )
+                : reserve(window),
               { signal },
             )
+            if (candidate) {
+              if (selected === enriched) {
+                preferenceUsage.includedSteps++
+                preferenceUsage.estInput += selected.tokens - window.tokens
+              } else {
+                preferenceUsage.filteredSteps++
+              }
+            }
             stepReserves.set(stepNumber, reserved)
             stepUsageCount.started += 1
-            windowStats = window.windowStats
-            for (const id of window.sourceIds) {
+            windowStats = selected.windowStats
+            for (const id of selected.sourceIds) {
               resultSources.add(id)
             }
-            return { messages: window.messages }
+            return { messages: selected.messages }
           } catch (error) {
             failStep(error, 'prepare')
             throw new Error('无法准备模型上下文')
@@ -937,10 +1058,30 @@ function streamTurn(
               ? undefined
               : first
           handoffState.requested ||= Boolean(action) || layout.editing
-          for (const { toolName } of toolCalls) {
-            if (verifiedTools.has(toolName)) {
-              verificationRequests.add(toolName)
+          for (const { toolName, toolCallId, invalid } of toolCalls) {
+            if (!verifiedTools.has(toolName)) {
+              continue
             }
+            if (toolName === 'queryDocuments') {
+              const failure = recoverableErrors.get(toolCallId)
+              if (invalid && !documentsStarted) {
+                documentsStarted = true
+                documentAttempts++
+              }
+              if (
+                failure?.code === 'INVALID_INPUT' &&
+                ![...calls.values()].some((c) => c.part.type === 'tool-queryDocuments')
+              ) {
+                documentError = failure
+                if (documentAttempts === 1 && stepNumber + 1 < env.AI_MAX_STEPS) {
+                  documentsStarted = false
+                  continue
+                }
+              } else if (!invalid && !calls.has(toolCallId)) {
+                continue
+              }
+            }
+            verificationRequests.add(toolName)
           }
           handoffState.verifyAnswer = verificationRequests.size > 0
           guardStop ||=
@@ -1268,7 +1409,7 @@ function streamTurn(
       ) {
         if (budget.usage.denied && !turn.checkDocuments && !verifyBusiness) {
           handoff('本轮工具额度或执行时间已用完，请缩小范围后重试。')
-        } else if (verifyBusiness || (turn.checkDocuments && !turn.needsReceipt)) {
+        } else if (documentError || verifyBusiness || (turn.checkDocuments && !turn.needsReceipt)) {
           handoffState.verifyAnswer = true
         } else if (turn.restriction && turn.needsReceipt) {
           handoff(await blockedAction())
@@ -1282,7 +1423,10 @@ function streamTurn(
         throw new Error('AI 上下文预算不足')
       }
       signal.throwIfAborted()
-      if (turn.repeatedApproval) {
+      if (turn.local) {
+        await answerLocally()
+        finishReason = 'stop'
+      } else if (turn.repeatedApproval) {
         handoff('请核对原审批记录，本轮未重复发起。如需另行办理，请明确开始新任务。')
         finishReason = 'stop'
       } else if (turn.reply?.type === 'expired') {
@@ -1390,14 +1534,33 @@ function streamTurn(
           ![...calls.values()].some(
             ({ part, finalAnswer }) => part.type === 'tool-' + name && finalAnswer,
           )
-        const missingDocuments = turn.checkDocuments && missing('queryDocuments')
+        const missingDocuments =
+          (turn.checkDocuments || !!documentError) && missing('queryDocuments')
+        const documentGap =
+          documentError?.message ??
+          (!registry.getReadTool('queryDocuments')
+            ? '当前环境未启用知识库。'
+            : !turn.model.supportsTools
+              ? '当前模型不能查询资料。可以先查看知识库目录。'
+              : !verifiedTools.has('queryDocuments')
+                ? '当前无法使用资料查询，请先查看可读目录。'
+                : budget.usage.denied
+                  ? '本轮资料查询额度已用完，请缩小范围后重试。'
+                  : '资料查询暂时不可用，请稍后再试。')
+        independentDraft = Boolean(
+          (turn.checkDocuments || verificationRequests.has('queryDocuments')) &&
+          requestsApplicationDraft(turn.intent),
+        )
+        if (independentDraft && !answers.some((answer) => answer.includes(applicationDraft))) {
+          answers.push(applicationDraft)
+        }
         output.sendText(
           'verified-answer',
           [
             [...new Set(answers)].join('\n\n'),
-            missingDocuments && '本轮未能核实资料，请检查资料范围、读取权限及可用额度。',
+            missingDocuments && documentGap,
             ((!answers.length && !missingDocuments) || businessChecks.some(missing)) && unavailable,
-            turn.restriction,
+            turn.needsReceipt && turn.restriction,
           ]
             .filter(Boolean)
             .join('\n\n'),
@@ -1461,6 +1624,7 @@ function streamTurn(
           },
           cacheReadTokens,
           usageEstimated,
+          independentDraft,
         ),
       )
       // finishAiChat 先写入模型、终态及用量；受限的步骤明细必须最后追加。
@@ -1476,6 +1640,7 @@ function streamTurn(
         aiContext: windowStats,
         aiToolUsage: budget.usage,
         aiReplay: turn.replayStats,
+        ...(preferenceUsage.candidates && { aiPreferenceUsage: preferenceUsage }),
         ...(env.NODE_ENV !== 'production' && {
           aiDevMeta: {
             projVer: AI_SNAPSHOT_PROJECTION_VERSION,

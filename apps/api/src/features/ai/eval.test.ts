@@ -24,6 +24,7 @@ import {
 import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
+import { proposalExports } from '#features/exports/service'
 import { createHttpApp } from '#http/app'
 import { AiService, createAiService } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv } from '#infra/ai/env'
@@ -35,6 +36,7 @@ import { EnvService, parseEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService, type RedisServiceShape } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { CsvService } from '#infra/table-capabilities'
 import {
   AiCapabilityRegistry,
   createAiCapabilityRegistry,
@@ -42,6 +44,7 @@ import {
   type AiCapabilityContribution,
 } from '#shared/ai/capabilities'
 import { type projectAiCreateCard, type Unmasked } from '#shared/ai/field-projection'
+import { ProposalExports } from '#shared/controlled-export'
 import { ModuleRegistry } from '#shared/module-manifest'
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
@@ -486,6 +489,8 @@ async function build(
       Layer.succeed(EnvService, env),
       Layer.succeed(AiEnvService, aiEnv),
       Layer.succeed(ModuleRegistry, moduleRegistry),
+      Layer.succeed(ProposalExports, proposalExports),
+      Layer.succeed(CsvService, CsvService.of({ formats: ['csv', 'xlsx'], templates: new Map() })),
       AiCapabilityRegistry.layer(
         options.withoutSkills
           ? capabilities.map((group) => ({ ...group, skills: [] }))

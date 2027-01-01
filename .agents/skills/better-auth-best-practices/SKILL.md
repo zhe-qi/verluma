@@ -5,18 +5,26 @@ description: Configure Better Auth server and client, set up database adapters, 
 
 # Better Auth Integration Guide
 
-**Always consult [better-auth.com/docs](https://better-auth.com/docs) for code examples and latest API.**
+## Documentation Version
+
+Use documentation that matches the Better Auth version installed in the project. APIs and plugin names can differ across maintained release lines.
+
+1. Prefer a version explicitly named by the user.
+2. Otherwise, inspect the resolved `better-auth` version in the lockfile, falling back to the package manifest when no lockfile is available.
+3. When the Better Auth MCP is available, call `get_doc` with `/llms.txt` to resolve that package version to a documentation identifier. Pass the identifier to every `search_docs` call and pass result paths to `get_doc` unchanged.
+4. Without MCP, start at [better-auth.com/llms.txt](https://better-auth.com/llms.txt) and follow the matching version index.
+5. Use the latest documentation only when the project version cannot be determined or the user explicitly asks about the latest release or an upgrade.
+
+When planning an upgrade, separate guidance for the currently installed version from guidance for the target version.
 
 ---
 
-## Setup Workflow
+## Verluma 接入与迁移
 
-1. Install: `npm install better-auth`
-2. Set env vars: `BETTER_AUTH_SECRET` and `BETTER_AUTH_URL`
-3. Create `auth.ts` with database + config
-4. Create route handler for your framework
-5. Run `npx @better-auth/cli@latest migrate`
-6. Verify: call `GET /api/auth/ok` — should return `{ status: "ok" }`
+- 本仓已经安装 Better Auth。先核对锁文件和[认证层](../../../apps/api/src/infra/auth.layer.ts)中的插件、路由前缀与会话配置。新增 npm 依赖前先确认。
+- PostgreSQL 使用 `drizzleAdapter`，传入已初始化的数据库连接、`provider: 'pg'` 和项目 Schema。插件变化后先核对表、列和索引需求，再按[安全迁移指南](../safe-db-migration/SKILL.md)生成、审查和验证增量迁移。保留现有迁移账本。
+- 内置适配器的 `auth migrate` 不适用于本仓。需要对照插件结构时，使用匹配版本的 `auth generate` 输出到隔离目录，逐项比对，避免覆盖现有 Schema。共享库只使用已提交的迁移。
+- 按[安全不变量](../../../docs/security.md)检查认证边界。按改动实测登录、会话失效和撤权，健康检查只能证明入口可达。
 
 ---
 
@@ -30,13 +38,6 @@ Only define `baseURL`/`secret` in config if env vars are NOT set.
 
 ### File Location
 CLI looks for `auth.ts` in: `./`, `./lib`, `./utils`, or under `./src`. Use `--config` for custom path.
-
-### CLI Commands
-- `npx @better-auth/cli@latest migrate` - Apply schema (built-in adapter)
-- `npx @better-auth/cli@latest generate` - Generate schema for Prisma/Drizzle
-- `npx @better-auth/cli mcp --cursor` - Add MCP to AI tools
-
-**Re-run after adding/changing plugins.**
 
 ---
 
@@ -59,9 +60,11 @@ CLI looks for `auth.ts` in: `./`, `./lib`, `./utils`, or under `./src`. Use `--c
 
 ## Database
 
-**Direct connections:** Pass `pg.Pool`, `mysql2` pool, `better-sqlite3`, or `bun:sqlite` instance.
+**Direct connections:** Pass `pg.Pool`, `mysql2` pool, `better-sqlite3`, or `bun:sqlite` instance. For Postgres, also supports `postgres` (postgres.js) and `@neondatabase/serverless`.
 
 **ORM adapters:** Import from `better-auth/adapters/drizzle`, `better-auth/adapters/prisma`, `better-auth/adapters/mongodb`.
+
+**Drizzle provider values:** `"pg"` (PostgreSQL), `"mysql"` (MySQL), `"sqlite"` (SQLite). Must match the driver used.
 
 **Critical:** Better Auth uses adapter model names, NOT underlying table names. If Prisma model is `User` mapping to table `users`, use `modelName: "user"` (Prisma reference), not `"users"`.
 
@@ -158,11 +161,13 @@ For separate client/server projects: `createAuthClient<typeof auth>()`.
 ## Common Gotchas
 
 1. **Model vs table name** - Config uses ORM model name, not DB table name
-2. **Plugin schema** - Re-run CLI after adding plugins
+2. **Plugin schema** - 插件变化后按上面的迁移流程核对结构
 3. **Secondary storage** - Sessions go there by default, not DB
 4. **Cookie cache** - Custom session fields NOT cached, always re-fetched
 5. **Stateless mode** - No DB = session in cookie only, logout on cache expiry
 6. **Change email flow** - Sends to current email first, then new email
+7. **Drizzle: db not initialized** - `drizzleAdapter(db, ...)` requires a `db` instance from `drizzle()`.
+8. **Drizzle 配置缺失** — 检查[数据库配置](../../../libs/db/drizzle.config.ts)，通过 `pnpm --filter @verluma/db` 运行对应脚本。
 
 ---
 

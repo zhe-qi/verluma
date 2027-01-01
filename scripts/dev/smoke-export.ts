@@ -71,7 +71,18 @@ const main = Effect.gen(function* () {
       return result.json as A
     })
 
-  const { id } = yield* rpc<Pick<ExportJob, 'id'>>('create', { jobType: 'dicts', format: 'csv' })
+  const formats: string[] = []
+  // module:csv
+  formats.push('csv')
+  // endmodule
+  // module:excelize
+  formats.push('xlsx')
+  // endmodule
+  const format = process.env.SMOKE_EXPORT_FORMAT ?? formats[0]
+  if (!format || !formats.includes(format)) {
+    return yield* Effect.fail('请将 SMOKE_EXPORT_FORMAT 设为已安装的格式：' + formats.join(', '))
+  }
+  const { id } = yield* rpc<Pick<ExportJob, 'id'>>('create', { jobType: 'dicts', format })
   const getById = rpc<ExportJob>('getById', { id })
   const job = yield* Effect.gen(function* () {
     let current = yield* getById
@@ -86,7 +97,7 @@ const main = Effect.gen(function* () {
     assert.ok(job.resourceId)
   })
   const download = yield* rpc<ExportDownload>('presignDownload', { id })
-  const csv = yield* tryAsync(async (signal) => {
+  const bytes = yield* tryAsync(async (signal) => {
     assert.equal(download.resourceId, job.resourceId)
     const file = await fetch(download.downloadUrl, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -95,10 +106,17 @@ const main = Effect.gen(function* () {
     return Buffer.from(await file.arrayBuffer())
   })
   yield* trySync(() => {
-    assert.equal(csv.subarray(0, 3).toString('hex'), 'efbbbf')
-    assert.match(csv.subarray(3).toString('utf8'), /^编码,名称,状态,排序号,创建时间/)
+    if (format === 'xlsx') {
+      assert.equal(bytes.subarray(0, 4).toString('hex'), '504b0304')
+      assert.ok(bytes.includes('xl/workbook.xml'))
+      return
+    }
+    assert.equal(bytes.subarray(0, 3).toString('hex'), 'efbbbf')
+    assert.match(bytes.subarray(3).toString('utf8'), /^编码,名称,状态,排序号,创建时间/)
   })
-  console.log(`✓ 字典导出 ${id} 已完成，成功下载 ${job.rowCount} 行、${csv.length} 字节的 CSV`)
+  console.log(
+    `✓ 字典导出 ${id} 已完成，成功下载 ${job.rowCount} 行、${bytes.length} 字节的 ${format.toUpperCase()}`,
+  )
 })
 
 await runScript(main)

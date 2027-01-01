@@ -189,13 +189,13 @@ pnpm deployment plan ../erp-config
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm template create --out ../my-app
+pnpm template create --out ../my-app --tables csv,excelize
 cd ../my-app
 pnpm install --frozen-lockfile
 pnpm context
 ```
 
-最后一条命令列出新工程的业务领域。默认保留全部模块。要先看将生成哪些内容，可在 `template create` 命令后加 `--dry-run`。只想保留核心功能时加 `--without ai,external,approvals,departments,exports,imports,ops,printing`，也可以只列出要移除的几项。导入和导出共用页面，必须同时保留或移除。
+最后一条命令列出新工程的业务领域。示例同时选择 Rust CSV 和 Go Excelize。保留导入导出中心时须用 `--tables` 指定 `csv`、`excelize` 或两者。移除中心后仍可单独为知识库选择组件，省略 `--tables` 且未配置文档服务时只接收 TXT 和 Markdown。要先看将生成哪些内容，可在 `template create` 命令后加 `--dry-run`。只想保留核心功能时加 `--without ai,external,approvals,departments,exports,imports,ops,printing`，也可以只列出要移除的几项。导入和导出共用页面，必须同时保留或移除。
 
 生成器会根据所选模块重建注册表、路由树、Cedar Schema 和初始迁移。`my-app` 是目录名。要一起更换包名和数据库角色名，建议在首次初始化数据库前按[模板定制指南](https://zheqi.mom/docs/create-project)运行 `pnpm rename`。随后按上文启动新工程。
 

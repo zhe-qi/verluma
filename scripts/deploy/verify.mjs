@@ -251,26 +251,32 @@ function probe(project, initial, upgraded = false) {
   assert.equal(Boolean(service('valkey')), selected.state === 'redis')
   assert.equal(Boolean(service('versitygw')), local)
   assert.equal(Boolean(service('worker')), selected.split)
-  // module:exports
-  // 由 runtime.env 原文注入，两个角色都必须拿到相同的预算和镜像资源。
-  const checkAssets = `
-    import assert from 'node:assert/strict'
-    import { accessSync, constants } from 'node:fs'
-    import { join } from 'node:path'
-    const env=process.env
-    assert.equal(env.HATCHET_WORKER_SLOTS,'12')
-    assert.equal(JSON.parse(env.VERLUMA_TRANSFER_BUDGET).slotCost,4)
-    assert.notEqual(process.getuid(),0)
-    accessSync(env.EXCELIZE_BIN_PATH,constants.X_OK)
-    accessSync('/tmp',constants.W_OK)
-    for (const file of ['csv-worker.mjs','csv.wasm']) {
-      accessSync(join(env.VERLUMA_CSV_ASSET_DIR,file),constants.R_OK)
-    }
-  `
   for (const container of selected.split ? [api, service('worker')] : [api]) {
-    docker(['exec', '-w', '/tmp', container, 'node', '--input-type=module', '-e', checkAssets])
+    docker([
+      'exec',
+      '-w',
+      '/tmp',
+      container,
+      'node',
+      '-e',
+      "require('node:assert/strict').notEqual(process.getuid(),0)",
+    ])
+    // module:exports
+    // 由 runtime.env 原文注入，两个角色都必须拿到相同的预算。
+    const checkBudget = `
+      import assert from 'node:assert/strict'
+      assert.equal(process.env.HATCHET_WORKER_SLOTS,'12')
+      assert.equal(JSON.parse(process.env.VERLUMA_TRANSFER_BUDGET).slotCost,4)
+    `
+    docker(['exec', '-w', '/tmp', container, 'node', '--input-type=module', '-e', checkBudget])
+    // endmodule
+    // module:excelize
+    docker(['exec', '-w', '/tmp', container, 'node', '/app/apps/api/dist/excelize-check.js'])
+    // endmodule
+    // module:csv
+    docker(['exec', '-w', '/tmp', container, 'node', '/app/apps/api/dist/csv-check.js'])
+    // endmodule
   }
-  // endmodule
   if (!local) {
     startExternal(project, initial)
   }
@@ -547,8 +553,10 @@ try {
     // module:printing
     assert.ok(statSync(join(bundle, 'libs/typst/LICENSES.md')).isFile())
     // endmodule
-    // module:exports
+    // module:excelize
     assert.ok(statSync(join(bundle, 'libs/excelize/LICENSES.md')).isFile())
+    // endmodule
+    // module:csv
     assert.ok(statSync(join(bundle, 'libs/csv/LICENSES.md')).isFile())
     // endmodule
     for (const name of ['nginx', 'postgres', 'hatchet', 'valkey', 'versitygw']) {

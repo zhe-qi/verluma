@@ -5,6 +5,7 @@ import { approvalNotificationsComments } from './schema/approvals-notifications.
 import { approvalsComments } from './schema/approvals.comments.ts'
 import { auditLogsComments } from './schema/audit-logs.comments.ts'
 import { authComments } from './schema/auth.comments.ts'
+import { memoryComments } from './schema/context-engine-memory.comments.ts'
 import { contextEngineComments } from './schema/context-engine.comments.ts'
 import { dashboardComments } from './schema/dashboard.comments.ts'
 import { departmentsComments } from './schema/departments.comments.ts'
@@ -33,6 +34,7 @@ export const commentDescriptors = [
   ...approvalsComments,
   ...auditLogsComments,
   ...authComments,
+  ...memoryComments,
   ...contextEngineComments,
   ...dashboardComments,
   ...departmentsComments,

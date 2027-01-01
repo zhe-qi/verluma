@@ -1,17 +1,45 @@
+// module:template
 import { spawn } from 'node:child_process'
+// endmodule
 import { hash } from 'node:crypto'
+// module:template
 import { execPath } from 'node:process'
+// endmodule
+// module:template
 import { fileURLToPath } from 'node:url'
+// endmodule
 
 import { expect, it, vi } from 'vitest'
 
+// module:template
+import { localParser } from '#testing/context-engine/legacy-parser'
+// endmodule
 import { locationFor } from '@verluma/contract'
 
-import { localParser, parseContextFile, type ContextParser } from './parse.ts'
+import { parseContextFile, type ContextParser } from './parse.ts'
 
 const signal = new AbortController().signal
 
+// module:template
 vi.mock(import('node:child_process'), { spy: true })
+// endmodule
+
+it.each(['csv', 'xlsx', 'pdf', 'png', 'jpeg', 'docx', 'pptx'] as const)(
+  '没有组件时不接收 %s',
+  async (format) => {
+    await expect(parseContextFile(format, Buffer.from('项目,金额\n甲,2'), signal)).rejects.toThrow(
+      '文件无法解析',
+    )
+  },
+)
+
+it('本机文本不触发外部服务就绪探测', async () => {
+  const refresh = vi.fn<NonNullable<ContextParser['refresh']>>()
+  const parse = vi.fn<ContextParser['parse']>()
+  await parseContextFile('txt', Buffer.from('正文'), signal, { formats: ['pdf'], refresh, parse })
+  expect(refresh).not.toHaveBeenCalled()
+  expect(parse).not.toHaveBeenCalled()
+})
 
 it.each(['txt', 'md'] as const)(
   '无外部模型仍可逐字接入 %s，保留 BOM、CRLF、空行和末尾空白',
@@ -27,39 +55,6 @@ it.each(['txt', 'md'] as const)(
     })
   },
 )
-
-it('按实际 LF 定位多行 CSV，保留引号、空行、空列、前导零和单位', async () => {
-  const body = '\uFEFF编号,说明,单位\r\n001,"前""项\r\n续项",元\r\n\n002,,件'
-  const parsed = await parseContextFile('csv', Buffer.from(body), signal)
-  expect(parsed.body).toBe(body)
-  expect(parsed.sourceMap.regions).toMatchObject([
-    { firstLine: 1, lastLine: 1, startRow: 1, endColumn: 3 },
-    { firstLine: 2, lastLine: 3, startRow: 2, endColumn: 3 },
-    { firstLine: 4, lastLine: 4, startRow: 3, endColumn: 1 },
-    { firstLine: 5, lastLine: 5, startRow: 4, endColumn: 3 },
-  ])
-  const old = '编号,说明\r001,旧式记录\r'
-  const converted = await parseContextFile('csv', Buffer.from(old), signal)
-  expect(converted.sourceSha256).toBe(hash('sha256', old))
-  expect(converted.body).toBe(old.replaceAll('\r', '\n'))
-  expect(converted.sourceMap.regions).toHaveLength(2)
-})
-
-it('带引号的表格脚注也必须复核，列名中的备注字样不触发误判', async () => {
-  const body = '备注名称,额度（元）\n甲,500\n"注：已扣减,未结算",'
-  const parsed = await parseContextFile('csv', Buffer.from(body), signal)
-  expect(locationFor(parsed.sourceMap, 1, 2)?.reviewRequired).toBe(false)
-  expect(locationFor(parsed.sourceMap, 3, 3)).toMatchObject({
-    reviewRequired: true,
-    regions: [{ role: 'footnote', startRow: 3 }],
-  })
-})
-
-it('CSV 的 UTF-8 多字节和引号跨传输块时仍能定位', async () => {
-  const body = '编号,内容\nA,"' + '中文'.repeat(22_000) + '\n末"\nB,尾\n'
-  const result = await parseContextFile('csv', Buffer.from(body), signal)
-  expect(result.sourceMap.regions.at(-1)).toMatchObject({ firstLine: 4, startRow: 3, endColumn: 2 })
-})
 
 it('拒绝不完整的 CSV、过大或非 UTF-8 文本、未配置的格式和已取消的任务', async () => {
   await Promise.all(
@@ -87,9 +82,11 @@ it('拒绝不完整的 CSV、过大或非 UTF-8 文本、未配置的格式和�
   await expect(
     parseContextFile('md', Buffer.from('x'), AbortSignal.abort(new Error('取消'))),
   ).rejects.toThrow('取消')
+  // module:template
   expect(() => localParser(JSON.stringify({ python: 'python', script: 'parser.py' }))).toThrow(
     '解析器只允许绝对路径',
   )
+  // endmodule
 })
 
 it('独立适配器可替换默认格式，服务复核正文、映射及摘要，异常不可透传原文', async () => {
@@ -129,6 +126,7 @@ it('独立适配器可替换默认格式，服务复核正文、映射及摘要�
   ).rejects.toThrow(/^文件无法解析，请核对格式、内容及解析器配置$/)
 })
 
+// module:template
 it('启动阶段拒绝失效的绝对路径、错误的解释器和已取消的自检，不声明扩展格式', async () => {
   const script = fileURLToPath(new URL('./parser.py', import.meta.url))
   await Promise.all(
@@ -185,3 +183,4 @@ it('拒绝旧解析协议，也逐件拒绝自检后返回的旧版 PDF 和 Word
   await stale('pdf')
   await stale('docx')
 })
+// endmodule

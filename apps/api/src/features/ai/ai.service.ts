@@ -8,9 +8,15 @@ import {
   type ClarificationPointer,
   type ClarificationGoal,
 } from '#features/ai-runs/queries'
-import { invalidateEmbeddedProposal } from '#features/proposals/service'
+import { embeddedExportTargets, invalidateEmbeddedProposal } from '#features/proposals/service'
 import { APPLY_FILTERS, OPEN_PAGE } from '#http/ai-page-action'
-import { aiActionDisabled, describeAiTools, fitAiTools, aiToolTokens } from '#http/ai-tools'
+import {
+  aiActionDisabled,
+  availableChanges,
+  describeAiTools,
+  fitAiTools,
+  aiToolTokens,
+} from '#http/ai-tools'
 import { AiService } from '#infra/ai/ai.layer'
 import type { AiEnv, AiModelConfig } from '#infra/ai/env'
 import { acquireAiStream } from '#infra/ai/quota'
@@ -18,9 +24,16 @@ import { DbService } from '#infra/db.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import { businessDirectory, directoryRequest } from '#shared/ai/dialogue'
+import {
+  applicationDraft,
+  documentConstraints,
+  requiresDocumentCheck,
+} from '#shared/ai/document-goal'
 import { AI_SKILL_READ_TOOL } from '#shared/ai/skills'
 import { toolScope } from '#shared/ai/task-target'
 import { lockApprovalBusinessActor } from '#shared/approval-bindings'
+import { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction } from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
@@ -53,6 +66,8 @@ import {
   predictionMessages,
   buildModelContextWindow,
   makeAiUserContext,
+  isMemoryCommand,
+  preferenceTopics,
 } from './logic.ts'
 import {
   digestAiModelProjection,
@@ -68,6 +83,7 @@ import {
   finishAiTurnRepo,
   formRequestRepo,
   latestTaskRuleRepo,
+  recentExportBindingsRepo,
   startAiTurnRepo,
 } from './repo.ts'
 
@@ -457,6 +473,27 @@ function pendingInstructions(goal: ClarificationGoal | { type: 'expired' } | und
   }
 }
 
+const resolveRecentExport = Effect.fnUntraced(function* (conversationId: string) {
+  const actor = yield* CurrentActor
+  const { approvals, requests } = yield* recentExportBindingsRepo(
+    conversationId,
+    actor.id,
+    actor.departmentId,
+  )
+  if (requests.length > 64) {
+    return
+  }
+  const targets = [
+    ...approvals.map((row) =>
+      row.status === 'succeeded' && row.approval === 'approved'
+        ? z.object({ resourceId: UuidSchema }).safeParse(row.result).data?.resourceId
+        : null,
+    ),
+    ...(yield* embeddedExportTargets(requests.map(({ id }) => id))),
+  ]
+  return targets.length === 1 ? (targets[0] ?? undefined) : undefined
+})
+
 export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   input: Extract<ChatRequest, { trigger: 'submit-message' }>,
   env: AiEnv,
@@ -488,6 +525,18 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   const preference = confirmed?.preferences
   const intent = input.message.text
   const plan = taskIntent(intent)
+  const directory = directoryRequest(intent)
+  const implicitExport =
+    !directory &&
+    !plan.cancelled &&
+    plan.checkExport &&
+    !plan.ids.length &&
+    /刚才|刚刚|上次|这次|上一个|上一次|(?:last|previous) export/iu.test(intent) &&
+    !/关键词|筛选|仅|限定|排除|字典|用户|部门|日志|参数|CSV|Excel|except|filter/iu.test(intent) &&
+    !requiresDocumentCheck(intent)
+  const local = isMemoryCommand(intent)
+    ? ('memory' as const)
+    : (directory ?? (implicitExport ? 'export' : undefined))
   const { allowed, redactions, runtimeContextBlock, sourcePathname } = yield* turnContext(
     input,
     env,
@@ -508,32 +557,35 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
           egressPolicyId: model.egressPolicyId,
         }
       : undefined
-  const reply = plan.independent
-    ? undefined
-    : yield* resolveClarification(
-        pageView && conversation
-          ? {
-              ...pageView,
-              conversationId: conversation.id,
-              messageCount: conversation.messageCount,
-            }
-          : undefined,
-        input.clarification,
-        input.formView?.draftRevision,
-      )
+  const reply =
+    local || plan.independent
+      ? undefined
+      : yield* resolveClarification(
+          pageView && conversation
+            ? {
+                ...pageView,
+                conversationId: conversation.id,
+                messageCount: conversation.messageCount,
+              }
+            : undefined,
+          input.clarification,
+          input.formView?.draftRevision,
+        )
   // 兼容旧客户端的显式只读约束。过期任务不可继续执行。
   const formReply = reply?.type === 'form' && plan.formReply
   const preview = plan.previewOnly || formReply
   const cancelled = plan.cancelled && !formReply
   // 即使工具未安装、窗口装不下定义或模型跳过查询，也不能把猜测当成已核对的结论。
   const documentQuestion =
+    !local &&
     !cancelled &&
-    !plan.needsReceipt &&
     !preview &&
-    /资料|文档|手册|制度|条款|政策|知识库|集合\s*[0-9a-f-]{36}|(?:枚举|逐行列出).*(?:去重|逐行)|统计.*单位.*位小数|\b(?:documents?|policies|manuals?)\b/iu.test(
-      intent,
-    )
+    requiresDocumentCheck(intent) &&
+    (!plan.needsReceipt || plan.checkExport || plan.checkAccess || plan.checkNotice)
+  const skipDocuments = documentConstraints(intent).skip
   const onlyRead = Boolean(
+    local ||
+    plan.resumeOperation ||
     documentQuestion ||
     input.answerOnly ||
     preference?.answerOnly ||
@@ -547,6 +599,11 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   const formTask =
     input.formView && sourcePathname ? { ...input.formView, pathname: sourcePathname } : undefined
   const modules = yield* ModuleRegistry
+  const exports = yield* Effect.serviceOption(ProposalExports)
+  const exportInputs =
+    Option.isSome(exports) && allowed.has('ai:mutate') && (!onlyRead || local === 'business')
+      ? yield* exports.value.toolInputs(allowed)
+      : undefined
   // 先按本轮已知的动作和工具预检配额，额度不足时不读取上轮消息或工具记录。
   const assemble = (
     condition: typeof plan.condition,
@@ -570,46 +627,58 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
       !blocked &&
       condition === 'document' &&
       (!!dictTask || (preview && formTask?.pathname === '/system/notices'))
-    const definitions = model.supportsTools
-      ? fitAiTools(
-          describeAiTools(
-            registry,
-            allowed,
-            input.browserPageRead,
-            Boolean(dictTask),
-            Boolean(selectionTask),
-            {
-              pageProtocol: protocol,
-              answerOnly,
-              allowPreview: preview && !readOnly && !restriction,
-              allowReferenceCheck: pageReview,
-              pending: Boolean(reply),
-              cancelPending: cancelled,
-              approvals: Boolean(modules.approvalRequirement),
-              preview: Boolean(disableTask),
-              formPath: formTask?.pathname,
-            },
-          ).filter(({ name }) => {
-            // 需要本人核对的页面任务由原工具发起，查询及复核均走相同的任务声明。
-            if (
-              (name === 'queryDocuments' && pageReview && (preview || plan.needsReceipt)) ||
-              (name === 'diagnoseUserAccess' && !plan.checkAccess) ||
-              (name === 'getExportStatus' && !plan.checkExport)
-            ) {
-              return false
-            }
-            const scope = toolScope(name)
-            if ((name === APPLY_FILTERS && plan.noFilter) || (name === OPEN_PAGE && plan.noJump)) {
-              return false
-            }
-            if (name === 'proposeChange') {
-              return !forbidden.length || (plan.scope !== 'all' && !blocked)
-            }
-            return scope === 'all' || !forbidden.includes(scope)
-          }),
-          model.contextWindowTokens - model.maxOutputTokens,
+    const definitions = local
+      ? describeAiTools(registry, allowed).filter(
+          ({ name }) =>
+            (local === 'catalog' && name === 'browseDocuments') ||
+            (local === 'export' && name === 'getExportStatus'),
         )
-      : []
+      : model.supportsTools
+        ? fitAiTools(
+            describeAiTools(
+              registry,
+              allowed,
+              input.browserPageRead,
+              Boolean(dictTask),
+              Boolean(selectionTask),
+              {
+                exportInputs,
+                pageProtocol: protocol,
+                answerOnly,
+                allowPreview: preview && !readOnly && !restriction,
+                allowReferenceCheck: pageReview,
+                pending: Boolean(reply),
+                cancelPending: cancelled,
+                approvals: Boolean(modules.approvalRequirement),
+                preview: Boolean(disableTask),
+                formPath: formTask?.pathname,
+              },
+            ).filter(({ name }) => {
+              // 需要本人核对的页面任务由原工具发起，查询及复核均走相同的任务声明。
+              if (
+                name === 'browseDocuments' ||
+                (name === 'queryDocuments' && skipDocuments) ||
+                (name === 'queryDocuments' && pageReview && (preview || plan.needsReceipt)) ||
+                (name === 'diagnoseUserAccess' && !plan.checkAccess) ||
+                (name === 'getExportStatus' && !plan.checkExport)
+              ) {
+                return false
+              }
+              const scope = toolScope(name)
+              if (
+                (name === APPLY_FILTERS && plan.noFilter) ||
+                (name === OPEN_PAGE && plan.noJump)
+              ) {
+                return false
+              }
+              if (name === 'proposeChange') {
+                return !forbidden.length || (plan.scope !== 'all' && !blocked)
+              }
+              return scope === 'all' || !forbidden.includes(scope)
+            }),
+            model.contextWindowTokens - model.maxOutputTokens,
+          )
+        : []
     const basePrompt = definitions.length
       ? definitions.some(({ name }) => name === APPLY_FILTERS)
         ? AI_FILTER_PROMPT
@@ -632,7 +701,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
       maxOutputTokens: model.maxOutputTokens,
       maxInputTokens: env.AI_CONTEXT_MAX_TOKENS,
       maxMessages: env.AI_CONTEXT_MAX_MESSAGES,
-      toolTokens: aiToolTokens(definitions),
+      toolTokens: local ? 0 : aiToolTokens(definitions),
     }
     return { dictTask, answerOnly, definitions, limits, restriction }
   }
@@ -652,7 +721,7 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
   const quota = yield* acquirePreparedStream(
     actor.id,
     env,
-    precheck.windowStats.estInput + model.maxOutputTokens,
+    local ? 0 : precheck.windowStats.estInput + model.maxOutputTokens,
   )
   const started = yield* Clock.currentTimeMillis
   const previous = conversation
@@ -681,9 +750,35 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
     condition === plan.condition && !rule?.forbidden?.length && checkNotice === plan.checkNotice
       ? requested
       : assemble(condition, rule?.forbidden, checkNotice)
-  const { history, replayStats, hiddenSources } = conversation
-    ? yield* loadChatHistory(conversation.id, env, model)
-    : { history: [], replayStats: emptyReplayStats(), hiddenSources: 0 }
+  const localReply =
+    local === 'business'
+      ? businessDirectory(
+          registry,
+          allowed,
+          describeAiTools(registry, allowed, false, false, false, {
+            exportInputs,
+            approvals: !!modules.approvalRequirement,
+            preview: false,
+          }),
+          availableChanges(allowed, !!modules.approvalRequirement, exportInputs?.csv).map(
+            ({ shape }) => shape.kind.value,
+          ),
+          model.supportsTools,
+          !preference?.answerOnly && !input.answerOnly && !restriction && !rule?.forbidden?.length,
+        )
+      : local === 'catalog' && !definitions.length
+        ? registry.getReadTool('browseDocuments')
+          ? '当前账号无法读取知识库目录。'
+          : '当前环境未启用知识库。'
+        : undefined
+  const exportTarget =
+    local === 'export' && conversation && definitions.length
+      ? yield* resolveRecentExport(conversation.id)
+      : undefined
+  const { history, replayStats, hiddenSources } =
+    conversation && !local
+      ? yield* loadChatHistory(conversation.id, env, model)
+      : { history: [], replayStats: emptyReplayStats(), hiddenSources: 0 }
   const window = buildModelContextWindow({ ...limits, history, hiddenSources })
   if (!window) {
     return yield* invalidChat('当前请求超出模型上下文容量')
@@ -720,11 +815,29 @@ export const prepareAiChat = Effect.fn('ai.prepareChat')(function* (
       source: rule.source,
       version: rule.version,
     },
-    checkDocuments: rule?.condition === 'document' || documentQuestion,
+    local,
+    localReply,
+    ...(!local &&
+      !preference &&
+      !reply &&
+      !plan.needsReceipt &&
+      !plan.checkAccess &&
+      !plan.resumeOperation &&
+      !cancelled &&
+      !checkNotice &&
+      !plan.checkExport &&
+      !plan.checkMenu &&
+      !preview && { memoryTopics: preferenceTopics(intent) }),
+    exportTarget,
+    checkDocuments:
+      !local &&
+      !cancelled &&
+      (documentQuestion ||
+        (rule?.condition === 'document' && (plan.needsReceipt || plan.condition === 'document'))),
     checkNotice,
     checkMenu: plan.checkMenu,
     checkAccess: plan.checkAccess,
-    checkExport: plan.checkExport,
+    checkExport: !cancelled && plan.checkExport,
     cancelPending: clearPending && !!input.clarification,
     restriction,
     needsReceipt: plan.needsReceipt || formReply,
@@ -776,6 +889,7 @@ export const finishAiChat = Effect.fn('ai.finishChat')(function* (
   result: Omit<TurnResult, 'latencyMs'>,
   cacheReadTokens: number | undefined,
   usageEstimated = false,
+  independentDraft = false,
 ) {
   const wide = yield* CurrentWideEvent
   const end = yield* Clock.currentTimeMillis
@@ -796,10 +910,43 @@ export const finishAiChat = Effect.fn('ai.finishChat')(function* (
     const ref = AiStoredToolPartSchema.safeParse(part)
     return ref.success ? [ref.data] : []
   })
-  const currentOnly = references.some(
-    (ref) => registry.getReadTool(ref.type.slice('tool-'.length))?.currentTurnOnly,
+  const current = new Set(
+    references
+      .filter(
+        (ref) =>
+          ref.retention === 'current' ||
+          registry.getReadTool(ref.type.slice('tool-'.length))?.currentTurnOnly,
+      )
+      .map((ref) => ref.executionId),
   )
-  const stored = currentOnly ? { ...result, parts: references, searchText: '' } : result
+  // 模型输出继承本轮所有可见来源，包括从历史注入的来源。仅服务端生成的固定模板可独立保存。
+  const sources = [
+    ...new Set([...(result.sourceExecutionIds ?? []), ...references.map((ref) => ref.executionId)]),
+  ]
+  const parts = current.size
+    ? [
+        ...references.map((ref) =>
+          current.has(ref.executionId) ? { ...ref, retention: 'current' as const } : ref,
+        ),
+        ...(independentDraft ? [{ type: 'reply-template', template: 'application-v1' }] : []),
+      ]
+    : result.parts.map((part) => {
+        if (
+          !part ||
+          typeof part !== 'object' ||
+          !('type' in part) ||
+          (part.type !== 'text' && part.type !== 'reasoning') ||
+          !sources.length
+        ) {
+          return part
+        }
+        return { ...part, dependencies: sources }
+      })
+  const stored = {
+    ...result,
+    parts,
+    searchText: current.size ? (independentDraft ? applicationDraft : '') : result.searchText,
+  }
   yield* finishAiTurnRepo(turn.assistantId, turn.conversation.id, { ...stored, latencyMs }).pipe(
     Effect.ensuring(
       turn.quota.release().pipe(Effect.catch(() => Effect.logWarning('无法释放 AI 会话配额'))),

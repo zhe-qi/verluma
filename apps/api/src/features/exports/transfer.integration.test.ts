@@ -12,11 +12,11 @@ import { z } from 'zod'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { parseEnv } from '#infra/env'
 import { defineEffectTask, HatchetService } from '#infra/hatchet.layer'
 import { StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import {
   CurrentActor,
   CurrentRequestContext,

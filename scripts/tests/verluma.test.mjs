@@ -72,6 +72,37 @@ beforeEach(() => {
 
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 
+it('升级只读对照旧清单、实际资产与显式表格选择，不把旧解析器视作已安装组件', () => {
+  const read = (...args) =>
+    JSON.parse(
+      execFileSync(process.execPath, [cli, 'tables', '--project', adopter, '--json', ...args], {
+        encoding: 'utf8',
+      }),
+    )
+  const previous = JSON.stringify({
+    ...baseline,
+    modules: ['context-engine', 'exports', 'imports'],
+  })
+  put(adopter, previous, 'verluma.lock')
+  mkdirSync(join(adopter, 'libs/csv/dist'), { recursive: true })
+  put(adopter, '{}', 'libs/csv/package.json')
+  put(adopter, 'asset', 'libs/csv/dist/csv.wasm')
+  expect(read()).toMatchObject({ legacy: true, previous: ['csv'], proposed: null })
+  const plan = read('--tables', 'excelize')
+  expect(plan.assets[0].missing).toEqual(['libs/csv/dist/csv-worker.mjs'])
+  expect(plan).toMatchObject({ added: ['excelize'], removed: ['csv'] })
+  expect(plan.warnings.join(' ')).toContain('CONTEXT_PARSER')
+  expect(readFileSync(join(adopter, 'verluma.lock'), 'utf8')).toBe(previous)
+  put(adopter, JSON.stringify({ ...baseline, modules: ['context-engine'] }), 'verluma.lock')
+  expect(read().previous).toEqual([])
+  put(adopter, JSON.stringify({ ...baseline, modules: ['csv', 'context-engine'] }), 'verluma.lock')
+  expect(read('--tables', 'none')).toMatchObject({
+    legacy: false,
+    previous: ['csv'],
+    removed: ['csv'],
+  })
+})
+
 it('基线记录精确提交、树及模块，保留非标签和脏工作树的来源', () => {
   expect(baseline).toEqual({
     baselineCommit: git(template, 'rev-parse', 'HEAD^'),

@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
 
-import { inspectWorkbook, readRows, writeRows } from '../src/index.ts'
+import {
+  checkExcelize,
+  inspectWorkbook,
+  readRows,
+  readStructuredRows,
+  writeRows,
+} from '../src/index.ts'
 
-// 使用运行镜像的非特权账号和实际可执行文件，校验三个操作及临时目录。
+// 使用运行镜像的非特权账号和实际可执行文件，校验协议版本、各项操作及临时目录。
 const options = {
   signal: new AbortController().signal,
   limits: {
@@ -23,6 +29,7 @@ const options = {
     queueTimeoutMs: 1000,
   },
 }
+await checkExcelize(options.signal)
 const pieces = []
 const name = '模板'
 const header = '编号'
@@ -50,11 +57,17 @@ for await (const batch of readRows(source(), options)) {
   batches++
 }
 assert.equal(batches, 1)
+const structured = await Array.fromAsync(readStructuredRows(source(), options))
+assert.equal(structured.length, 1)
+assert.equal(structured[0].sheet.name, name)
+assert.equal(structured[0].rows[0].cells[0].value, header)
+assert.equal(structured[0].rows[0].cells[0].formula, false)
 
-// 部署检查也要确认两个输入入口在打开工作簿前返回预检原因。
+// 部署检查也要确认三个输入入口在打开工作簿前返回预检原因。
 async function* broken() {
   yield Buffer.of(80, 75, 3, 4)
 }
 const invalid = { code: 'FILE_INVALID', reason: 'ZIP_INVALID' }
 await assert.rejects(inspectWorkbook(broken(), options), invalid)
 await assert.rejects(readRows(broken(), options).next(), invalid)
+await assert.rejects(readStructuredRows(broken(), options).next(), invalid)

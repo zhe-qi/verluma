@@ -20,9 +20,10 @@ interface CsvPool {
 }
 
 type CsvCell = string | number | boolean | bigint | null | undefined
-type CsvRow = { ordinal: number; line: number; fields: readonly string[] }
+type CsvSource = { firstLine: number; lastLine: number; fromByte: number; toByte: number }
+type CsvRow = { ordinal: number; line: number; fields: readonly string[]; source?: CsvSource }
 type CsvEvent =
-  | { kind: 'header'; fields: readonly string[] }
+  | { kind: 'header'; fields: readonly string[]; source?: CsvSource }
   | { kind: 'rows'; rows: readonly CsvRow[] }
 ```
 
@@ -89,7 +90,8 @@ try {
 }
 ```
 
-- 首条非空物理记录为表头。表头事件只发一次，空文件、全空或重复表头失败。数据序号和物理行号从 1 起，表头不占数据序号。只跳过引号外长度为零的物理行。保留空格、制表符、显式空串、嵌入换行和原列数。短行与多列行交给 API 记录位置及问题码，不补齐、不截断、不进入确认集合。
+- 默认首条非空物理记录为表头。表头事件只发一次，空文件、全空或重复表头失败。数据序号和物理行号从 1 起，表头不占数据序号。只跳过引号外长度为零的物理行。保留空格、制表符、显式空串、嵌入换行和原列数。短行与多列行交给 API 记录位置及问题码，不补齐、不截断、不进入确认集合。
+- 按需传入 `sourcePositions: true` 读取表头和数据行的 `source`。物理行从 1 起，包含首末行。原件字节范围为 `[fromByte, toByte)`，包含起始 BOM，不含记录终止符。此模式下首行为空会拒绝，后续空行以单个空字段计入数据行和单元格预算，帧下限增加 12 字节。
 - 写入用 JS 的 `String` 转换，`null` 和 `undefined` 为空串，超出安全整数范围的整数须传字符串或 `bigint`。输出 UTF-8 BOM、逗号和 CRLF，单列空串显式引用。制表符、CR、LF 开头，或跳过前导空白后以 `= + - @ ＝ ＋ － ＠` 开头的值，在原值前加一次单引号。表头同时检查原值和中和后重名。不要在上游重复中和。只保证导出文件字节，表格软件重存行为另行验收。
 - 只接受 UTF-8，拒绝重复起始 BOM、NUL、其他禁用 C0、裸引号、闭引号后杂字符、未闭合引号与残缺字符。源失败、任何超限、提前退出均不可发布此前已消费的部分结果。
 
@@ -107,7 +109,7 @@ pnpm exec tsc --ignoreConfig --noEmit --module NodeNext --target esnext --lib es
 pnpm exec vp lint -c .oxlintrc.json libs/csv
 ```
 
-[构建脚本](scripts/build.mjs) 检查编译器版本，执行 `cargo build --locked --release --target wasm32-unknown-unknown` 并固定最大页数及 `+simd128`。只交付一份 WASM，运行时必须支持 SIMD128。API 内联代码、Worker、WASM 使用内部协议 v2，须一起更新，版本不一致时启动失败。独立打包 ESM，核验 WASM 导入、导出、内存段和版本，使用临时目录中的真实产物执行读写断言后才替换目标文件。测试命令包含构建、Rust 单测及包内 Vitest。产物不提交。
+[构建脚本](scripts/build.mjs) 检查编译器版本，执行 `cargo build --locked --release --target wasm32-unknown-unknown` 并固定最大页数及 `+simd128`。只交付一份 WASM，运行时必须支持 SIMD128。API 内联代码、Worker、WASM 使用内部协议 v3，须一起更新，版本不一致时启动失败。独立打包 ESM，核验 WASM 导入、导出、内存段和版本，使用临时目录中的真实产物执行读写断言后才替换目标文件。测试命令包含构建、Rust 单测及包内 Vitest。产物不提交。
 
 | 源产物                         | API 与后台镜像的运行位置                |
 | ------------------------------ | --------------------------------------- |
@@ -253,7 +255,7 @@ docker run --rm --pull=never --network=none --read-only --user node --memory=384
 
 **本轮接入变化**
 
-主程序、Worker 和 WASM 需同步构建为 v2。公共交付会话请同步根目录第三方材料文档中关于 CSV 零依赖的旧描述，将 `libs/csv/LICENSES.md` 纳入完整模板与发行许可，确认构建环境可获取两个锁定的 Rust 依赖。运行镜像无需 Cargo、Rust 或额外解析引擎。
+主程序、Worker 和 WASM 需同步构建为 v3。公共交付会话请同步根目录第三方材料文档中关于 CSV 零依赖的旧描述，将 `libs/csv/LICENSES.md` 纳入完整模板与发行许可，确认构建环境可获取两个锁定的 Rust 依赖。运行镜像无需 Cargo、Rust 或额外解析引擎。
 
 1. 在 API 工作区声明 `@verluma/csv`，同步 pnpm 锁、模块交付范围和测试影响。只允许专属 infra 适配层导入，按授权处理 lint 边界、版本和第三方声明。完整模板交付 `src/**`、`LICENSES.md`、`package.json`、`scripts/build.mjs`、Rust 源码与两个 Cargo 文件，排除实验、说明、target 与 dist。裁剪导入导出时移除包、依赖、工具链与复制步骤。更新根镜像和管理台镜像、CI、开发启动与派生工程，API 和后台运行层只复制两个同版产物。
 2. 通过可选模块 Layer 和 Scope 创建、关闭池。部署校验 `size` 能承接 Hatchet slots、slotCost 和并发组允许的本地文件并发，与 XLSX、常规任务共享 CPU 和内存预算。按任务冻结读写总额、字段和批次策略。读传 `maxInputBytes`，写传 `maxOutputBytes` 作为 `limits.maxBytes`。把实际剩余截止时间传入每次调用，给提交、上传及失败回写预留时间。

@@ -2,6 +2,9 @@ import process from 'node:process'
 
 import { Effect, Layer } from 'effect'
 
+// module:context-engine
+import { memoryTasks, personalMemoryLayer } from '#features/context-engine/ai.service'
+// endmodule
 import { AiService } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv } from '#infra/ai/env'
 import { AiCapabilityRegistry, createAiCapabilityRegistry } from '#shared/ai/capabilities'
@@ -36,6 +39,9 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
     'apps/admin/src/features/ai-audit/**',
     // module:context-engine
     'apps/admin/src/features/context-engine/step-evidence*.tsx',
+    'libs/db/src/schema/context-engine-memory*.ts',
+    'apps/api/src/infra/context-engine/hindsight*.ts',
+    'apps/api/src/features/context-engine/memory.test.ts',
     // endmodule
     'apps/admin/src/components/ai-elements/**',
     'apps/admin/src/routes/_authenticated/ai-agent.tsx',
@@ -49,6 +55,9 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
       async (app, options) =>
         (await import('../../http/plugins/ai.plugin.ts')).aiPlugin(app, options),
     ],
+    // module:context-engine
+    tasks: memoryTasks,
+    // endmodule
     layers: [
       (env) =>
         Layer.unwrap(
@@ -58,6 +67,9 @@ export const moduleManifest: ModuleManifest<AiService | AiEnvService | AiCapabil
               catch: toError,
             })
             return Layer.mergeAll(
+              // module:context-engine
+              personalMemoryLayer(env),
+              // endmodule
               AiService.layer(aiEnv),
               Layer.succeed(AiEnvService, aiEnv),
               Layer.succeed(AiCapabilityRegistry, capabilities),

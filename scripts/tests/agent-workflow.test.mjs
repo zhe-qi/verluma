@@ -58,7 +58,7 @@ it('定向验证只扫描一次依赖图，全量检查由静态任务图负责'
   ])
 })
 
-it('快速验证保留管理台类型和 lint，混合改动与 CI 保留界面测试', () => {
+it('快速验证按路径保留类型和 lint，文档不升级界面范围，CI 保留界面测试', () => {
   const page = 'apps/admin/src/features/system/users/index.tsx'
   const button = 'apps/admin/src/components/ui/button.tsx'
   const quick = run('verify', '--quick', '--explain', page, button)
@@ -67,7 +67,10 @@ it('快速验证保留管理台类型和 lint，混合改动与 CI 保留界面�
   expect(quick.steps.flat()).not.toContain('test:e2e')
   expect(quick.explanations[0].e2e).toEqual([])
   expect(quick.explanations[0].rerun).toContain('--quick')
-  expect(run('verify', '--quick', '--plan', page, 'AGENTS.md').steps.flat()).toContain('test:e2e')
+  const mixed = run('verify', '--quick', '--plan', page, 'AGENTS.md')
+  expect(mixed.steps.flat()).not.toContain('test:e2e')
+  expect(mixed.steps.flat()).toContain('--guides-only')
+  expect(mixed.deferred.some((target) => target.layer === 'e2e')).toBe(true)
   const ci = planVerification([{ path: button, status: 'M' }], domainIndex, {
     local: false,
     quick: true,
@@ -638,6 +641,21 @@ it('领域索引包含权限、真实测试与共用任务中心，支持路由�
   )
   expect(run('context', 'auditLogs').domain).toBe('audit-logs')
   expect(() => run('context', 'missing-domain')).toThrow(/未找到该领域/)
+})
+
+it('领域索引和模板按安装模块提供知识库与导入导出指南', () => {
+  for (const domain of ['context-engine', 'ai']) {
+    expect(run('context', domain).skills).toContain('context-engine')
+  }
+  for (const domain of ['imports', 'exports']) {
+    expect(run('context', domain).skills).toContain('data-transfer')
+  }
+  const context = '.agents/skills/context-engine/SKILL.md'
+  const transfer = '.agents/skills/data-transfer/SKILL.md'
+  const files = [context, transfer]
+  expect(selectTemplateFiles(files, new Set(['ai']))).toEqual([])
+  expect(selectTemplateFiles(files, new Set(['context-engine']))).toEqual([context])
+  expect(selectTemplateFiles(files, new Set(['imports', 'exports', 'csv']))).toEqual([transfer])
 })
 
 it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运行指引检查', () => {

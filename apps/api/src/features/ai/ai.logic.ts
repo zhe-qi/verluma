@@ -7,6 +7,7 @@ import {
   parseTaskRequest,
   restrictionSchema,
   statusTargetId,
+  unresolvedOperation,
 } from '#shared/ai/task-target'
 import {
   DiagnoseAccessInputSchema,
@@ -149,11 +150,7 @@ export function matchesMenuRequest(
 // 文档允许与业务权限互不替代。存在外部前提时，只能核对或澄清，不能由模型推定前提已满足。
 export function taskCondition(intent: string, target?: 'dict' | 'notice'): TaskRule['condition'] {
   const text = intent.normalize('NFKC')
-  if (
-    /(?:结果|操作|保存|提交|申请)(?:还|仍|尚)?(?:未明|未知|未确认|不确定|超时|没收到回执)|未收到(?:提交|操作|保存)?回执|\b(?:pending confirmation|outcome unknown)\b/i.test(
-      text,
-    )
-  ) {
+  if (unresolvedOperation(text)) {
     return 'unresolved'
   }
   if (
@@ -240,17 +237,16 @@ export function taskIntent(intent: string) {
     scope,
     ids,
   } = request
-  const condition = taskCondition(request.text)
+  const condition = request.unresolved ? 'unresolved' : taskCondition(request.text)
   return {
     goal: normalizedGoal(request),
     independent,
     cancel: cancelled || request.changed,
     cancelled,
     previewOnly,
+    resumeOperation: request.resumeOperation,
     formReply:
-      request.changed &&
-      !request.informational &&
-      !request.invalidFields &&
+      request.formReply &&
       (request.fields.title?.mode === 'exact' || request.fields.content?.mode === 'exact'),
     condition,
     review: condition === 'document' ? reviewScope(request.text) : undefined,

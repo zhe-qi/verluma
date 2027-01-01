@@ -9,10 +9,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { storageLayerStub } from '#testing/stubs/storage.stub'
 
-import { CsvService } from './csv.ts'
-import { readSpreadsheet, spreadsheetTemplate, writePagedSpreadsheet } from './spreadsheet.ts'
 import { StorageService } from './storage.layer.ts'
+import { CsvService } from './table-capabilities.ts'
 import { transferPolicy } from './transfer-policy.ts'
+import { readSpreadsheet, spreadsheetTemplate, writePagedSpreadsheet } from './transfer-sheet.ts'
 
 const dbLayer = Layer.unwrap(
   Effect.acquireRelease(

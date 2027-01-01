@@ -19,10 +19,10 @@ import {
 import { resetUserPassword } from '#features/users/service'
 import { type AuditLogInput } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { CsvService } from '#infra/table-capabilities'
 import { type AppError } from '#shared/errors'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
 import {

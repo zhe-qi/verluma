@@ -13,12 +13,12 @@ import { Context, Effect, Layer, ManagedRuntime } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import { deploymentBudget } from '#infra/transfer-policy'
 import {
   CurrentActor,

@@ -12,6 +12,8 @@ import {
   ContextTraceInputSchema,
   ContextInspectInputSchema,
   ContextOpenInputSchema,
+  ContextReaderCatalogInputSchema,
+  ContextReaderCatalogSchema,
   ContextRequestSchema,
   ContextRevokeInputSchema,
   ContextSubmitInputSchema,
@@ -30,7 +32,7 @@ it('查询与复读不进入 URL 或业务审计，管理操作独立授权并�
     expect(getOpenAPIMeta(procedure)?.method).toBe('POST')
     expect(getAccessMeta(procedure)).toMatchObject({ scope: 'admin', freshIdentity: true })
   }
-  for (const procedure of [contract.resolve, contract.open]) {
+  for (const procedure of [contract.resolve, contract.open, contract.readerCatalog]) {
     expect(getAccessMeta(procedure)).toMatchObject({ permission: 'context:read' })
     expect(getAuditMeta(procedure)).toBeUndefined()
   }
@@ -45,6 +47,26 @@ it('查询与复读不进入 URL 或业务审计，管理操作独立授权并�
       resource: 'context_document',
       action: 'context-engine:' + action,
     })
+  }
+})
+
+it('读者目录只允许服务端游标，限制标题、分类和单页大小，不返回管理信息', () => {
+  expect(ContextReaderCatalogInputSchema.parse({})).toEqual({})
+  expect(ContextReaderCatalogInputSchema.parse({ cursor: id })).toEqual({ cursor: id })
+  for (const input of [{ cursor: '第一页' }, { after: id }, { collectionId: id }, { limit: 10 }]) {
+    expect(ContextReaderCatalogInputSchema.safeParse(input).success).toBe(false)
+  }
+  const item = { title: '操作手册', category: '文本', ref: '引用', revision: id }
+  const page = { cursor: id, items: [item] }
+  expect(ContextReaderCatalogSchema.parse(page)).toEqual(page)
+  for (const patch of [
+    { total: 1 },
+    { items: Array.from({ length: 6 }, () => item) },
+    { items: [{ ...item, title: '甲'.repeat(201) }] },
+    { items: [{ ...item, category: '内部资料' }] },
+    { items: [{ ...item, collectionName: '集合名' }] },
+  ]) {
+    expect(ContextReaderCatalogSchema.safeParse({ ...page, ...patch }).success).toBe(false)
   }
 })
 

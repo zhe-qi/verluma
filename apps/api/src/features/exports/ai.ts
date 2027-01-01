@@ -1,6 +1,7 @@
 import { Effect, Record } from 'effect'
 import { z } from 'zod'
 
+import { requireTransferFormat } from '#infra/table-capabilities'
 import {
   defineReadTool,
   defineWriteTool,
@@ -25,7 +26,7 @@ const stateText = {
   publishing: '正在处理文件，尚未确认生成结果。',
   cancelled: '已取消。',
   rejected: '业务审批已驳回。',
-  failed: '执行失败，请到导出任务查看原因。',
+  failed: '执行失败。当前回执未提供具体原因，请在导出任务中查看错误提示和筛选范围。',
   succeeded: '文件已生成，下载时仍须核验当前权限。',
   unknown: '缺少完整回执，请到导出任务核实。',
 }
@@ -123,14 +124,16 @@ export function createAiCapabilities(): AiCapabilityContribution {
             : null
         },
         buildProposal: (input, _rawArgs, options) =>
-          Effect.succeed(
-            createPreview(
-              '创建数据导出任务',
-              'export_job',
-              null,
-              input,
-              options.redactFields,
-              proposalSpec,
+          requireTransferFormat(input.format).pipe(
+            Effect.map(() =>
+              createPreview(
+                '创建数据导出任务',
+                'export_job',
+                null,
+                input,
+                options.redactFields,
+                proposalSpec,
+              ),
             ),
           ),
         execute: (input) => createExportJob(input),

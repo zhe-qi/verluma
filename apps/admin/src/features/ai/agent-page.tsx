@@ -10,6 +10,7 @@ import type { ReactNode } from 'react'
 
 import { AgentStarters } from './agent-starters'
 import { ConversationHistory } from './conversation-history'
+import { MemorySettings } from './memory-settings'
 import type { useAssistantRuntime } from './use-assistant-runtime'
 
 type Runtime = ReturnType<typeof useAssistantRuntime>
@@ -54,9 +55,10 @@ export function AgentPage({
   return (
     <>
       <header className="flex min-w-0 shrink-0 items-center justify-between gap-3 pb-2">
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <ConversationHistory {...conversations} page />
         </div>
+        {runtime && <MemorySettings />}
         <Button
           variant="outline"
           size="sm"

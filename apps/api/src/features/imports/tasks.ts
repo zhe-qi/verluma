@@ -25,9 +25,16 @@ import {
   IMPORT_ATTEMPT_LIMIT,
   INVALID_IMPORT_HEADERS,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
+  importPolicy,
   resolveImportFinalStatus,
 } from './logic.ts'
-import { enqueueImport, importTasks, queuedStage, type ImportTaskInput } from './ports.ts'
+import {
+  enqueueImport,
+  importTasks,
+  queuedStage,
+  requireImportStageFormats,
+  type ImportTaskInput,
+} from './ports.ts'
 import {
   authorizeImportOwner,
   generateReport,
@@ -150,6 +157,14 @@ const finish = Effect.fnUntraced(function* (
   return { outcome: status, ...meta }
 })
 
+const queueReport = Effect.fnUntraced(function* (job: ImportJobRow) {
+  // 报告格式已在受理时固定。缺件时保留待处理阶段，由巡检在期限内重新投递。
+  if (yield* Effect.isSuccess(requireImportStageFormats(job))) {
+    yield* enqueueImport(job.id, 'report')
+  }
+  return { outcome: 'report' as const }
+})
+
 const executeStage = Effect.fnUntraced(function* (job: Claimed) {
   if (
     !job.sourceResourceId ||
@@ -160,7 +175,8 @@ const executeStage = Effect.fnUntraced(function* (job: Claimed) {
   ) {
     return yield* invalidValidation()
   }
-  const frozen = yield* verifyTransferPolicy('imports', job.policy)
+  yield* requireImportStageFormats(job)
+  const frozen = yield* verifyTransferPolicy('imports', importPolicy(job.policy)?.budget)
   const nowMs = yield* Clock.currentTimeMillis
   const wide = yield* CurrentWideEvent
   wide?.addField('importStage', job.stage)
@@ -188,13 +204,12 @@ const executeStage = Effect.fnUntraced(function* (job: Claimed) {
         const now = yield* currentInstant
         yield* endImportAttemptRepo(job)
         if (validation.validatedRows === 0) {
-          yield* updateImportJobRepo(current, {
+          const pending = yield* updateImportJobRepo(current, {
             ...validation,
             ...queuedStage('report', frozen, now),
             reportStatus: 'pending',
           })
-          yield* enqueueImport(job.id, 'report')
-          return { outcome: 'report' as const }
+          return yield* queueReport(pending)
         }
         yield* updateImportJobRepo(current, {
           ...validation,
@@ -228,12 +243,11 @@ const executeStage = Effect.fnUntraced(function* (job: Claimed) {
       wide?.addField('importFailedRows', current.failedRows ?? 0)
       if (job.stage === 'commit' && current.failedRows) {
         yield* endImportAttemptRepo(job)
-        yield* updateImportJobRepo(current, {
+        const pending = yield* updateImportJobRepo(current, {
           ...queuedStage('report', frozen, yield* currentInstant),
           reportStatus: 'pending',
         })
-        yield* enqueueImport(job.id, 'report')
-        return { outcome: 'report' as const }
+        return yield* queueReport(pending)
       }
       if (report) {
         yield* authorizeImportOwner(job, true)
@@ -308,7 +322,8 @@ const handleAttempt = Effect.fnUntraced(function* (job: Claimed | null, run: Run
         !expired &&
         !interrupted &&
         current.attempts < IMPORT_ATTEMPT_LIMIT &&
-        isTransientTransferError(failure)
+        isTransientTransferError(failure) &&
+        (yield* Effect.isSuccess(requireImportStageFormats(current)))
       ) {
         yield* retryStage(current, errorCode)
         return 'retry' as const
@@ -353,10 +368,14 @@ export const executeImportJob = Effect.fn('imports.execute')(function* (
     stage === 'commit'
       ? null
       : yield* createStorageObjectKey(stage === 'preflight' ? 'imports/sources' : 'imports/reports')
-  return yield* withJobClaim(
-    claimImportJobAtomicRepo(input.importJobId, stage, runId, objectKey),
-    handleAttempt,
+  const db = yield* DbService
+  // 领取后核对实际任务，缺件时连同尝试次数一起回滚，保留原任务与检查点。
+  const claim = db.withTransaction(
+    claimImportJobAtomicRepo(input.importJobId, stage, runId, objectKey).pipe(
+      Effect.tap((job) => (job ? requireImportStageFormats(job) : Effect.void)),
+    ),
   )
+  return yield* withJobClaim(claim, handleAttempt)
 })
 
 export const reconcileImportAttempt = Effect.fnUntraced(function* (
@@ -411,6 +430,14 @@ export const reconcileImportAttempt = Effect.fnUntraced(function* (
         job.stage === 'cancelled' ||
         job.errorCode === 'POLICY_CHANGED'
       ) {
+        return 0
+      }
+      if (!(yield* Effect.isSuccess(requireImportStageFormats(job)))) {
+        if (job.status === 'running') {
+          yield* noteImportInspectionRepo(job, now)
+        } else {
+          yield* updateImportJobRepo(job, { status: 'pending' })
+        }
         return 0
       }
       if (job.status === 'running') {

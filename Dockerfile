@@ -22,7 +22,7 @@ RUN mkdir /segmenter/licenses && cd "$CARGO_HOME/registry/src" \
       -exec cp --parents -t /segmenter/licenses {} +
 # endmodule
 
-# module:exports
+# module:excelize
 FROM golang:1.27.5-bookworm AS excelize-builder
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 WORKDIR /build
@@ -32,14 +32,12 @@ COPY libs/excelize/go/ ./
 RUN go run ./cmd/checked test ./... \
   && go run ./cmd/checked build -trimpath -buildvcs=false -o /out/verluma-excelize ./cmd/verluma-excelize
 
+# endmodule
+# module:csv
 FROM rust:1.92.0-slim-bookworm AS rust-tools
 RUN rustup target add wasm32-unknown-unknown
 COPY libs/csv/rust/ /build/
 RUN cargo fetch --locked --target wasm32-unknown-unknown --manifest-path /build/Cargo.toml
-
-# 即使生成源码时使用了严格的 umask，运行账号仍须能从只读挂载执行检查。
-FROM node:26-slim AS excelize-check
-COPY --chown=node:node libs/excelize/ /check-excelize/
 
 # endmodule
 # module:printing
@@ -72,7 +70,7 @@ RUN --network=none pnpm install --offline --frozen-lockfile
 COPY --exclude=*/offline libs/ libs/
 RUN pnpm --filter @verluma/api deploy --prod --legacy /prod/api
 
-# module:exports
+# module:csv
 RUN --network=none --mount=type=bind,from=rust-tools,source=/usr/local/rustup,target=/usr/local/rustup \
     --mount=type=bind,from=rust-tools,source=/usr/local/cargo/bin,target=/opt/rust/bin \
     --mount=type=bind,from=rust-tools,source=/usr/local/cargo/registry,target=/opt/rust/registry,rw \
@@ -105,11 +103,13 @@ COPY --from=context-builder /segmenter/target/wasm32-unknown-unknown/release/con
 COPY --from=context-builder --chmod=0555 /segmenter/target/release/context-benchmark /app/bin/context-search
 COPY --from=context-builder --chmod=a=rX /segmenter/licenses/ /app/share/context-engine/licenses/
 # endmodule
-# module:exports
+# module:excelize
 ENV EXCELIZE_BIN_PATH=/app/bin/verluma-excelize
-ENV VERLUMA_CSV_ASSET_DIR=/app/apps/api/dist/csv
 COPY --from=excelize-builder --chmod=0555 /out/verluma-excelize /app/bin/verluma-excelize
 COPY --from=builder --chmod=a=rX /app/libs/excelize/LICENSES.md ./libs/excelize/LICENSES.md
+# endmodule
+# module:csv
+ENV VERLUMA_CSV_ASSET_DIR=/app/apps/api/dist/csv
 COPY --from=builder --chmod=a=rX /app/libs/csv/LICENSES.md ./libs/csv/LICENSES.md
 # endmodule
 # module:printing
@@ -121,9 +121,11 @@ COPY --from=builder --chmod=a=rX /app/libs/typst/LICENSES.md ./libs/typst/LICENS
 COPY --chmod=a=rX docs/third-party-notices.md ./docs/third-party-notices.md
 COPY --from=builder --chown=node:node /prod/api/package.json ./apps/api/package.json
 COPY --from=builder --chown=node:node \
-# module:exports
-    --exclude=**/@verluma/csv --exclude=**/@verluma/excelize \
-    --exclude=.pnpm/@verluma+csv@* --exclude=.pnpm/@verluma+excelize@* \
+# module:csv
+    --exclude=**/@verluma/csv --exclude=.pnpm/@verluma+csv@* \
+# endmodule
+# module:excelize
+    --exclude=**/@verluma/excelize --exclude=.pnpm/@verluma+excelize@* \
 # endmodule
 # module:printing
     --exclude=**/@verluma/typst --exclude=.pnpm/@verluma+typst@* \
@@ -141,13 +143,15 @@ RUN --network=none index=$(mktemp -d) \
     && /app/bin/context-search --index-v3 "$index" </dev/null \
     && rm -r "$index"
 # endmodule
-# module:exports
-RUN --mount=type=bind,from=excelize-check,source=/check-excelize,target=/check-excelize \
-    test -x "$EXCELIZE_BIN_PATH" && test -w /tmp \
-    && test -r libs/excelize/LICENSES.md && test -r libs/csv/LICENSES.md \
-    && test ! -e apps/api/node_modules/@verluma/csv && test ! -e apps/api/node_modules/@verluma/excelize \
+# module:excelize
+RUN --network=none test -x "$EXCELIZE_BIN_PATH" && test -w /tmp \
+    && test -r libs/excelize/LICENSES.md && test ! -e apps/api/node_modules/@verluma/excelize \
+    && cd /tmp && node /app/apps/api/dist/excelize-check.js
+# endmodule
+# module:csv
+RUN --network=none test -r libs/csv/LICENSES.md && test ! -e apps/api/node_modules/@verluma/csv \
     && test -s "$VERLUMA_CSV_ASSET_DIR/csv-worker.mjs" && test -s "$VERLUMA_CSV_ASSET_DIR/csv.wasm" \
-    && cd /tmp && node /check-excelize/scripts/check.mjs
+    && cd /tmp && node /app/apps/api/dist/csv-check.js
 # endmodule
 
 # module:printing

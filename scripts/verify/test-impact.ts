@@ -2,6 +2,15 @@ const features = 'apps/api/src/features/'
 
 // 按源码路径登记跨目录调用。夹具依赖和文件是否随模块交付由模板装配独立决定。
 const consumers = new Map([
+  // 助手服务、传输和页面回执在不同目录，模拟页面不能替代真实服务层断言。
+  [
+    features + 'ai/ai.service.ts',
+    [
+      features + 'ai/service.test.ts',
+      features + 'ai-runs/receipts.test.ts',
+      'apps/api/src/http/plugins/ai.plugin.test.ts',
+    ],
+  ],
   ['apps/admin/src/stores/ai-assistant-store.ts', ['apps/admin/src/features/ai/assistant.test.ts']],
   ['apps/api/src/infra/auth.layer.ts', ['apps/api/src/http/plugins/auth.plugin.test.ts']],
   [
@@ -70,6 +79,15 @@ export function impactedTests(paths: string[]) {
     for (const test of consumers.get(path) ?? []) {
       extra.add(test)
     }
+    if (
+      /^apps\/api\/src\/(?:features\/ai-runs\/(?:service|repo|logic)|http\/(?:ai-stream-output|plugins\/ai\.plugin))\.ts$/.test(
+        path,
+      )
+    ) {
+      extra.add(features + 'ai-runs/receipts.test.ts')
+      extra.add(features + 'ai/service.test.ts')
+      extra.add('apps/api/src/http/plugins/ai.plugin.test.ts')
+    }
     // module:printing
     if (/^(?:libs\/typst\/|apps\/api\/src\/features\/printing\/)/.test(path)) {
       extra.add('libs/typst/src/index.test.ts')
@@ -77,30 +95,38 @@ export function impactedTests(paths: string[]) {
       extra.add(features + 'printing/examples/data.test.ts')
     }
     // endmodule
-    // module:exports
     // Go、Rust 及协议文件不在 Vitest 模块依赖图，显式关联两种格式的闭环。
     if (
-      /^libs\/(?:csv|excelize)\/|^apps\/api\/src\/infra\/(?:spreadsheet|csv(?:\.layer)?|transfer-policy)\.ts$/.test(
+      /^libs\/(?:csv|excelize)\/|^apps\/api\/src\/infra\/(?:spreadsheet|csv(?:-adapter|-context)?|workbook-(?:adapter|context)|table-(?:capabilities|components)|transfer-(?:policy|sheet))\.ts$/.test(
         path,
       )
     ) {
       for (const file of [
+        // 组合测试还可能依赖另一组件，选测时再核对文件是否存在。
+        // module:excelize
         'libs/excelize/src/protocol.test.ts',
+        'apps/api/src/infra/context-engine/xlsx.component.test.ts',
+        // endmodule
+        // module:csv
         'libs/csv/src/assets.test.ts',
         'libs/csv/src/streams.test.ts',
         'libs/csv/src/pool.test.ts',
         'libs/csv/src/wasm.test.ts',
+        'apps/api/src/infra/context-engine/csv.component.test.ts',
+        // endmodule
+        // module:exports
         'apps/api/src/infra/spreadsheet.test.ts',
         features + 'imports/service.test.ts',
+        features + 'imports/transfer-formats.test.ts',
         features + 'exports/service.test.ts',
         features + 'exports/transfer.integration.test.ts',
         features + 'slices.test.ts',
         features + 'system-closed-loop.test.ts',
+        // endmodule
       ]) {
         extra.add(file)
       }
     }
-    // endmodule
     // 模块 Schema 也要对照实际迁移、注释和种子，不能只跑对应业务切片。
     if (path.startsWith('libs/db/src/schema/')) {
       extra.add('libs/db/src/db.test.ts')

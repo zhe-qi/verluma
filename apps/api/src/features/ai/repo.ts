@@ -450,6 +450,53 @@ export const formRequestRepo = Effect.fnUntraced(function* (
   return row?.text ?? undefined
 })
 
+// 只在本会话最近半小时内解析“刚才”。旧审批和受控提案均可能占用目标。
+export const recentExportBindingsRepo = Effect.fnUntraced(function* (
+  conversationId: string,
+  actorId: string,
+  departmentId: string | null,
+) {
+  const db = yield* DbService
+  const since = (yield* currentInstant).subtract({ minutes: 30 })
+  const approvals = yield* db.use((d) =>
+    d
+      .select({
+        status: aiToolExecutions.executionStatus,
+        approval: aiToolExecutions.approvalStatus,
+        result: aiToolExecutions.resultSummary,
+      })
+      .from(aiToolExecutions)
+      .where(
+        and(
+          eq(aiToolExecutions.conversationId, conversationId),
+          eq(aiToolExecutions.actorId, actorId),
+          sql`${aiToolExecutions.departmentId} IS NOT DISTINCT FROM ${departmentId}`,
+          eq(aiToolExecutions.toolName, 'createExportJob'),
+          eq(aiToolExecutions.riskTier, 'write'),
+          isNotNull(aiToolExecutions.proposalJson),
+          gte(aiToolExecutions.createdAt, since),
+        ),
+      )
+      .limit(2),
+  )
+  const requests = yield* db.use((d) =>
+    d
+      .select({ id: aiMessages.id })
+      .from(aiMessages)
+      .where(
+        and(
+          eq(aiMessages.conversationId, conversationId),
+          eq(aiMessages.role, 'user'),
+          sql`${aiMessages.departmentId} IS NOT DISTINCT FROM ${departmentId}`,
+          gte(aiMessages.createdAt, since),
+          sql`${aiMessages.parts}->1->>'operation' = ${aiMessages.id}::text`,
+        ),
+      )
+      .limit(65),
+  )
+  return { approvals, requests }
+})
+
 // 首次回复可能尚未产生卡片。以首次操作号查同一会话所有重试，只认已经生成审批提案的记录。
 const hasPriorApproval = Effect.fnUntraced(function* (
   conversationId: string,

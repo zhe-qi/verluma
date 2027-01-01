@@ -355,7 +355,7 @@ export function FileUpload({
   const manualTitle = useRef(false)
   useEffect(() => () => pending.current?.abort(), [])
   useEffect(() => {
-    if (target.formats) {
+    if (target.formats && !reload) {
       return
     }
     const controller = new AbortController()
@@ -435,6 +435,8 @@ export function FileUpload({
       } catch (error) {
         if (!signal.aborted) {
           applyServerError(error, formApi)
+          setFormats(undefined)
+          setReload((n) => n + 1)
         }
         setFailed(!!documentId)
       } finally {

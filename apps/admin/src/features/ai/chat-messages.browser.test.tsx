@@ -438,3 +438,41 @@ test('混合业务卡和资料卡只保留当轮定位，其他工具须在原�
     expect(withTurnDiagnosis(invalid, current)).toEqual(invalid)
   }
 })
+
+test('旧正文和多张隐藏卡只提示一次，可见卡仍可展开。新目录仅主动点击才重新查询', async () => {
+  const render = mount()
+  const hidden = { visibility: 'hidden', notice: '历史业务数据已隐藏' } as const
+  const message = {
+    id: crypto.randomUUID(),
+    role: 'assistant' as const,
+    createdAt: '2027-01-02T00:00:00Z',
+    sequence: 2,
+    content: hidden,
+    toolCards: [hidden, rootCard, hidden],
+  }
+  const browse = vi.fn<() => void>()
+  render(
+    <HistoryChatMessage
+      message={message}
+      openPage={openPage}
+      approval={approval}
+      onBrowse={browse}
+    />,
+  )
+  await expect.element(page.getByText(m.ai_tool_hidden())).toBeVisible()
+  expect(page.getByText(m.ai_tool_hidden()).elements()).toHaveLength(1)
+  await expect.element(page.getByText('总公司')).toBeVisible()
+  expect(page.getByText(m.ai_browse_again()).elements()).toHaveLength(0)
+  render(
+    <HistoryChatMessage
+      message={{ ...message, currentOnly: 'catalog', toolCards: [hidden] }}
+      openPage={openPage}
+      approval={approval}
+      onBrowse={browse}
+    />,
+  )
+  await expect.element(page.getByText(m.ai_turn_only())).toBeVisible()
+  expect(browse).not.toHaveBeenCalled()
+  await page.getByRole('button', { name: m.ai_browse_again() }).click()
+  expect(browse).toHaveBeenCalledOnce()
+})

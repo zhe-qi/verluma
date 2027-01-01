@@ -179,7 +179,10 @@ export async function* read(
 ): AsyncGenerator<CsvEvent> {
   const { limits, batch } = options
   const size = new BatchSize(batch)
-  await ack(session, { op: 'start', policy: { limits, batch } })
+  await ack(session, {
+    op: 'start',
+    policy: { limits, batch, sourcePositions: options.sourcePositions },
+  })
   let expected = 0
   const parts = chunks(source, session, Math.min(256 * 1024, batch.maxInFlightBytes))
   try {

@@ -18,7 +18,7 @@ fn parse<'a>(
     limits: Limits,
     target: usize,
 ) -> Result<Records, Error> {
-    let mut reader = read::Reader::new(limits);
+    let mut reader = read::Reader::new(limits, false);
     let mut records = Vec::new();
     let mut decode = |status: Status, batch: Batch| {
         if status == Status::Need {
@@ -373,7 +373,8 @@ fn malformed_frames_fail_closed() {
 #[test]
 fn abi_enforces_lifecycle_and_progress() {
     let begin = || start(0, 100, 10, 2, 20, 10, 8, 30, 2);
-    assert_eq!(version(), 2);
+    assert_eq!(version(), 3);
+    assert_eq!(start(2, 100, 10, 2, 20, 10, 8, 41, 2), 100);
     assert_eq!(start(0, 100, 10, 2, 20, 10, 8, 29, 2), 100);
     assert_eq!(begin(), 0);
     assert_eq!(begin(), 100);

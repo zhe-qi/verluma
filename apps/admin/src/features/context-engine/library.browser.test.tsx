@@ -374,7 +374,8 @@ test('小文件按服务器可用格式校验，出现网络中断后使用同�
   await expect.element(dialog.getByRole('alert')).toHaveTextContent(uploadFailed)
   await actionButton('上传资料').click()
   await expect.element(page.getByText('发布序号 ' + receipt.publishSeq)).toBeVisible()
-  expect(calls[1]).toEqual(calls[2])
+  expect(calls[2]).toEqual({ action: 'catalog', input: { limit: 1 } })
+  expect(calls[1]).toEqual(calls[3])
   expect(ContextUploadSchema.parse(calls[1]!.input)).toEqual({
     documentId,
     title: '资料',
@@ -406,18 +407,19 @@ test('大文件分片回执不符时阻断提交，原件和请求键不变时�
   await label('原件').upload(new File([bytes], '长文.txt'))
   await actionButton('上传资料').click()
   await expect.element(dialog.getByRole('alert')).toHaveTextContent(uploadFailed)
-  expect(calls.map((c) => c.action)).toEqual(['catalog', 'stageFile'])
+  expect(calls.map((c) => c.action)).toEqual(['catalog', 'stageFile', 'catalog'])
   await actionButton('上传资料').click()
   await expect.element(page.getByText('发布序号 ' + receipt.publishSeq)).toBeVisible()
   expect(calls.map((c) => c.action)).toEqual([
     'catalog',
     'stageFile',
+    'catalog',
     'stageFile',
     'stageFile',
     'upload',
     'catalog',
   ])
-  const parts = calls.slice(2, 4).map(({ input }) => ContextFilePartSchema.parse(input))
+  const parts = calls.slice(3, 5).map(({ input }) => ContextFilePartSchema.parse(input))
   expect(calls[1]?.input.requestKey).toBe(parts[0]?.requestKey)
   expect(parts.map((item) => item.index)).toEqual([0, 1])
   expect(parts[0]?.base64).toBe(bytes.subarray(0, contextPartBytes).toBase64())
@@ -463,20 +465,27 @@ test('分片达到暂存上限后丢失封口回执，仅用原请求核对已�
   await beginLargeUpload()
   await expect.element(dialog.getByRole('alert')).toHaveTextContent(uploadFailed)
   fits()
-  expect(calls.map(({ action }) => action)).toEqual(['catalog', 'stageFile', 'stageFile', 'upload'])
-  await actionButton('上传资料').click()
-  await expect.poll(() => calls.length).toBeGreaterThan(4)
   expect(calls.map(({ action }) => action)).toEqual([
     'catalog',
     'stageFile',
     'stageFile',
     'upload',
+    'catalog',
+  ])
+  await actionButton('上传资料').click()
+  await expect.poll(() => calls.length).toBe(7)
+  expect(calls.map(({ action }) => action)).toEqual([
+    'catalog',
+    'stageFile',
+    'stageFile',
+    'upload',
+    'catalog',
     'upload',
     'catalog',
   ])
   await expect.element(page.getByText('已找到本次提交的修订，未重复创建。')).toBeVisible()
-  expect(calls[3]).toEqual(calls[4])
-  expect(ContextUploadSchema.parse(calls[4]!.input)).toMatchObject({
+  expect(calls[3]).toEqual(calls[5])
+  expect(ContextUploadSchema.parse(calls[5]!.input)).toMatchObject({
     validFrom: '2026-03-03T08:30:00+08:00',
     size: contextDirectBytes + 1,
     title: '采购',
@@ -533,17 +542,22 @@ test('核对封口时仅明确暂存失效可重传，其他 422、403 和网络
     'stageFile',
     'stageFile',
     'upload',
+    'catalog',
     'upload',
+    'catalog',
     'upload',
+    'catalog',
     'upload',
+    'catalog',
     'upload',
     'stageFile',
     'stageFile',
     'upload',
     'catalog',
   ])
-  expect(calls.slice(8, 11)).toEqual(calls.slice(1, 4))
-  expect(calls.slice(4, 8)).toEqual(Array(4).fill(calls[3]))
+  const writes = calls.filter(({ action }) => action !== 'catalog')
+  expect(writes.slice(7, 10)).toEqual(writes.slice(0, 3))
+  expect(writes.slice(3, 7)).toEqual(Array(4).fill(writes[2]))
 })
 
 test('主动停止封口后重试先核对回执，更改标题则另起请求并重新暂存', async () => {
@@ -578,19 +592,46 @@ test('主动停止封口后重试先核对回执，更改标题则另起请求�
     'stageFile',
     'upload',
     'upload',
+    'catalog',
   ])
   expect(calls[4]).toEqual(calls[3])
   await label('文档标题').fill('新的采购规则')
   await actionButton('上传资料').click()
   await expect.element(page.getByText('发布序号 ' + receipt.publishSeq)).toBeVisible()
-  expect(calls.slice(5, 8).map(({ action }) => action)).toEqual([
+  expect(calls.slice(6, 9).map(({ action }) => action)).toEqual([
     'stageFile',
     'stageFile',
     'upload',
   ])
-  expect(calls[5]?.input.requestKey).not.toEqual(calls[1]?.input.requestKey)
-  expect(calls[7]?.input.title).toBe('新的采购规则')
-  expect(calls[7]?.input.requestKey).toBe(calls[5]?.input.requestKey)
+  expect(calls[6]?.input.requestKey).not.toEqual(calls[1]?.input.requestKey)
+  expect(calls[8]?.input.title).toBe('新的采购规则')
+  expect(calls[8]?.input.requestKey).toBe(calls[6]?.input.requestKey)
+})
+
+test('上传失败后按新目录收起失效格式，阻止再次上传并允许改选', async () => {
+  let writes = 0
+  const { calls } = mount(['context:write'], ({ action }) => {
+    if (action === 'catalog') {
+      return writes ? { ...catalog, formats: ['txt', 'md'] } : catalog
+    }
+    if (++writes === 1) {
+      throw new TypeError('组件离线')
+    }
+    return receipt
+  })
+  await rowAction('上传资料')
+  await label('原件').upload(new File(['名称,值\n甲,1'], '资料.csv'))
+  await actionButton('上传资料').click()
+  await expect.element(label('原件')).toHaveAttribute('accept', '.txt,.md,.markdown')
+  await actionButton('上传资料').click()
+  await expect.element(dialog.getByText('请选择支持的文件格式。')).toBeVisible()
+  expect(writes).toBe(1)
+  await label('原件').upload(new File(['内容'], '资料.txt'))
+  await actionButton('上传资料').click()
+  await expect.element(page.getByText('发布序号 ' + receipt.publishSeq)).toBeVisible()
+  expect(
+    calls.filter(({ action }) => action === 'upload').map(({ input }) => input.format),
+  ).toEqual(['csv', 'txt'])
 })
 
 test('更换原件保留手填标题，上传中停止会取消请求，不发送后续分片与封口', async () => {

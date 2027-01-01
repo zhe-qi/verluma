@@ -25,9 +25,9 @@ it('轻量模式即使有完整环境配置也跳过所有资源准备，完整�
     )
   }
   const calls = join(root, 'calls')
-  const run = (lite, budget) => {
+  const run = (lite, budget, ...args) => {
     writeFileSync(calls, '')
-    execFileSync(process.execPath, [script], {
+    execFileSync(process.execPath, [script, ...args], {
       cwd: root,
       env: { ...process.env, VERLUMA_DEV_LITE: lite, VERLUMA_TRANSFER_BUDGET: budget },
     })
@@ -38,6 +38,18 @@ it('轻量模式即使有完整环境配置也跳过所有资源准备，完整�
   expect(run('0')).toContain('prepare-transfers')
   expect(run('0', '')).toContain('typst')
   expect(run('0', '')).not.toContain('prepare-transfers')
+  rmSync(join(root, 'libs/excelize'), { recursive: true })
+  const csv = join(root, 'libs/csv/scripts/build.mjs')
+  mkdirSync(dirname(csv), { recursive: true })
+  writeFileSync(csv, '')
+  expect(run('0')).toContain('prepare-transfers')
+  const context = join(root, 'apps/api/src/features/context-engine/module.ts')
+  mkdirSync(dirname(context), { recursive: true })
+  writeFileSync(context, '')
+  writeFileSync(join(root, '.env'), 'CONTEXT_DATABASE_URL=example\nCONTEXT_DATABASE_ROLES={}\n')
+  expect(run('0', '')).toContain('prepare-transfers')
+  expect(run('0', '', '--worker')).toBe('')
+  expect(run('0', '{}', '--worker')).toContain('prepare-transfers')
   rmSync(join(root, 'libs'), { recursive: true })
   expect(run('0')).toBe('')
 }, 30000)
@@ -85,7 +97,10 @@ it('从离线发布包安装文件引擎，拒绝损坏文件并在缺包时回�
         VERLUMA_CSV_ASSET_DIR: '',
       },
     })
-  const tag = run('--pack').trim()
+  const tags = run('--pack').trim().split('\n')
+  expect(tags).toHaveLength(2)
+  const tag = tags.find((t) => t.startsWith('transfers-csv-'))
+  expect(tag).toBeTruthy()
   const csv = join(root, 'libs/csv/dist')
   rmSync(csv, { recursive: true })
   rmSync(join(root, 'libs/excelize/bin'), { recursive: true })
@@ -98,6 +113,11 @@ it('从离线发布包安装文件引擎，拒绝损坏文件并在缺包时回�
       'utf8',
     ),
   ).toBe(process.platform + process.arch)
+  rmSync(join(root, 'libs/excelize'), { recursive: true })
+  expect(run('--pack').trim()).toBe(tag)
+  rmSync(csv, { recursive: true })
+  run()
+  expect(readFileSync(join(csv, 'csv.wasm'), 'utf8')).toBe('wasm')
   rmSync(csv, { recursive: true })
   write('dist/transfers/' + tag + '/csv.wasm', '损坏')
   run()

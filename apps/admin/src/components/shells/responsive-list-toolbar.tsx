@@ -18,6 +18,7 @@ interface SecondaryAction {
   readonly icon: LucideIcon
   readonly onClick: () => void
   readonly permission?: Permission
+  readonly disabledReason?: string
 }
 
 export interface ResponsiveListToolbarOptions {
@@ -161,6 +162,9 @@ function ToolbarLayout({
                 variant="outline"
                 size="lg"
                 className="transition-colors"
+                disabled={Boolean(secondaryAction.disabledReason)}
+                title={secondaryAction.disabledReason}
+                aria-description={secondaryAction.disabledReason}
                 onClick={secondaryAction.onClick}
               >
                 <SecondaryIcon aria-hidden />
@@ -185,7 +189,12 @@ function ToolbarLayout({
                   <Ellipsis aria-hidden />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-max">
-                  <DropdownMenuItem onClick={secondaryAction.onClick}>
+                  <DropdownMenuItem
+                    disabled={Boolean(secondaryAction.disabledReason)}
+                    title={secondaryAction.disabledReason}
+                    aria-description={secondaryAction.disabledReason}
+                    onClick={secondaryAction.onClick}
+                  >
                     <SecondaryIcon aria-hidden />
                     {secondaryAction.label}
                   </DropdownMenuItem>

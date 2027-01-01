@@ -4,6 +4,7 @@ import { Message, MessageText } from '@/components/ai-elements/message'
 import { Reasoning } from '@/components/ai-elements/reasoning'
 import { HiddenHistory, Tool } from '@/components/ai-elements/tool'
 import type { AiToolTarget } from '@/components/ai-elements/tool-result-cards'
+import { Button } from '@/components/ui/button'
 import { m } from '@/paraglide/messages.js'
 import { getToolOrDynamicToolName, isToolUIPart } from 'ai/ui'
 import type { z } from 'zod'
@@ -51,7 +52,7 @@ export function getTurnDiagnosis(message: AiUiMessage) {
   const documents = cards.flatMap((card) => {
     if (
       card.visibility !== 'current' ||
-      card.toolName !== 'queryDocuments' ||
+      (card.toolName !== 'queryDocuments' && card.toolName !== 'browseDocuments') ||
       card.executionStatus !== 'succeeded'
     ) {
       return []
@@ -70,6 +71,7 @@ export function getTurnDiagnosis(message: AiUiMessage) {
       return null
     }
     switch (card.toolName) {
+      case 'browseDocuments':
       case 'queryDocuments':
         if (!documents.some((item) => item.executionId === card.executionId)) {
           return null
@@ -116,7 +118,7 @@ export function withTurnDiagnosis(
     !diagnosis ||
     message.id !== diagnosis.id ||
     message.role !== 'assistant' ||
-    message.content.visibility !== 'hidden'
+    (message.content.visibility !== 'hidden' && !message.currentOnly)
   ) {
     return message
   }
@@ -132,6 +134,7 @@ export function withTurnDiagnosis(
   return {
     ...message,
     content: { visibility: 'visible', parts: diagnosis.parts },
+    currentOnly: undefined,
     toolCards: [...visible, ...diagnosis.documents],
   }
 }
@@ -148,7 +151,7 @@ export function ReadToolCard({
   if (card.visibility === 'hidden') {
     return <HiddenHistory />
   }
-  if (card.toolName === 'queryDocuments') {
+  if (card.toolName === 'queryDocuments' || card.toolName === 'browseDocuments') {
     return <DocumentAnswer result={card.result} />
   }
   if (card.toolName === 'editWorkbench') {
@@ -177,37 +180,44 @@ export function HistoryChatMessage({
   message,
   openPage,
   approval,
+  onBrowse,
 }: {
   readonly message: HistoryMessage
   readonly openPage: (target: AiToolTarget) => void
   readonly approval: ApprovalControls
+  readonly onBrowse?: () => void
 }) {
   const parts = message.content.visibility === 'visible' ? message.content.parts : []
   const firstReasoning = parts.findIndex((part) => part.type === 'reasoning')
   const reasoning = parts.filter((part) => part.type === 'reasoning')
+  const visible = message.toolCards.filter((card) => card.visibility === 'current')
+  const hidden =
+    message.content.visibility === 'hidden' || visible.length < message.toolCards.length
   return (
     <Message role={message.role}>
-      {message.content.visibility === 'hidden' ? (
-        <HiddenHistory />
-      ) : (
-        parts.map((part, index) => {
-          if (part.type === 'reasoning') {
-            return index === firstReasoning ? (
-              <Reasoning key={index} text={reasoning.map(({ text }) => text).join('\n\n')} />
-            ) : null
-          }
-          return (
-            <MessageText key={index} markdown={message.role === 'assistant'} text={part.text} />
-          )
-        })
-      )}
-      {message.toolCards.map((card, index) => (
-        <ReadToolCard
-          key={card.visibility === 'current' ? card.executionId : index}
-          card={card}
-          openPage={openPage}
-          approval={approval}
-        />
+      {parts.map((part, index) => {
+        if (part.type === 'reasoning') {
+          return index === firstReasoning ? (
+            <Reasoning key={index} text={reasoning.map(({ text }) => text).join('\n\n')} />
+          ) : null
+        }
+        return <MessageText key={index} markdown={message.role === 'assistant'} text={part.text} />
+      })}
+      {hidden &&
+        (message.currentOnly ? (
+          <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
+            <span>{m.ai_turn_only()}</span>
+            {message.currentOnly === 'catalog' && onBrowse && (
+              <Button size="sm" variant="outline" disabled={approval.disabled} onClick={onBrowse}>
+                {m.ai_browse_again()}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <HiddenHistory />
+        ))}
+      {visible.map((card) => (
+        <ReadToolCard key={card.executionId} card={card} openPage={openPage} approval={approval} />
       ))}
     </Message>
   )
@@ -258,7 +268,11 @@ export function LiveChatMessage({
         if (output?.kind === 'card') {
           // 资料只能在本轮内复用。等待消息落库且本轮权限复核后由历史消息展示，
           // 避免用户刚点击引用，流式消息就卸载并中断弹窗的复读请求。
-          if (output.card.visibility === 'current' && output.card.toolName === 'queryDocuments') {
+          if (
+            output.card.visibility === 'current' &&
+            (output.card.toolName === 'queryDocuments' ||
+              output.card.toolName === 'browseDocuments')
+          ) {
             return null
           }
           return (

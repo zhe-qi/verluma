@@ -12,7 +12,7 @@ icon: FolderGit2
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm template create --out ../my-app --dry-run
+pnpm template create --out ../my-app --tables csv,excelize --dry-run
 ```
 
 终端会列出预设、排除的模块和目标路径。此时还没有创建工程。目标必须位于模板仓库之外，可以是空目录，也可以尚不存在。如果提示「目标目录非空」，换一个输出路径，原目录里的文件会保留。
@@ -22,8 +22,10 @@ pnpm template create --out ../my-app --dry-run
 **需要批量导入或导出报表**，用默认的 `full`。它保留导入导出的接口、任务、页面和演示数据。
 
 ```bash
-pnpm template create --out ../my-app
+pnpm template create --out ../my-app --tables csv,excelize
 ```
+
+导入导出中心至少需要一种表格组件。仅需 CSV 时用 `--tables csv`，仅需 XLSX 时用 `--tables excelize`。知识库也只开放所选组件通过自检的格式。升级旧工程前，可在新模板根目录运行 `pnpm verluma tables --project ../my-app --tables csv,excelize --json`，对照原清单和本机资产查看变化。命令不会修改工程。
 
 **需要普通文件上传下载或字典 PDF，不需要表格任务**，用 `without-import-export`。新工程不会包含业务导入导出功能，也不提供字典 CSV 的 A2A 接口，无法为历史导出文件重新签名。
 
@@ -31,7 +33,7 @@ pnpm template create --out ../my-app
 pnpm template create --out ../my-app --preset without-import-export
 ```
 
-此预设保留 `printing`。如果也不需要 PDF，可追加 `--without printing`。如果还想移除部门、审批或 AI，先看[按需裁剪模块](#按需裁剪模块)，可以把 `--without` 和预设用在同一条命令里。
+省略 `--tables` 时不安装表格组件，未配置 Docling 的知识库只接收 TXT、Markdown。仍需知识库表格时可单独指定 `--tables`。此预设保留 `printing`。如果也不需要 PDF，可追加 `--without printing`。如果还想移除部门、审批或 AI，先看[按需裁剪模块](#按需裁剪模块)，可以把 `--without` 和预设用在同一条命令里。
 
 ## 更换项目名
 

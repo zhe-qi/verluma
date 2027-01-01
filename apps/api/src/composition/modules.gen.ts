@@ -5,9 +5,11 @@ import { Layer } from 'effect'
 import { moduleManifest as aiModule } from '#features/ai/module'
 import { moduleManifest as approvalsModule } from '#features/approvals/module'
 import { moduleManifest as contextEngineModule } from '#features/context-engine/module'
+import { moduleManifest as csvModule } from '#features/csv/module'
 import { moduleManifest as departmentsModule } from '#features/departments/module'
 import { moduleManifest as dictsModule } from '#features/dicts/module'
 import { moduleManifest as enterpriseIdentityModule } from '#features/enterprise-identity/module'
+import { moduleManifest as excelizeModule } from '#features/excelize/module'
 import { moduleManifest as exportsModule } from '#features/exports/module'
 import { moduleManifest as externalDictsModule } from '#features/external-dicts/module'
 import { moduleManifest as externalNoticesModule } from '#features/external-notices/module'
@@ -32,11 +34,13 @@ const installedModuleIds = [
   'audit-logs',
   'auth',
   'context-engine',
+  'csv',
   'dashboard',
   'departments',
   'dict-health',
   'dicts',
   'enterprise-identity',
+  'excelize',
   'exports',
   'external',
   'external-dicts',
@@ -58,9 +62,11 @@ const activeModules = [
   aiModule,
   approvalsModule,
   contextEngineModule,
+  csvModule,
   departmentsModule,
   dictsModule,
   enterpriseIdentityModule,
+  excelizeModule,
   exportsModule,
   externalModule,
   externalDictsModule,
@@ -81,9 +87,11 @@ export function buildModuleLayers(env: AppEnv) {
     ...moduleLayers(aiModule, env),
     ...moduleLayers(approvalsModule, env),
     ...moduleLayers(contextEngineModule, env),
+    ...moduleLayers(csvModule, env),
     ...moduleLayers(departmentsModule, env),
     ...moduleLayers(dictsModule, env),
     ...moduleLayers(enterpriseIdentityModule, env),
+    ...moduleLayers(excelizeModule, env),
     ...moduleLayers(exportsModule, env),
     ...moduleLayers(externalModule, env),
     ...moduleLayers(externalDictsModule, env),
@@ -103,9 +111,11 @@ export function createModuleTasks() {
     ...moduleTasks(aiModule),
     ...moduleTasks(approvalsModule),
     ...moduleTasks(contextEngineModule),
+    ...moduleTasks(csvModule),
     ...moduleTasks(departmentsModule),
     ...moduleTasks(dictsModule),
     ...moduleTasks(enterpriseIdentityModule),
+    ...moduleTasks(excelizeModule),
     ...moduleTasks(exportsModule),
     ...moduleTasks(externalModule),
     ...moduleTasks(externalDictsModule),

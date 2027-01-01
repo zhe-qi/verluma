@@ -12,12 +12,12 @@ import { expect, it } from 'vitest'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { parseEnv } from '#infra/env'
-import { writeSpreadsheet } from '#infra/spreadsheet'
 import { createStorageObjectKey, StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import { transferPolicy } from '#infra/transfer-policy'
+import { writeSpreadsheet } from '#infra/transfer-sheet'
 import {
   CurrentActor,
   CurrentRequestContext,

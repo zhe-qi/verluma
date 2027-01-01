@@ -10,14 +10,14 @@ import { Context, Effect, Layer, ManagedRuntime } from 'effect'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { parseEnv } from '#infra/env'
 import { HatchetService } from '#infra/hatchet.layer'
 import { InboxService } from '#infra/inbox.layer'
-import { writeSpreadsheet } from '#infra/spreadsheet'
 import { createStorageObjectKey, StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import { deploymentBudget, transferPolicy } from '#infra/transfer-policy'
+import { writeSpreadsheet } from '#infra/transfer-sheet'
 import { currentInstant } from '#shared/current-instant'
 import {
   CurrentActor,

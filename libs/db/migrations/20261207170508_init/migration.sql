@@ -368,6 +368,33 @@ CREATE TABLE "verification" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "memory_owners" (
+	"user_id" uuid PRIMARY KEY,
+	"bank" uuid NOT NULL UNIQUE,
+	"version" integer DEFAULT 0 NOT NULL,
+	"enabled" boolean DEFAULT true NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "memory_owner_version" CHECK ("version" >= 0)
+);
+--> statement-breakpoint
+CREATE TABLE "memory_sources" (
+	"document" uuid PRIMARY KEY,
+	"user_id" uuid NOT NULL,
+	"version" integer NOT NULL,
+	"preference" text,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"synced_at" timestamp with time zone,
+	"revoked_at" timestamp with time zone,
+	"cleaned_at" timestamp with time zone,
+	"claim" uuid,
+	"next_attempt" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "memory_sources_version" UNIQUE("user_id","version"),
+	CONSTRAINT "memory_sources_lifecycle" CHECK ("version" > 0 AND (
+    ("revoked_at" IS NULL AND "cleaned_at" IS NULL AND "preference" IS NOT NULL
+      AND "preference" IN ('table','list','examples','definition','checklist','summary'))
+    OR ("revoked_at" IS NOT NULL AND "preference" IS NULL)))
+);
+--> statement-breakpoint
 CREATE TABLE "context_adoptions" (
 	"workspace_id" uuid,
 	"document_id" uuid,
@@ -1407,6 +1434,8 @@ CREATE INDEX "user_live_super_admin_idx" ON "user" ("id") WHERE "is_super_admin"
 CREATE INDEX "user_status_idx" ON "user" ("status");--> statement-breakpoint
 CREATE INDEX "verification_identifier_idx" ON "verification" ("identifier");--> statement-breakpoint
 CREATE INDEX "verification_expires_at_idx" ON "verification" ("expires_at");--> statement-breakpoint
+CREATE UNIQUE INDEX "memory_sources_current" ON "memory_sources" ("user_id") WHERE "revoked_at" IS NULL;--> statement-breakpoint
+CREATE INDEX "memory_sources_due" ON "memory_sources" ("next_attempt","document") WHERE "cleaned_at" IS NULL;--> statement-breakpoint
 CREATE INDEX "context_adoptions_current_idx" ON "context_adoptions" ("workspace_id","document_id") WHERE ("replaced_at" is null);--> statement-breakpoint
 CREATE INDEX "context_chunk_units_unit_idx" ON "context_chunk_units" ("workspace_id","unit_id");--> statement-breakpoint
 CREATE INDEX "context_dependencies_revision_idx" ON "context_dependencies" ("workspace_id","document_id","revision_id");--> statement-breakpoint
@@ -1554,6 +1583,8 @@ ALTER TABLE "session" ADD CONSTRAINT "session_user_id_user_id_fkey" FOREIGN KEY 
 ALTER TABLE "two_factor" ADD CONSTRAINT "two_factor_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE CASCADE;--> statement-breakpoint
 ALTER TABLE "user_roles" ADD CONSTRAINT "user_roles_role_id_roles_id_fkey" FOREIGN KEY ("role_id") REFERENCES "roles"("id") ON DELETE CASCADE;--> statement-breakpoint
+ALTER TABLE "memory_owners" ADD CONSTRAINT "memory_owners_user_id_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "user"("id") ON DELETE RESTRICT;--> statement-breakpoint
+ALTER TABLE "memory_sources" ADD CONSTRAINT "memory_sources_user_id_memory_owners_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "memory_owners"("user_id") ON DELETE RESTRICT;--> statement-breakpoint
 ALTER TABLE "context_adoptions" ADD CONSTRAINT "context_adoptions_workspace_id_document_id_revision_id_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint
 ALTER TABLE "context_build_stages" ADD CONSTRAINT "context_build_stages_workspace_id_build_id_fkey" FOREIGN KEY ("workspace_id","build_id") REFERENCES "context_builds"("workspace_id","id");--> statement-breakpoint
 ALTER TABLE "context_builds" ADD CONSTRAINT "context_builds_workspace_id_document_id_revision_id_fkey" FOREIGN KEY ("workspace_id","document_id","revision_id") REFERENCES "context_revisions"("workspace_id","document_id","id");--> statement-breakpoint

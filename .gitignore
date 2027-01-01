@@ -17,6 +17,7 @@ build/
 
 # 本地工具缓存
 .cache/
+/apps/admin/.tanstack/tmp/
 /apps/admin/project.inlang/cache/paraglide-js/
 
 # Environment files
@@ -58,8 +59,10 @@ libs/typst/bin/
 output/pdf/
 # endmodule
 
-# module:exports
+# module:excelize
 libs/excelize/bin/
+# endmodule
+# module:csv
 libs/csv/dist/
 libs/csv/**/target/
 # endmodule

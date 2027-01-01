@@ -40,6 +40,7 @@ import {
   lockParticipantRolesRepo,
   advanceRepo,
   byRetryKeyRepo,
+  embeddedExportsRepo,
   exportRowsRepo,
   insertProposalRepo,
   itemParentRepo,
@@ -214,6 +215,25 @@ function embeddedMessageKey(actorId: string, messageId: string) {
   return JSON.stringify([actorId, 'embedded', 'admin', 'proposeChange', messageId])
 }
 
+// 只返回已确认操作的定位依据。未决或不再匹配的记录仍参与消歧，不得跳过它选中另一次任务。
+export const embeddedExportTargets = Effect.fnUntraced(function* (messageIds: readonly string[]) {
+  const actor = yield* CurrentActor
+  const rows = yield* embeddedExportsRepo(
+    actor.id,
+    messageIds.map((id) => embeddedMessageKey(actor.id, id)),
+  )
+  return rows.map((row) =>
+    row.departmentId === actor.departmentId &&
+    row.revision === revision &&
+    row.state === 'confirmed' &&
+    row.result?.kind === 'export' &&
+    ProposalResultSchema.validate(row.result) &&
+    binding(row) === row.digest
+      ? row.result.id
+      : null,
+  )
+})
+
 const checkDelegation = Effect.fnUntraced(function* (
   value: unknown,
   actorId: string,
@@ -284,6 +304,13 @@ export const propose = Effect.fn('proposals.create')(function* (
           pending(existing) &&
           Temporal.Instant.compare(existing.expiresAt, yield* currentInstant) <= 0
         return { id: existing.id, state: expired ? ('expired' as const) : existing.state }
+      }
+      if (change.kind === 'export') {
+        const adapter = yield* Effect.serviceOption(ProposalExports)
+        if (Option.isNone(adapter)) {
+          return yield* unavailable()
+        }
+        yield* adapter.value.requireCsv
       }
       const diff = yield* snapshot(change, [actor])
       if (!diff) {

@@ -11,13 +11,19 @@ import { describe, expect, vi, afterEach, beforeEach } from 'vitest'
 import { listProposals, propose, reviewProposal } from '#features/proposals/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
 import { createOutboxDispatchTask } from '#infra/outbox'
 import { SessionStoreService } from '#infra/session-store'
 import { StorageService } from '#infra/storage.layer'
+import { CsvService } from '#infra/table-capabilities'
 import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
+import {
+  matchesChange,
+  matchesWriteTarget,
+  normalizedGoal,
+  parseTaskRequest,
+} from '#shared/ai/task-target'
 import { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
 import { appError } from '#shared/errors'
@@ -68,6 +74,46 @@ it('未知工具和无效导出类型均无法解析读权，合法类型保留�
     'export:read',
     'user:read',
   ])
+})
+
+it('字典 XLSX 指令只能匹配同格式写入，不得改成 CSV 提案或复用其指纹', () => {
+  const intent = '导出启用的字典为 XLSX'
+  const command = { jobType: 'dicts', format: 'xlsx', filters: { status: 'active' } }
+  expect(matchesWriteTarget('createExportJob', command, intent)).toBe(true)
+  expect(matchesWriteTarget('createExportJob', { ...command, format: 'csv' }, intent)).toBe(false)
+  expect(matchesWriteTarget('createExportJob', command, '导出启用字典 CSV XLSX')).toBe(false)
+  const request = parseTaskRequest(intent)
+  expect(matchesChange({ kind: 'export', status: 'active', keyword: '' }, request, [], false)).toBe(
+    false,
+  )
+  expect(normalizedGoal(request)).toMatchObject({ format: 'xlsx' })
+  expect(normalizedGoal(request)).not.toEqual(normalizedGoal(parseTaskRequest('导出启用的字典')))
+})
+
+it('缺少 CSV 时 AI 不能生成对应的导出预览，模型参数只列出授权业务和可用格式', async () => {
+  const tool = createAiCapabilities().writeTools![0]!
+  const runtime = CsvService.of({ formats: ['xlsx'], templates: new Map() })
+  const inputs = proposalExports.toolInputs(new Set(['export:create', 'export:read', 'dict:read']))
+  const available = await Effect.runPromise(inputs.pipe(Effect.provideService(CsvService, runtime)))
+  expect(available?.csv).toBe(false)
+  expect(available?.schema.safeParse({ jobType: 'dicts', format: 'xlsx' }).success).toBe(true)
+  expect(available?.schema.safeParse({ jobType: 'users', format: 'xlsx' }).success).toBe(false)
+  expect(available?.schema.safeParse({ jobType: 'dicts' }).success).toBe(false)
+  const preview = tool.buildProposal(
+    { jobType: 'dicts', format: 'csv' },
+    { redactFields: new Set(), lock: false },
+  )
+  // 此工具在预览时只读取可选表格服务，不需要数据库或其他业务图层。
+  const result = await Effect.runPromise(
+    Effect.result(preview).pipe(
+      Effect.provideService(CsvService, runtime),
+    ) as Effect.Effect<unknown>,
+  )
+  expect(result).toMatchObject({ _tag: 'Failure', failure: { code: 'UNPROCESSABLE_ENTITY' } })
+  runtime.formats = []
+  expect(
+    await Effect.runPromise(inputs.pipe(Effect.provideService(CsvService, runtime))),
+  ).toBeUndefined()
 })
 
 // 需要专用临时库。用真实提交模拟跨请求断连，保留证据供复核。

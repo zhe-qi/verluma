@@ -20,6 +20,14 @@ Vitest is a next-generation testing framework powered by Vite. It provides a Jes
 
 > The skill is based on Vitest 5.1.0-beta.1, generated at 2026-10-23.
 
+## Verluma 项目用法
+
+本仓已核对 Vitest 5.1.2。上游示例保留原始版本说明，升级后以安装版 `pnpm exec vitest --help` 和项目脚本为准。
+
+- 根目录用 `pnpm test <测试文件路径> -t '<用例名模式>'` 定向执行。脚本已包含 `run`。核对实际命中和跳过数量。
+- 管理台组件用 `pnpm --filter @verluma/admin test:browser <相对管理台的测试路径>`，页面流程用 `test:e2e`。服务权限和写入另验服务层。
+- Vitest 默认不检查类型。涉及类型契约时按[测试指南](../../../docs/testing.md)补对应工作区的类型检查。
+
 ## Core
 
 | Topic | Description | Reference |

@@ -2,12 +2,13 @@ import { once } from 'node:events'
 
 import { ORPCError } from '@orpc/client'
 import { createRouterClient, implement } from '@orpc/server'
-import { Context, Option } from 'effect'
+import { Context, Effect, Option } from 'effect'
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
 import { z } from 'zod'
 
 import { adminRouter as exportsAdminRouter } from '#features/exports/router'
 import { createExportJob, getA2aExportJob, listA2aExportJobs } from '#features/exports/service'
+import { transferFormats } from '#infra/table-capabilities'
 import { appError } from '#shared/errors'
 import { ORPC_ERROR_STATUS_MAP, createAccessMetaInterceptor, handlerGen } from '#shared/orpc'
 import { requireAuthMiddleware, type AppRouterContext } from '#shared/router-context'
@@ -218,32 +219,42 @@ export async function a2aPlugin(app: FastifyInstance, options: A2aPluginOptions)
     app.getDefaultJsonParser('error', 'error'),
   )
 
-  app.get('/.well-known/agent-card.json', async () => ({
-    name: 'Verluma 数据导出',
-    description: '提交字典 CSV 导出任务，查询状态并获取下载地址。',
-    version: '1.0.0',
-    supportedInterfaces: [
-      {
-        url: new URL(A2A_PATH, options.publicUrl).href,
-        protocolBinding: 'HTTP+JSON',
-        protocolVersion: A2A_VERSION,
-      },
-    ],
-    capabilities: { streaming: false, pushNotifications: false },
-    securitySchemes: { bearer: { httpAuthSecurityScheme: { scheme: 'Bearer' } } },
-    securityRequirements: [{ schemes: { bearer: { list: [] } } }],
-    defaultInputModes: ['application/json'],
-    defaultOutputModes: ['text/csv'],
-    skills: [
-      {
-        id: EXPORT_SKILL,
-        name: '导出字典 CSV',
-        description: '用结构化消息提交字典 CSV 导出，完成后返回短有效期下载地址。',
-        tags: ['字典', '导出', 'CSV'],
-        examples: [JSON.stringify({ action: EXPORT_SKILL })],
-      },
-    ],
-  }))
+  app.get('/.well-known/agent-card.json', async (_request, reply) => {
+    reply.header('cache-control', 'no-store')
+    const enabled = (await Effect.runPromiseWith(options.baseContext)(transferFormats)).includes(
+      'csv',
+    )
+    return {
+      name: 'Verluma 数据导出',
+      description: enabled
+        ? '提交字典 CSV 导出任务，查询状态并获取下载地址。'
+        : '仅支持查询已有导出任务和获取下载地址。',
+      version: '1.0.0',
+      supportedInterfaces: [
+        {
+          url: new URL(A2A_PATH, options.publicUrl).href,
+          protocolBinding: 'HTTP+JSON',
+          protocolVersion: A2A_VERSION,
+        },
+      ],
+      capabilities: { streaming: false, pushNotifications: false },
+      securitySchemes: { bearer: { httpAuthSecurityScheme: { scheme: 'Bearer' } } },
+      securityRequirements: [{ schemes: { bearer: { list: [] } } }],
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: enabled ? ['text/csv'] : [],
+      skills: enabled
+        ? [
+            {
+              id: EXPORT_SKILL,
+              name: '导出字典 CSV',
+              description: '用结构化消息提交字典 CSV 导出，完成后返回短有效期下载地址。',
+              tags: ['字典', '导出', 'CSV'],
+              examples: [JSON.stringify({ action: EXPORT_SKILL })],
+            },
+          ]
+        : [],
+    }
+  })
 
   await app.register(
     async (api) => {

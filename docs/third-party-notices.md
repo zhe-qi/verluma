@@ -18,11 +18,17 @@ API 使用 Typst CLI 0.15.1 和 Noto Sans CJK SC Regular 2.004。随包保留 [A
 
 <!-- endmodule -->
 
-<!-- module:exports -->
+<!-- module:excelize -->
 
-## 导入导出程序
+## Excelize 表格组件
 
 Excelize 子进程使用 Go 1.27.5 和 Excelize v2.11.1。随包提供[运行时与直接、间接依赖的许可正文](../libs/excelize/LICENSES.md)。
+
+<!-- endmodule -->
+
+<!-- module:csv -->
+
+## Rust CSV 组件
 
 CSV 的 WASM 静态链接 memchr 2.8.4 和 simdutf8 0.1.5，随包提供[两项依赖的 MIT 许可正文](../libs/csv/LICENSES.md)。Rust 1.92.0 标准库的 [MIT 许可](https://github.com/rust-lang/rust/blob/1.92.0/LICENSE-MIT)如下。
 

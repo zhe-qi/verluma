@@ -264,11 +264,11 @@ func (s *zipSource) parts(length int64) ([]zipPart, error) {
 
 // 回调可能只读取前缀，也可能将读取异常转换为 XML 错误。保留首次失败原因。
 type zipContent struct {
-	src                       io.Reader
-	size, remaining, maxUnzip int64
-	xml                       bool
-	crc                       uint32
-	fault                     error
+	src                               io.Reader
+	size, packed, remaining, maxUnzip int64
+	xml                               bool
+	crc                               uint32
+	fault                             error
 }
 
 // OPC 部件可使用其他扩展名。前导空白和 BOM 也要计入 CRC 和解压预算。
@@ -343,7 +343,7 @@ func checkArchive(file io.ReaderAt, length, maxUnzip int64, inspect func(part st
 		packed := bufio.NewReader(io.NewSectionReader(s, p.data, p.packed))
 		ext := path.Ext(p.name)
 		data := &zipContent{
-			src: packed, size: p.size, remaining: remaining, maxUnzip: maxUnzip,
+			src: packed, size: p.size, packed: p.packed, remaining: remaining, maxUnzip: maxUnzip,
 			xml: strings.EqualFold(ext, ".xml") || strings.EqualFold(ext, ".rels"),
 		}
 		var inflater io.ReadCloser

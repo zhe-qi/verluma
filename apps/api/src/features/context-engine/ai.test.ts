@@ -20,10 +20,13 @@ import { IdempotencyService } from '#infra/idempotency.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { WebhookService } from '#infra/webhook.layer'
 import { AiCapabilityRegistry } from '#shared/ai/capabilities'
+import { applicationDraft, requiresDocumentCheck } from '#shared/ai/document-goal'
 import { AiTurnBudget, createTurnBudget } from '#shared/ai/turn-budget'
+import { assembleAssessment } from '#shared/context-engine/assembly'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createQuotaStubRedisLayer } from '#testing/ai-quota-scripts'
+import { historicalCsv } from '#testing/context-engine/csv-fixture'
 import { identity, publishedHarness } from '#testing/context-engine/published-harness'
 import { storageLayerStub } from '#testing/stubs/storage.stub'
 import {
@@ -35,7 +38,15 @@ import {
   type ContextView,
 } from '@verluma/contract'
 
-import { answerDocuments, documentRequest, documentIntent } from './ai.logic.ts'
+import {
+  answerDocuments,
+  documentAnswer,
+  documentFallback,
+  documentRequest,
+  documentIntent,
+  prepareDocuments,
+  renderDocumentAnswer,
+} from './ai.logic.ts'
 import { createAiCapabilities, queryDocuments } from './ai.ts'
 import { planSearch } from './logic.ts'
 import { stepContextLayer } from './module.ts'
@@ -86,7 +97,7 @@ it('只授予文档读取，不接受伪造身份或自定预算。正文、标�
     new Set(),
   ).value
   expect(projected).toEqual({ status: 'excerpts', personal: 'notChecked' })
-  expect(tool.finalAnswer!(projected, null)).toContain('尚未核验')
+  expect(tool.finalAnswer!(projected, null)).not.toContain('尚未核验')
 })
 it('冲突列出双方，空结果、预算和来源失败不能回答成业务否定', () => {
   for (const pair of [
@@ -365,7 +376,7 @@ it('整表核对完成后可回到原集合查看统计和枚举，模型只收�
             base64: Buffer.from('区域,费用（元）\r\n北区,13.54\r\n南区,51.77\r\n').toString(
               'base64',
             ),
-          }),
+          }).pipe(historicalCsv(2, [1, 1, 1])),
         )
         const [space] = yield* db.executeRows<{ workspaceId: string }>(
           sql`SELECT id AS "workspaceId" FROM context_workspaces WHERE is_default`,
@@ -459,11 +470,185 @@ it('统计范围、过滤和精度取自用户原问，拒绝模糊口径与遗�
   ).toEqual([
     'lookup',
     'multiHop',
-    'summary',
+    'lookup',
     'enumerate',
     'statistics',
     'diagnose',
     'explainExport',
     'resume',
   ])
+})
+
+it('原问限定清点和统计，主题归纳、通用故障、恢复设置不强制查业务状态', () => {
+  for (const [query, check, task] of [
+    ['总结全部可见文档', true, 'summary'],
+    ['总结一下差旅报销的例外条件', true, 'lookup'],
+    ['统计金额合计，单位元，保留2位小数', true, 'statistics'],
+    ['统计一下华东区本季度销售额', true, undefined],
+    ['如何恢复出厂设置？', false, 'lookup'],
+    ['为什么导出失败？', false, 'lookup'],
+    ['Summarize all documents', true, 'summary'],
+    ['如何计算两个集合的交集？', false, undefined],
+    ['我上次看的手册在哪', true, 'lookup'],
+    ['如何计算平均值', false, undefined],
+    ['为什么导出失败，帮我查一下刚才那次', false, 'explainExport'],
+    ['继续刚才的导出', false, 'resume'],
+    ['不要总结所有文档', false, undefined],
+    ['你说的“总结全部文档”是什么意思', false, undefined],
+    ['算了，只讲方法', false, undefined],
+    ['How to calculate the average?', false, undefined],
+  ] as const) {
+    expect(requiresDocumentCheck(query)).toBe(check)
+    const request = documentRequest({ query: '模型改写', task: 'lookup' }, query)
+    expect([query, request?.task, request?.query]).toEqual([query, task, task ? query : undefined])
+  }
+})
+
+it('结构化主题和分项只取自原问，模型不能改变授权、查询范围或精度', () => {
+  const query = '总结一下差旅报销的例外条件'
+  const goal = {
+    purpose: 'find',
+    presentation: 'summary',
+    coverage: 'relevant',
+    topic: '差旅报销',
+    aspects: ['例外条件'],
+  } as const
+  expect(tool.parse(goal).args).toEqual(goal)
+  const proposed = { ...goal, aspects: [...goal.aspects] }
+  expect(documentRequest(proposed, query)).toEqual({
+    version: 2,
+    query,
+    task: 'lookup',
+    aspects: ['差旅报销', '例外条件'],
+  })
+  expect(prepareDocuments({ ...proposed, topic: '个人档案' }, query)).toMatchObject({
+    failure: { retryable: true, hint: 'invalidAspect' },
+  })
+  expect(prepareDocuments({ coverage: 'all' }, query)).toMatchObject({
+    failure: { retryable: true, hint: 'unconfirmedCoverage' },
+  })
+  expect(prepareDocuments({ scale: 0 }, '统计金额合计，单位元，保留2位小数')).toMatchObject({
+    failure: { retryable: true, hint: 'invalidGoal' },
+  })
+  expect(documentRequest({ coverage: 'relevant' }, '总结所有文档中全部例外')).toMatchObject({
+    task: 'summary',
+    aspects: ['例外'],
+  })
+  for (const text of [
+    '总结差旅报销所有例外无遗漏',
+    '统计华东区本季度销售额合计，单位元，保留2位小数',
+    '排除集合 研发 后总结全部文档',
+    'Summarize all documents except travel claims',
+    '仅查人事资料里的请假条款',
+    '截至上周的适用制度',
+  ]) {
+    expect(documentRequest({ purpose: 'find', coverage: 'relevant' }, text)).toBeUndefined()
+  }
+  const result = prepareDocuments(
+    { purpose: 'statistics', region: '华北区', period: '上季度', metric: '营业额' },
+    '统计一下华东区本季度销售额',
+  )
+  expect(result).toMatchObject({
+    failure: { hint: 'missingSource', aggregate: '华东区本季度销售额' },
+  })
+  if (!('failure' in result)) {
+    throw new Error('缺少数据源时不应发起检索')
+  }
+  expect(renderDocumentAnswer(result.failure)).toMatch(/华东区本季度销售额[\s\S]*销售数据源/u)
+  expect(tool.projectForModel(result.failure, new Set()).value).toEqual({
+    status: 'insufficient',
+    personal: 'notChecked',
+    hint: 'missingSource',
+  })
+})
+
+function manualAnswer(query: string, excerpt: string, topic?: string) {
+  const request = documentRequest({ query, topic })!
+  const packet = assembleAssessment(
+    request,
+    {
+      subject: 'employee',
+      generation: 'now',
+      knownAt: '2026-06-01T00:00:00Z',
+      validAt: '2026-06-01T00:00:00Z',
+    },
+    {
+      runId: randomUUID(),
+      aspects: topic ? [query, topic] : [query],
+      gaps: [],
+      candidates: 2,
+      fallback: false,
+      trace: [{ reason: 'query', candidates: 2, added: 2, elapsedMs: 1 }],
+    },
+    ['背景', '条款'].map((ref, i) => ({
+      item: {
+        source: 'document' as const,
+        ref,
+        title: topic ?? '手册',
+        revision: 'v1',
+        text: i ? excerpt : '操作说明',
+        precision: 'exact' as const,
+        reviewRequired: false,
+        locations: [{ kind: 'text' as const, label: '第一段' }],
+      },
+      background: !i,
+      matches: i ? [topic ? 1 : 0] : [],
+      literal: i ? [topic ? 1 : 0] : [],
+    })),
+  )
+  return { request, packet, answer: documentAnswer(request, packet) }
+}
+
+it('按核实的方面交付引用，背景材料不冒充个人资格或任务结果，草稿独立且没有提交', () => {
+  const query = '查报销制度，看看我能否申请，先拟一段理由'
+  const { request, packet, answer } = manualAnswer(query, '报销申请需附票据。', '报销制度')
+  expect(answer.sources).toEqual([{ mode: 'native', ref: '条款', revision: 'v1' }])
+  const rendered = renderDocumentAnswer(answer)
+  expect(rendered).toContain('个人资格尚未核验')
+  expect(rendered).toContain(applicationDraft)
+  expect(rendered).not.toContain('需附票据')
+  expect(renderDocumentAnswer(documentFallback(query, 'unavailable'))).toContain(applicationDraft)
+  expect(documentAnswer(request, { ...packet, status: 'stale' }).sources).toEqual([])
+  expect(tool.projectForModel(answer, new Set()).value).toEqual({
+    status: 'partial',
+    personal: 'notChecked',
+    hint: 'pending',
+  })
+})
+
+it('同一手册可以提供排查线索，具体事件要另核业务状态', () => {
+  for (const [text, excerpt, expected, blocked] of [
+    ['如何恢复出厂设置？', '长按复位键十秒。', '相关原文', false],
+    ['为什么导出失败？', '磁盘空间不足。', '仅供排查', false],
+    ['为什么导出失败，帮我查一下刚才那次', '磁盘空间不足。', '错误提示', true],
+    ['总结一下差旅报销的例外条件', '例外情况应提交补充材料。', '未生成综合摘要', false],
+  ] as const) {
+    const { packet, answer } = manualAnswer(text, excerpt)
+    expect(packet.blocked).toBe(blocked)
+    expect(renderDocumentAnswer(answer)).toContain(expected)
+    expect(renderDocumentAnswer(answer)).not.toMatch(/个人资格|草稿/u)
+  }
+})
+
+it('全量结果只说明清点进度，换版后撤下进度和续查凭据', () => {
+  const { request, packet } = manualAnswer('总结全部可见文档', '第一份原文。')
+  const cursor = randomUUID()
+  const batch = {
+    ...packet,
+    continuation: cursor,
+    inventory: { processed: 2, visible: 8, complete: false },
+    status: 'partial' as const,
+    next: 'continueBatch' as const,
+  }
+  const answer = documentAnswer(request, batch)
+  expect(answer).toMatchObject({
+    status: 'partial',
+    hint: 'batch',
+    sources: [],
+    review: { cursor, previousGeneration: packet.generation },
+  })
+  expect(renderDocumentAnswer(answer)).toMatch(/2 \/ 8 个资料片段[\s\S]*不能给出全量结论/u)
+  const stale = documentAnswer(request, { ...batch, status: 'stale' })
+  expect(stale).not.toHaveProperty('review')
+  expect(stale).not.toHaveProperty('inventory')
 })

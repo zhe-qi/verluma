@@ -21,6 +21,10 @@ import {
 // 它不是「模块拥有哪些文件」的真理源，只登记必须随模块一起整文件移除的用例。
 const testRequirements = {
   'apps/admin/e2e/enterprise-identity.spec.ts': ['departments'],
+  'apps/api/dev/csv-check.ts': ['csv'],
+  'apps/api/src/infra/context-engine/csv.component.test.ts': ['context-engine', 'csv'],
+  'apps/api/src/infra/context-engine/xlsx.component.test.ts': ['context-engine', 'excelize'],
+  'apps/api/src/infra/spreadsheet.test.ts': ['exports', 'csv', 'excelize'],
   'apps/api/dev/deployment-check/ops.mjs': ['ops'],
   'apps/api/dev/deployment-check/departments.mjs': ['departments'],
   'apps/api/dev/deployment-check/approvals.mjs': ['approvals'],
@@ -72,7 +76,9 @@ if (missingFixtures.length > 0) {
   throw new Error(`testRequirements 登记了不存在的文件：\n${missingFixtures.join('\n')}`)
 }
 
-export function excludedModules(value, preset) {
+export const tableModules = ['csv', 'excelize']
+
+export function excludedModules(value, preset, tables) {
   const modules = new Set(preset === 'without-import-export' ? ['exports', 'imports'] : [])
   if (value !== undefined) {
     for (const id of value.split(',').map((part) => part.trim())) {
@@ -84,6 +90,25 @@ export function excludedModules(value, preset) {
   }
   if (modules.has('imports') !== modules.has('exports')) {
     throw new Error('导入导出中心共用页面，请同时排除 exports,imports')
+  }
+  const explicit = new Set(tables?.split(',').map((part) => part.trim()))
+  for (const id of explicit) {
+    if (!tableModules.includes(id)) {
+      throw new Error(`未知的表格组件：${id}，请使用 csv 或 excelize`)
+    }
+    if (modules.has(id)) {
+      throw new Error(`不能同时选择和排除表格组件：${id}`)
+    }
+  }
+  if (!modules.has('exports') && !explicit.size) {
+    throw new Error(
+      '导入导出中心需要显式选择表格组件，请传 --tables csv、--tables excelize 或 --tables csv,excelize；无需中心时传 --without exports,imports',
+    )
+  }
+  for (const id of tableModules) {
+    if (!explicit.has(id)) {
+      modules.add(id)
+    }
   }
   return modules
 }
@@ -181,6 +206,9 @@ export function anyOfModules(path) {
   ) {
     return ['ai', 'context-engine']
   }
+  if (file === 'scripts/dev/prepare-transfers.mjs') {
+    return tableModules
+  }
   if (file === 'libs/db/src/migrated-test-db.ts') {
     return ['external', 'exports']
   }
@@ -267,6 +295,11 @@ function scenario(selected) {
 
 const fullMatrix = [
   scenario(new Set()),
+  scenario(new Set(['context-engine'])),
+  ...tableModules.flatMap((id) => [
+    scenario(new Set(['context-engine', id])),
+    scenario(new Set(['exports', 'imports', id])),
+  ]),
   scenario(selectedModules(new Set(['ai', 'external']))),
   ...optionalModules
     .filter((id) => id !== 'imports')
@@ -368,7 +401,13 @@ export function planTemplateMatrix(changes) {
       return { mode: 'full', scenarios: fullMatrix, testScopes: null }
     }
     const combination = moduleScenario([...owners, ...requiredModules(path)])
-    scenarios.set(combination.selected.join(','), combination)
+    // 测试中心时显式选择两项，不将两种引擎误报为业务硬依赖。
+    const { selected } = combination
+    const test =
+      selected.includes('exports') && !tableModules.some((id) => selected.includes(id))
+        ? moduleScenario([...selected, ...tableModules])
+        : combination
+    scenarios.set(test.selected.join(','), test)
   }
   if (generated && !moduleEvidence) {
     allScenarios = true

@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 
-export async function approveExport(page, { rpc, report, waitForStage, completedJob, workbook }) {
+export async function approveExport(
+  page,
+  { rpc, report, waitForStage, completedJob, checkExport, format },
+) {
   const { user } = await rpc(page, 'auth/me')
   const step = (id, config, x) => ({ id, title: '部署验收', position: { x, y: 0 }, config })
   const draft = await rpc(page, 'approvals/saveDraft', {
@@ -35,7 +38,7 @@ export async function approveExport(page, { rpc, report, waitForStage, completed
     expectedRevision: draft.revision + 1,
     active: true,
   })
-  const exportJob = await rpc(page, 'exports/create', { jobType: 'users', format: 'xlsx' }, 202)
+  const exportJob = await rpc(page, 'exports/create', { jobType: 'users', format }, 202)
   const frozen = await waitForStage(page, 'exports', exportJob.id, 'approval')
   assert.equal(frozen.status, 'pending')
   assert.equal(frozen.resourceId, null)
@@ -67,6 +70,5 @@ export async function approveExport(page, { rpc, report, waitForStage, completed
   await waitForExecution()
   const done = await completedJob(page, 'exports', exportJob.id)
   assert.equal(done.rowCount, frozen.rowCount)
-  const files = await workbook(page, await rpc(page, 'exports/presignDownload', { id: done.id }))
-  assert.ok(files['xl/worksheets/sheet1.xml'])
+  await checkExport(page, done.id, format)
 }

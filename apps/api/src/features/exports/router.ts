@@ -9,6 +9,7 @@ import {
   createExportJob,
   createUsersListExportJob,
   getExportJobById,
+  listExportFormats,
   listExportJobs,
   presignExportDownload,
 } from './service.ts'
@@ -18,6 +19,11 @@ const admExports = implement(adminContract.exports)
   .use(requireAuthMiddleware)
 
 export const adminRouter = {
+  formats: admExports.formats.handler(
+    handlerGen(function* () {
+      return yield* listExportFormats()
+    }),
+  ),
   list: admExports.list.handler(
     handlerGen(function* ({ input }) {
       return yield* listExportJobs(input)

@@ -10,6 +10,7 @@ description: 在 Verluma 为内置或外部助手新增共享查询、运行时�
 先查[安全不变量](../../../docs/security.md#业务数据助手与文件)。工具、页面选择、审批及历史回放沿用正式业务操作，按[模块边界](../../../AGENTS.md#模块边界)核对多项权限和数据范围。快照保存实际读取边界，缺失或缩权时拒绝复用。诊断成员权限等敏感查询使用 `currentTurnOnly`。
 
 - 查询和写入由所属业务切片贡献。参考[用户查询与更新](../../../apps/api/src/features/users/ai.ts)、[参数白名单与更新提案](../../../apps/api/src/features/params/ai.ts)或[公告创建提案](../../../apps/api/src/features/notices/ai.ts)。
+- 接入知识库引用或个人记忆时，先核对 `context-engine` 是否安装。已安装时按同名 Skill 检查受众、撤权和模型出站。每次使用前复核来源，资料引用只能证明文档内容，实时业务状态通过授权查询获取，操作结果以服务回执为准。未安装时验证普通助手路径。
 - 页面导航和上下文读取按页面实际需要接入。仅新增普通 CRUD 页面或接口时，使用 `admin-crud-page` 或 `new-vertical-slice`。
 - 定时清理等后台任务沿用 `tasks.ts` 的 `createTasks()` 与 Hatchet 验证流程。参考 [AI 保留期清理任务](../../../apps/api/src/features/ai/tasks.ts)。
 

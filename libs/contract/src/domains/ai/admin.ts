@@ -7,6 +7,8 @@ import { DeleteResultSchema, UuidSchema } from '#core/primitives'
 
 import { ProposalLookupSchema } from '../proposals/schema.ts'
 import {
+  AiMemoryStateSchema,
+  ChangeAiMemorySchema,
   DisableSelectionPreviewSchema,
   DisableSelectionHandoffSchema,
   SubmitDisableSelectionInputSchema,
@@ -46,6 +48,29 @@ const aiProcedure = adminProcedure('ai:use', { freshIdentity: true })
 const aiAuditProcedure = adminProcedure('ai:audit:read', { freshIdentity: true })
 
 export const contract = {
+  getMemory: aiProcedure
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/ai/memory',
+        summary: '查看本人独立保存的展示偏好和同步状态',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(z.strictObject({}))
+    .output(AiMemoryStateSchema),
+  changeMemory: aiProcedure
+    .errors(pickOrpcErrors(['CONFLICT', 'UNPROCESSABLE_ENTITY']))
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/ai/memory',
+        summary: '明确保存、暂停使用或删除本人的展示偏好',
+        tags: ['AI 助手'],
+      }),
+    )
+    .input(ChangeAiMemorySchema)
+    .output(AiMemoryStateSchema),
   setTaskPreferences: aiProcedure
     .errors(pickOrpcErrors(['CONFLICT']))
     .meta(

@@ -9,6 +9,8 @@ import {
   ContextRebuildSchema,
   ContextCatalogInputSchema,
   ContextCatalogSchema,
+  ContextReaderCatalogInputSchema,
+  ContextReaderCatalogSchema,
   ContextVersionsInputSchema,
   ContextVersionsSchema,
   ContextAudienceSchema,
@@ -38,6 +40,19 @@ const readErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY'])
 const writeErrors = pickOrpcErrors(['UNPROCESSABLE_ENTITY', 'OPTIMISTIC_LOCK_CONFLICT'])
 
 export const contract = {
+  readerCatalog: adminProcedure('context:read', { freshIdentity: true })
+    .errors(readErrors)
+    .meta(
+      contractRoute({
+        method: 'POST',
+        path: '/context-engine/reader-catalog',
+        summary: '分页浏览当前可读、已发布且生效的文档，复读和翻页时重新核验权限与版本',
+        tags: ['上下文引擎'],
+      }),
+    )
+    .input(ContextReaderCatalogInputSchema)
+    .output(ContextReaderCatalogSchema),
+
   readEvidence: adminProcedure('context:read', { freshIdentity: true })
     .errors(readErrors)
     .meta(

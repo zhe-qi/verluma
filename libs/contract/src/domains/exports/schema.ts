@@ -21,6 +21,12 @@ import {
 import type { Permission } from '../../permissions.ts'
 import { ListUsersInputSchema } from '../users/schema.ts'
 
+export const ExportFormatsOutputSchema = z.object({
+  formats: z
+    .array(ExportFileFormatSchema)
+    .meta({ description: '当前可用于导出的文件格式，空数组表示暂不可用' }),
+})
+
 export const ExportStageSchema = z.enum(['prepare', 'approval', 'publish', 'done', 'cancelled'])
 export type ExportStage = z.infer<typeof ExportStageSchema>
 

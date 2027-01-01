@@ -1,11 +1,11 @@
 import { CsvError, reasons } from './types.ts'
 import type { CsvEvent, CsvOptions, CsvReason } from './types.ts'
 
-export const version = 2
+export const version = 3
 const maxFrame = 8 * 1024 * 1024
 export const maxPages = 2048
 export type Mode = 'read' | 'write'
-export type Policy = Pick<CsvOptions, 'limits' | 'batch'>
+export type Policy = Pick<CsvOptions, 'limits' | 'batch' | 'sourcePositions'>
 export type Control = { v: number; id: number; seq: number; mode: Mode }
 export type Command =
   | { op: 'start'; policy: Policy }
@@ -22,7 +22,7 @@ export type Result =
   | { kind: 'error'; reason: CsvReason; line?: number; column?: number }
 export type Request = Control & Command
 export type Response = Control & Result
-// 先握手 { v: 1, kind: 'ready' }，随后一次请求只对应一次响应。
+// 先握手 { v: version, kind: 'ready' }，随后一次请求只对应一次响应。
 // start/push/finish → ack，pull → need/event/bytes/done。收到 need 才能 push 或 finish。
 // 首次 start 后直接 push 或 finish，表头独占序号 0。每个任务 seq 从 1 开始。
 
@@ -60,7 +60,7 @@ function positive(value: number, ceiling = 0xffffffff) {
   return Number.isInteger(value) && value > 0 && value <= ceiling
 }
 
-export function validatePolicy({ limits, batch }: Policy): void {
+export function validatePolicy({ limits, batch, sourcePositions }: Policy): void {
   const { maxColumns, maxRecordBytes } = limits
   const { adaptive, maxInFlightBytes, targetBytes } = batch
   if (
@@ -72,7 +72,8 @@ export function validatePolicy({ limits, batch }: Policy): void {
     (limits.maxRows !== undefined && !positive(limits.maxRows)) ||
     !positive(batch.maxRows, 65536) ||
     !positive(maxInFlightBytes, maxFrame) ||
-    maxRecordBytes + 12 + 4 * maxColumns > maxInFlightBytes ||
+    (sourcePositions !== undefined && typeof sourcePositions !== 'boolean') ||
+    maxRecordBytes + (sourcePositions ? 24 : 12) + 4 * maxColumns > maxInFlightBytes ||
     !positive(targetBytes, maxInFlightBytes) ||
     (adaptive !== undefined &&
       (!positive(adaptive.minBytes, targetBytes) ||
@@ -86,10 +87,11 @@ export function validatePolicy({ limits, batch }: Policy): void {
 
 export function snapshot(options: CsvOptions): CsvOptions {
   try {
-    const { signal, timeoutMs, limits, batch } = options
+    const { signal, timeoutMs, limits, batch, sourcePositions } = options
     const { maxBytes, maxRows, maxColumns, maxCells, maxRecordBytes, maxFieldBytes } = limits
     const { targetBytes, maxRows: rows, maxInFlightBytes, adaptive } = batch
     const policy = {
+      sourcePositions,
       limits: { maxBytes, maxRows, maxColumns, maxCells, maxRecordBytes, maxFieldBytes },
       batch: {
         targetBytes,

@@ -12,6 +12,7 @@ import {
   within,
 } from './protocol.ts'
 import { batchTarget, rowDecoder, upload, type WriteSheet, writeSheets } from './streams.ts'
+import { structuredBatches } from './structured.ts'
 
 export {
   ExcelizeError,
@@ -148,6 +149,55 @@ export async function writeRows(options: WriteOptions) {
   try {
     await writeSheets(session, options.sheets, options.limits, batch)
     return await output(session, options)
+  } catch (error) {
+    throw session.failure(error)
+  } finally {
+    await session.close()
+  }
+}
+
+export type { StructuredCell } from './structured.ts'
+
+/** 不上传业务数据，仍检查握手、成功终帧和进程退出。 */
+export async function checkExcelize(signal: AbortSignal): Promise<void> {
+  const { session } = await start('check', {
+    signal,
+    limits: {
+      maxInputBytes: 1,
+      maxOutputBytes: 1,
+      maxUnzipBytes: 1,
+      maxTempBytes: 1,
+      maxRows: 1,
+      maxColumns: 1,
+      maxSheets: 1,
+      maxCells: 1,
+      maxFrameBytes: 65536,
+      timeoutMs: 5000,
+      queueTimeoutMs: 1000,
+      maxProcesses: 1,
+      maxQueue: 2,
+      cpu: 1,
+      memoryBytes: 64 << 20,
+    },
+  })
+  try {
+    const end = await session.receive()
+    check(end.type === tag.done)
+    await session.finish(end.body, 0)
+  } catch (error) {
+    throw session.failure(error)
+  } finally {
+    await session.close()
+  }
+}
+
+/** 按工作簿顺序返回稀疏行和工作表元数据。完整消费且校验终帧后才能发布结果。 */
+export async function* readStructuredRows(source: AsyncIterable<Uint8Array>, options: Options) {
+  const { session, batch } = await start('structured', options)
+  try {
+    const { first, bytes } = await upload(session, source, options.limits)
+    const end = yield* structuredBatches(session, first, options.limits, batch)
+    await session.finish(end, bytes)
   } catch (error) {
     throw session.failure(error)
   } finally {

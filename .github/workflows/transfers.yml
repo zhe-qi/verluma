@@ -45,7 +45,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          dir=(dist/transfers/transfers-*)
-          tag=$(basename "${dir[0]}")
-          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
-          gh release create "$tag" "${dir[0]}"/* --target "$GITHUB_SHA" --latest=false --title "$tag" --notes 'Excelize、CSV Worker、WASM、许可与 SHA-256 校验值。'
+          for dir in dist/transfers/transfers-*; do
+            tag=$(basename "$dir")
+            if gh release view "$tag" >/dev/null 2>&1; then continue; fi
+            gh release create "$tag" "$dir"/* --target "$GITHUB_SHA" --latest=false --title "$tag" --notes '表格组件、许可与 SHA-256 校验值。'
+          done

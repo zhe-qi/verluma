@@ -25,17 +25,22 @@ func reject(reason string) *failure {
 
 type workbookBudget struct {
 	limits
+	metadata                *workbookMetadata
 	lower                   cases.Caser
 	parts, targets          map[string]bool
 	declared                int
 	cells, strings, highest int64
 }
 
-// read 和 inspect 都要在打开工作簿前检查全部部件，包括未选中和隐藏的表。
+// 所有读取入口都要在打开工作簿前检查全部部件，包括未选中和隐藏的表。
 func (s *session) preflight(input io.ReaderAt) error {
 	w := workbookBudget{
 		limits: s.Limits, lower: cases.Lower(language.Und),
 		parts: make(map[string]bool), targets: make(map[string]bool), highest: -1,
+	}
+	if s.Op == "structured" {
+		s.metadata = &workbookMetadata{targets: make(map[string]string), sheets: make(map[string]*sheetMetadata)}
+		w.metadata = s.metadata
 	}
 	if err := checkArchive(input, s.bytes, s.Limits.Unzip, w.inspect); err != nil {
 		return err
@@ -52,11 +57,16 @@ func (s *session) preflight(input io.ReaderAt) error {
 }
 
 func (w *workbookBudget) inspect(part string, data *zipContent) error {
+	p := partBudget{book: w, part: part, key: w.lower.String(part)}
+	if w.metadata != nil {
+		if err := w.metadata.part(p.key, data); err != nil {
+			return err
+		}
+	}
 	reader, err := data.xmlReader()
 	if err != nil || reader == nil {
 		return err
 	}
-	p := partBudget{book: w, part: part, key: w.lower.String(part)}
 	return strictXML(reader, p.visit)
 }
 
@@ -66,6 +76,7 @@ type partBudget struct {
 	depth                          int
 	row, column, maxRow, maxColumn int
 	billed                         int64
+	metadata                       *sheetMetadata
 	shared, value                  bool
 	digits                         int
 	index                          int64
@@ -75,8 +86,16 @@ func (p *partBudget) visit(token xml.Token) error {
 	switch t := token.(type) {
 	case xml.StartElement:
 		p.depth++
-		return p.open(t)
+		if err := p.open(t); err != nil {
+			return err
+		}
+		if p.book.metadata != nil {
+			return p.collect(t)
+		}
 	case xml.CharData:
+		if m := p.book.metadata; m != nil && p.key == "xl/sharedstrings.xml" && p.depth >= 2 && len(m.sharedBytes) > 0 {
+			m.sharedBytes[len(m.sharedBytes)-1] += len(t)
+		}
 		if p.value {
 			if len(t) > 10-p.digits {
 				return reject("XML_INVALID")
@@ -98,6 +117,10 @@ func (p *partBudget) visit(token xml.Token) error {
 			case "c":
 				if p.digits <= 0 {
 					return reject("XML_INVALID")
+				}
+				if p.metadata != nil {
+					row := &p.metadata.rows[len(p.metadata.rows)-1]
+					row.Cells[len(row.Cells)-1].shared = int(p.index)
 				}
 				p.book.highest = max(p.book.highest, p.index)
 				p.shared = false
@@ -130,6 +153,9 @@ func (p *partBudget) open(t xml.StartElement) error {
 		// count 和 uniqueCount 都不可采信，只计直接子元素。
 		if p.key == "xl/sharedstrings.xml" && p.depth == 2 && name == "si" {
 			w.strings++
+			if w.metadata != nil {
+				w.metadata.sharedBytes = append(w.metadata.sharedBytes, 0)
+			}
 		}
 	case "workbook":
 		if name == "sheet" {
@@ -169,6 +195,16 @@ func (p *partBudget) relationship(attrs []xml.Attr) error {
 		}
 		fields[a.Name.Local] = a.Value
 	}
+	if p.book.metadata != nil && p.key == "xl/_rels/workbook.xml.rels" {
+		id := fields["Id"]
+		if _, seen := p.book.metadata.targets[id]; id == "" || seen {
+			return invalidFile
+		}
+		p.book.metadata.targets[id] = ""
+	}
+	if p.book.metadata != nil && fields["TargetMode"] == "External" && !strings.HasSuffix(fields["Type"], "/hyperlink") {
+		return invalidFile
+	}
 	if !strings.HasSuffix(fields["Type"], "/worksheet") {
 		return nil
 	}
@@ -190,6 +226,12 @@ func (p *partBudget) relationship(attrs []xml.Attr) error {
 		target += "/"
 	}
 	w := p.book
+	if w.metadata != nil && p.key == "xl/_rels/workbook.xml.rels" {
+		if strings.ContainsAny(fields["Target"], "%\\") {
+			return invalidFile
+		}
+		w.metadata.targets[fields["Id"]] = w.lower.String(target)
+	}
 	w.targets[w.lower.String(target)] = true
 	if len(w.targets) > w.Sheets {
 		return reject("SHEETS")

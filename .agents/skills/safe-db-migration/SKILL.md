@@ -27,12 +27,13 @@ pnpm --filter @verluma/db db:generate
 
 3. 人工审查新 `libs/db/migrations/<tag>/migration.sql`：
    - 确认没有意外 `DROP` / `TRUNCATE` / `ALTER COLUMN ... TYPE`。
-   - 破坏性 DDL / 类型变更 / 对已有表非并发建索引由 Squawk 2.74 原生规则拦截；确需执行时，在 SQL 语句前写两行注释。第一行用中文说明原因，第二行仅写 `-- squawk-ignore <rule>`。
+   - 破坏性 DDL / 类型变更 / 对已有表非并发建索引由 仓库锁定版本的 Squawk 原生规则拦截；确需执行时，在 SQL 语句前写两行注释。第一行用中文说明原因，第二行仅写 `-- squawk-ignore <rule>`。
    - Drizzle 官方迁移器在事务内运行，不支持在迁移文件内执行 `CREATE INDEX CONCURRENTLY`。大表需并发建索引时，由运维在窗口期独立于事务外执行后再对齐 schema。
-4. 审查结构迁移后生成注释迁移。仅改注释时可直接从这一步开始。`db:comments:generate` 在内存 PGlite 中重放本地迁移，按声明差异追加 `*_comment`，无差异时不写文件。核对生成的 SQL，再运行门禁和类型检查。
+4. 审查结构迁移后生成注释迁移。仅改注释时可直接从这一步开始。`db:comments:generate` 在内存 PGlite 中重放本地迁移，按声明差异追加 `*_comment`，无差异时不写文件。核对生成的 SQL，再运行门禁和类型检查。按[迁移检查说明](../../../docs/testing.md)用 `db:check-migrations` 只读比对 Schema 和快照，预期为 `no_changes`。仍有差异时回到结构迁移步骤。此检查不连接验证库，手写 SQL 和回填效果仍需实测。
 
 ```bash
 pnpm --filter @verluma/db db:comments:generate
+pnpm --filter @verluma/db db:check-migrations
 pnpm --filter @verluma/db db:check-ddl
 pnpm typecheck
 ```

@@ -7,6 +7,7 @@ import {
   reviewStamp,
   type ReviewRequirement,
 } from '#shared/ai/task-requirements'
+import { parseTaskRequest } from '#shared/ai/task-target'
 import type { Evidence } from '#shared/context-needs'
 import {
   AiFormFieldsSchema,
@@ -302,20 +303,9 @@ export function resolveGoal(intent: string, proposal: unknown) {
     )?.[1]
   const explicitName =
     named && !/或|以及|还是|并且|名称|编码|代码/.test(named) ? name.safeParse(named).data : null
-  const denied = intent
-    .split(/[，,。；;！？!?\n]/u)
-    .some((part) =>
-      /(?:不要|不再|不用|不必|无需|禁止|不准|不得|先不|暂不|别|请勿|取消|怎么|如何|只需查询|仅查询|\b(?:never|don't|do not|no)\b).*(?:填|\bfill\b)/i.test(
-        part,
-      ),
-    )
-  const prefill =
-    !denied &&
-    /预填|填(?:好|写|入|表)|帮我填|\b(?:pre-?fill|fill (?:in|out))\b/i.test(intent) &&
-    !/(?:能否|可否|可不可以|能不能|有哪些|是否|请问|讲解|解释|介绍|如何|怎么).*填|填[^，,。！？]*?(?:什么|条件|要求|流程|方法|步骤|吗|？|\?)/.test(
-      intent,
-    ) &&
-    !/(?:只|仅)(?:需|要)?(?:查|核对|解释)|取消(?:原|本次|这个|上次)?(?:操作|任务|申请)/.test(intent)
+  // 与聊天写卡使用同一次目的判定。模型建议、文档引文和旧任务均不能补授预填许可。
+  const request = parseTaskRequest(intent)
+  const prefill = request.previewOnly && !request.cancelled && !request.invalidFields
   return {
     code: verifiedCode,
     name: verifiedCode ? (pair?.name ?? explicitName ?? (order ? '订单状态' : null)) : null,

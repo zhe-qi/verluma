@@ -26,6 +26,7 @@ import {
   hasAuditReadPayloadScope,
   messageExecutionIds,
   replayMessage,
+  canShowAuditMessage,
   buildRuntimeContextData,
   canAccessExecutionSnapshot,
   canonicalRedactFieldsString,
@@ -40,6 +41,7 @@ import {
   estimateAiTokens,
   makeAiUserContext,
   parseMessageCursor,
+  preferenceTopics,
 } from './logic.ts'
 import { digestAiModelProjection } from './service.ts'
 
@@ -214,6 +216,54 @@ describe('AI 出站窗口不变量', () => {
           expect(callIds.every((id) => Number(id.slice(5)) >= names.length - 2)).toBe(true)
         },
       ),
+    )
+  })
+
+  it('展示偏好只用剩余预算，不改变必需上下文、工具依据或当前指令', () => {
+    for (const question of [
+      '你好',
+      '比较后仅需列出要点',
+      '总结审批回执',
+      '解释付款状态',
+      '对比权限',
+      '介绍一下，不要举例',
+    ]) {
+      expect(preferenceTopics(question)).toEqual([])
+    }
+    expect(preferenceTopics('总结主要内容')).toEqual(['checklist', 'summary'])
+    const options = {
+      instructions: '按本轮请求回答',
+      current: makeAiUserContext('比较两种流程'),
+      history: [makeAiUserContext('上轮限制')],
+      followups: [{ ...makeAiUserContext('强制依据'), sourceIds: ['evidence'] }],
+      maxInputTokens: 4000,
+      contextWindowTokens: 8000,
+      maxOutputTokens: 500,
+      maxMessages: 5,
+      toolTokens: 64,
+      supportsTools: true,
+    }
+    const memory = '对比时优先使用表格'
+    const base = buildModelContextWindow(options)!
+    const extra = buildModelContextWindow({ ...options, memory })!
+    expect(extra.messages).toHaveLength(base.messages.length + 1)
+    expect(extra.sourceIds).toEqual(['evidence'])
+    expect(extra.messages.slice(-2)).toEqual(base.messages.slice(-2))
+    expect(extra.tokens - base.tokens).toBeGreaterThan(0)
+    expect(extra.tokens - base.tokens).toBeLessThanOrEqual(800)
+    expect(extra.windowStats.estInput).toBe(extra.tokens)
+    expect(buildModelContextWindow({ ...options, memory, maxMessages: 3 })?.messages).toEqual(
+      base.messages,
+    )
+    expect(
+      buildModelContextWindow({
+        ...options,
+        memory,
+        contextWindowTokens: base.tokens + options.maxOutputTokens,
+      })?.messages,
+    ).toEqual(base.messages)
+    expect(buildModelContextWindow({ ...options, memory: '偏好'.repeat(800) })?.messages).toEqual(
+      base.messages,
     )
   })
 
@@ -610,6 +660,32 @@ describe('AI 数据投影与上下文', () => {
       projectionDigest: 'a'.repeat(64),
     }
     expect(messageExecutionIds({ ...baseMessage, parts: [validPart] })).toEqual([executionId])
+    const indirect = '0195b4e2-7c4d-7b3a-8a1c-4f2d9e1a3b52'
+    const trusted = {
+      sourceMatches: true,
+      requiresSourceProof: true,
+      card: { visibility: 'hidden' as const, notice: '历史业务数据已隐藏' as const },
+    }
+    for (const [dependencies, revoked, visible] of [
+      [[executionId, indirect], false, true],
+      [[executionId, indirect], true, false],
+      [[executionId], false, false],
+      [[indirect], false, false],
+      [[], false, false],
+      [['not-a-source'], false, false],
+    ] as const) {
+      const decisions = new Map([
+        [executionId, trusted],
+        [indirect, { ...trusted, sourceMatches: !revoked }],
+      ])
+      const message = {
+        ...baseMessage,
+        sourceExecutionIds: [indirect],
+        parts: [validPart, { type: 'text', text: '综合结论', dependencies: [...dependencies] }],
+      }
+      expect(replayMessage(message, decisions).content.visibility === 'visible').toBe(visible)
+      expect(canShowAuditMessage(message, [], decisions, () => true)).toBe(visible)
+    }
     const allowed = new Set<Permission>(['user:read'])
     expect(
       hasAuditReadPayloadScope(

@@ -17,7 +17,7 @@ node scripts/deploy/manage.mjs init /srv/verluma/site --interactive
 node scripts/deploy/manage.mjs plan /srv/verluma/site
 ```
 
-父目录须已存在，配置、备份和交付目录必须位于工程外，不能复用已有目录。`init` 在现场生成随机项目名、独立数据库密码、认证与存储密钥。向导可使用下列参数直接选定，`pnpm template create --out <新目录>` 也接受同一组预设并将非敏感选项保存到 `scripts/deploy/preset.json`。
+父目录须已存在，配置、备份和交付目录必须位于工程外，不能复用已有目录。`init` 在现场生成随机项目名、独立数据库密码、认证与存储密钥。向导可使用下列参数直接选定，`pnpm template create --out <新目录> --tables csv,excelize` 也接受同一组预设并将非敏感选项保存到 `scripts/deploy/preset.json`。
 
 | 选择                  | init 或 pack 附加参数                  | 附加卷或外部依赖                    |
 | --------------------- | -------------------------------------- | ----------------------------------- |
@@ -73,13 +73,46 @@ API 镜像已包含 Typst、中文字体、模板和许可。离线构建前，�
 
 <!-- endmodule -->
 
+<!-- module:excelize -->
+
+## Excelize 组件
+
+从锁定源码用 Go 1.27.5 构建并离线交付 `/app/bin/verluma-excelize`。标准流协议 v3 须随 API 和 Worker 同步升级，握手拒绝旧程序。非容器部署设置绝对路径 `EXCELIZE_BIN_PATH`，另挂有容量限制的私有可写临时卷。
+
+<!-- endmodule -->
+
+<!-- module:csv -->
+
+## Rust CSV 组件
+
+使用 Rust 1.92.0 构建 WASM 和配套 Worker，镜像内位于 `/app/apps/api/dist/csv/`。非容器部署设置绝对目录 `VERLUMA_CSV_ASSET_DIR`，同时更换这两项资产。
+
+<!-- endmodule -->
+
+<!-- module:context-engine -->
+
+## 知识库文件与个人偏好
+
+基础上传支持 TXT 和 Markdown，表格需要相应组件。原 `CONTEXT_PARSER` 不再生效。独立内网 Docling 只在目标环境按格式验收后配置，未通过的格式保持关闭。个人偏好仅在同时安装 AI 时可用，`CONTEXT_HINDSIGHT_MODE` 缺省为 `disabled`。独立服务、网络许可、密钥与模型不随镜像分发。故障时分别撤去 Docling 的受影响格式、关闭记忆模式并重载进程，保留历史映射和待清理记录。
+
+<!-- endmodule -->
+
 <!-- module:exports -->
 
 ## 文件任务
 
-API 与 Worker 共用镜像。构建阶段从锁定源码生成 Go 1.27.5 的 Excelize 程序、Rust 1.92.0 的 CSV WASM 和配套 Worker。Excelize 使用标准流协议 v2，须随 API 和 Worker 同步升级，旧程序会在握手时被拒绝。运行镜像内的文件分别位于 `/app/bin/verluma-excelize` 和 `/app/apps/api/dist/csv/`，均随镜像离线交付。使用只读根文件系统时另挂可写、私有且有容量限制的临时卷。非容器部署将 `EXCELIZE_BIN_PATH` 和 `VERLUMA_CSV_ASSET_DIR` 设置为对应的绝对路径。
+先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在运行配置文件设置 `transfers.budget`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。拆分部署时 API 从共享状态读取 Worker 心跳，5 秒刷新、15 秒过期。不同部署要隔离状态，同一部署内所有 Worker 要使用相同组件清单。
 
-先停旧投递并核对所有在途任务和对象引用，禁止清空业务表或清理仍被引用的源。发布前在隔离库完成迁移验证。文件处理需要在运行配置文件设置 `transfers.budget`，未配置时保持关闭。用目标机完成最坏组合压测后，再设置单个 Worker 的 `HATCHET_WORKER_SLOTS`、单任务成本、进程与线程数、超时及内存和临时卷预算。独立部署 API 与 Worker 时使用同一版文件和任务策略，清单中的程序或 WASM 缺失时停止发布。
+卸载前在业务库执行以下只读查询，按任务 ID 核对仍需的组件。旧任务未登记问题报告格式时沿用 XLSX。先停止受理，排空或暂停在途任务，保留已生成文件。回滚时同时恢复匹配的服务、程序和协议资产，以原任务 ID 重试，禁止改写格式或清空任务表。
+
+```sql
+SELECT id, stage, format::text AS source_format, NULL AS report_format
+FROM export_jobs WHERE status IN ('pending', 'running')
+UNION ALL
+SELECT id, stage, lower(substring(original_filename FROM '[^.]+$')),
+       coalesce(policy->>'reportFormat', 'xlsx')
+FROM import_jobs WHERE status IN ('pending', 'running') OR report_status IN ('pending', 'running');
+```
 
 <!-- endmodule -->
 

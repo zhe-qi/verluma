@@ -13,7 +13,7 @@ import (
 
 func config(op string) request {
 	var r request
-	r.Version, r.Op = 2, op
+	r.Version, r.Op = protocolVersion, op
 	r.Limits = limits{
 		Input: 4 << 20, Output: 4 << 20, Unzip: 32 << 20, Temp: 40 << 20, Rows: 100,
 		Columns: 16, Cells: 1000, Frame: 256 << 10, Sheets: 4,
@@ -71,7 +71,7 @@ func execute(t *testing.T, op string, data []byte, expected string) response {
 	t.Helper()
 	dir := t.TempDir()
 	var out bytes.Buffer
-	passed := Run([]string{op, "2"}, iotest.OneByteReader(bytes.NewReader(data)), &out, dir)
+	passed := Run([]string{op, "3"}, iotest.OneByteReader(bytes.NewReader(data)), &out, dir)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("临时文件没有清理 %v %v", entries, err)
 	}
@@ -121,7 +121,7 @@ func execute(t *testing.T, op string, data []byte, expected string) response {
 func TestRejectMalformedRequests(t *testing.T) {
 	r := config("write")
 	wrong := r
-	wrong.Version = 1
+	wrong.Version = 2
 	missing := r
 	missing.Limits.Unzip = 0
 	valid := record(0, "数据", 1, 2, "甲")
@@ -150,10 +150,10 @@ func TestRejectMalformedRequests(t *testing.T) {
 		t.Run(name, func(t *testing.T) { execute(t, "write", data, protocolError.Code) })
 	}
 	input := join(before, valid, packet(sheetEnd, nil), packet(end, nil))
-	if Run([]string{"write", "2"}, bytes.NewReader(join(input, packet(end, nil))), io.Discard, t.TempDir()) {
+	if Run([]string{"write", "3"}, bytes.NewReader(join(input, packet(end, nil))), io.Discard, t.TempDir()) {
 		t.Fatal("终帧后仍有数据必须以非零状态退出")
 	}
-	if Run([]string{"write", "1"}, bytes.NewReader(input), io.Discard, t.TempDir()) {
+	if Run([]string{"write", "2"}, bytes.NewReader(input), io.Discard, t.TempDir()) {
 		t.Fatal("命令版本不符")
 	}
 }
@@ -172,7 +172,7 @@ func TestInputLimitsAndIO(t *testing.T) {
 	run(r, exceeded.Code)
 	r = config("read")
 	var out bytes.Buffer
-	if Run([]string{"read", "2"}, bytes.NewReader(start(r)), &out, t.TempDir()+"/missing") ||
+	if Run([]string{"read", "3"}, bytes.NewReader(start(r)), &out, t.TempDir()+"/missing") ||
 		!strings.Contains(out.String(), ioError.Code) {
 		t.Fatal("无法创建临时文件应返回 IO_ERROR")
 	}
@@ -211,5 +211,41 @@ func TestWriteLimitsAndLocations(t *testing.T) {
 	sw := sheetWriter{workbookWriter: &workbookWriter{session: &s}, xmlSize: 16<<20 - 1}
 	if err := sw.add([]string{"x"}, 0, 20); err == nil || classify(err).Code != exceeded.Code {
 		t.Fatalf("未按临时配额拒绝 %v", err)
+	}
+}
+
+func TestStructuredProtocol(t *testing.T) {
+	r := config("structured")
+	var out bytes.Buffer
+	if !Run([]string{"check", "3"}, bytes.NewReader(start(config("check"))), &out, t.TempDir()) {
+		t.Fatal("检查协议失败")
+	}
+	in := session{in: &out}
+	for _, typ := range []byte{ready, done} {
+		kind, _, err := in.receive(controlLimit)
+		if err != nil || kind != typ {
+			t.Fatal("检查操作必须握手并确认退出")
+		}
+	}
+	input := uploaded(r, workbook(t))
+	for _, reply := range [][]byte{nil, packet(ack, []byte{1}), packet(end, nil)} {
+		execute(t, r.Op, join(input, reply), protocolError.Code)
+	}
+}
+
+func TestStructuredPreflight(t *testing.T) {
+	r := config("structured")
+	r.Limits.Frame, r.Batch.Bytes = controlLimit, controlLimit
+	for _, tc := range []struct{ sheet, code string }{
+		{`<sheetData><row>` + strings.Repeat(`<c t="s"><v>0</v></c>`, 3) + `</row></sheetData>`, exceeded.Code},
+		{`<sheetData><row><c/></row></sheetData><mergeCells><mergeCell ref="A1:A1000"/></mergeCells>`, exceeded.Code},
+		{`<sheetData><row hidden="不明确"><c/></row></sheetData>`, invalidFile.Code},
+	} {
+		file := packageParts(t, "xl/sharedStrings.xml", "<sst><si><t>"+strings.Repeat("x", 30000)+"</t></si></sst>",
+			"xl/worksheets/sheet1.xml", "<worksheet>"+tc.sheet+"</worksheet>")
+		result := execute(t, r.Op, uploaded(r, file), tc.code)
+		if !slices.Equal(result.kinds, []byte{ready, failed}) {
+			t.Fatal("结构化预检前不得返回元数据或行")
+		}
 	}
 }

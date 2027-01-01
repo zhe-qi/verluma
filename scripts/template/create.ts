@@ -33,6 +33,7 @@ import {
   fixtureModules,
   selectedModules,
   selectTemplateFiles,
+  tableModules,
 } from './modules.mjs'
 
 const source = await realpath(resolve(import.meta.dirname, '../..'))
@@ -69,7 +70,7 @@ function sourceFiles() {
       file === 'scripts/dev/splinter.sql' ||
       file === 'libs/db/src/sql/initial-guards.sql' ||
       /^libs\/db\/src\/context-engine\/sql\/[a-z-]+\.sql$/.test(file) ||
-      /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
+      /^\.agents\/skills\/(?:extend-existing-feature|debug-runtime|context-engine|data-transfer|add-optional-module|write-service-test|optimize-query)\/SKILL\.md$/.test(
         file,
       ) ||
       file === 'docs/third-party-notices.md' ||
@@ -133,6 +134,7 @@ const create = Effect.gen(function* () {
         preset: { type: 'string', default: 'full' },
         out: { type: 'string' },
         without: { type: 'string' },
+        tables: { type: 'string' },
         interactive: { type: 'boolean' },
         state: { type: 'string' },
         storage: { type: 'string' },
@@ -146,7 +148,7 @@ const create = Effect.gen(function* () {
   if (positionals.length !== 1 || positionals[0] !== 'create' || !values.out?.trim()) {
     return yield* Effect.fail(
       new Error(
-        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--without 模块名,模块名] [--interactive] [--state redis|postgres] [--storage external|versitygw] [--offline] [--split] [--cluster] [--dry-run]',
+        '用法：pnpm template create --out <目录> [--preset full|without-import-export] [--tables csv,excelize] [--without 模块名,模块名] [--interactive] [--state redis|postgres] [--storage external|versitygw] [--offline] [--split] [--cluster] [--dry-run]',
       ),
     )
   }
@@ -162,8 +164,11 @@ const create = Effect.gen(function* () {
   if (existing && (yield* tryAsync(() => readdir(target))).length) {
     return yield* Effect.fail(new Error('目标目录非空'))
   }
-  const excluded = yield* trySync(() => excludedModules(values.without, values.preset))
+  const excluded = yield* trySync(() =>
+    excludedModules(values.without, values.preset, values.tables),
+  )
   const selected = selectedModules(excluded)
+  console.log(`表格组件：${tableModules.filter((id) => selected.has(id)).join(',') || '无'}`)
   const selection = yield* tryAsync(() => choose(values))
   const plan = layout(selection)
   console.log(
@@ -230,6 +235,8 @@ const create = Effect.gen(function* () {
       !selected.has('context-engine') ||
       !selected.has('approvals') ||
       !selected.has('exports') ||
+      !selected.has('enterprise-identity') ||
+      tableModules.some((id) => !selected.has(id)) ||
       !selected.has('external') ||
       !selected.has('printing')
     ) {

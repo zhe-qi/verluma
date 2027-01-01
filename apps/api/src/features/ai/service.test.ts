@@ -13,7 +13,7 @@ import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { queryOrgMetricsForAi } from '#features/dashboard/ai.service'
-import { executeExportJob } from '#features/exports/service'
+import { executeExportJob, proposalExports } from '#features/exports/service'
 import { resolveSemanticRoleForAi } from '#features/roles/ai'
 import { listRoleMembers } from '#features/roles/service'
 import { getUserById, listUsers } from '#features/users/service'
@@ -21,11 +21,11 @@ import { AiService, createAiService } from '#infra/ai/ai.layer'
 import { AiEnvService, parseAiEnv, type AiEnv } from '#infra/ai/env'
 import { AuditService, CurrentAuditLogCollector } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
-import { CsvService } from '#infra/csv'
 import { CurrentTx, DbService } from '#infra/db.layer'
 import { EnvService, parseEnv, type AppEnv } from '#infra/env'
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { CsvService } from '#infra/table-capabilities'
 import { WebhookService } from '#infra/webhook.layer'
 import {
   AiCapabilityRegistry,
@@ -37,6 +37,7 @@ import {
 import { resolveSemanticDepartmentForAi } from '#shared/ai/department'
 import { redactAiFields } from '#shared/ai/snapshot-projection'
 import { updatePreview } from '#shared/ai/write-proposal'
+import { ProposalExports } from '#shared/controlled-export'
 import { currentInstant } from '#shared/current-instant'
 import { setUserDepartment, setUserDepartments } from '#shared/data-scope/strategy'
 import { ModuleRegistry } from '#shared/module-manifest'
@@ -342,6 +343,8 @@ describe('AI 会话基础切片', () => {
       AiService.layer(env),
       AiCapabilityRegistry.layer(capabilities),
       Layer.succeed(ModuleRegistry, moduleRegistry),
+      Layer.succeed(ProposalExports, proposalExports),
+      Layer.succeed(CsvService, CsvService.of({ formats: ['csv', 'xlsx'], templates: new Map() })),
       Layer.succeed(EnvService, coreEnv),
       Layer.succeed(AiEnvService, env),
     )
@@ -2385,8 +2388,8 @@ describe('AI 会话基础切片', () => {
         admin,
       )
     }).pipe(
-      Effect.provide(services()),
       Effect.provide(CsvService.layer),
+      Effect.provide(services()),
       Effect.provide(SseHubService.layer()),
     ),
   )

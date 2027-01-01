@@ -4,10 +4,11 @@ import { match } from 'ts-pattern'
 import { AuditService } from '#infra/audit.layer'
 import { DbService } from '#infra/db.layer'
 import { HatchetService } from '#infra/hatchet.layer'
-import { spreadsheetTemplate, verifyStoredArtifact } from '#infra/spreadsheet'
 import { strongObjectEtag } from '#infra/storage-object'
 import { StorageService } from '#infra/storage.layer'
+import { transferFormats } from '#infra/table-capabilities'
 import { transferPolicy, verifyTransferPolicy, type TransferPolicy } from '#infra/transfer-policy'
+import { spreadsheetTemplate, verifyStoredArtifact } from '#infra/transfer-sheet'
 import { currentInstant } from '#shared/current-instant'
 import { authorizeAction, type AuthenticatedUser } from '#shared/data-scope/access'
 import { appError, type AppError } from '#shared/errors'
@@ -18,6 +19,7 @@ import {
   USER_IMPORT_HEADERS,
   buildOffsetPage,
   type DownloadImportTemplateInput,
+  type ExportFileFormat,
   type ListImportJobsInput,
   type PresignImportUploadInput,
   type PreflightImportInput,
@@ -29,11 +31,12 @@ import { scopeStrategy } from '../../composition/scope-strategy.gen.ts'
 import {
   IMPORT_JOB_WRITE_PERMISSION,
   IMPORT_SOURCE_TICKET_TTL_MINUTES,
+  importPolicy,
   IMPORT_PROTOCOL_VERSION,
   evaluateImportFileType,
   toImportJob,
 } from './logic.ts'
-import { enqueueImport, queuedStage } from './ports.ts'
+import { enqueueImport, queuedStage, requireImportFormat } from './ports.ts'
 import { authorizeImportOwner, validBinding, invalidValidation } from './provisioning.ts'
 import {
   claimImportSourceTicketAtomicRepo,
@@ -50,9 +53,8 @@ import {
 } from './repo.ts'
 
 // XLSX 存在两份同时落盘的输入，分别由 API 和 Go 保管，解压额外开销在全工作簿预检时核算。
-function uploadLimit(filename: string, policy: TransferPolicy) {
-  const copies =
-    spreadsheetFormats[filename.toLowerCase().endsWith('.xlsx') ? 'xlsx' : 'csv'].inputCopies
+function uploadLimit(format: ExportFileFormat, policy: TransferPolicy) {
+  const copies = spreadsheetFormats[format].inputCopies
   return Math.min(policy.maxInputBytes, Math.floor(policy.maxTempBytes / copies))
 }
 
@@ -99,6 +101,11 @@ const requireAvailableImportSourceTicket = Effect.fnUntraced(function* (
     .exhaustive()
 })
 
+export const listImportFormats = Effect.fn('imports.formats')(function* () {
+  yield* authorizeAction(IMPORT_JOB_WRITE_PERMISSION.users)
+  return { formats: [...(yield* transferFormats)] }
+})
+
 export const listImportJobs = Effect.fn('imports.list')(function* (input: ListImportJobsInput) {
   const actor = yield* CurrentActor
   const { rows, total } = yield* listImportJobsRepo(input, {
@@ -128,7 +135,7 @@ export const presignImportUpload = Effect.fn('imports.presignUpload')(function* 
 ) {
   yield* assertImportFileType(input.filename, input.mimeType)
   const policy = yield* transferPolicy('imports')
-  const maxSizeBytes = uploadLimit(input.filename, policy)
+  const maxSizeBytes = uploadLimit(yield* requireImportFormat(input.filename), policy)
   if (input.sizeBytes > maxSizeBytes) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '导入文件大小超出部署安全预算' })
   }
@@ -172,7 +179,7 @@ const inspectImportSource = Effect.fnUntraced(function* (
   // 凭证归属与状态先于对象存储访问。
   const ticket = yield* requireAvailableImportSourceTicket(lookup)
   yield* assertImportFileType(ticket.originalName, ticket.mimeType)
-  if (ticket.sizeBytes > uploadLimit(ticket.originalName, policy)) {
+  if (ticket.sizeBytes > uploadLimit(yield* requireImportFormat(ticket.originalName), policy)) {
     return yield* appError('UNPROCESSABLE_ENTITY', { reason: '文件超出部署安全预算' })
   }
   if (input.originalFilename !== ticket.originalName) {
@@ -296,7 +303,7 @@ export const buildImportTemplate = Effect.fnUntraced(function* (
       [
         '文件限制',
         '只读取第一张工作表，文件最多 ' +
-          uploadLimit('users.xlsx', policy) +
+          uploadLimit('xlsx', policy) +
           ' 字节。' +
           (policy.maxRows ? '数据最多 ' + policy.maxRows + ' 行。' : ''),
         '',
@@ -335,6 +342,8 @@ export const preflightImport = Effect.fn('imports.preflight')(function* (
   return yield* db.withTransaction(
     Effect.gen(function* () {
       const now = yield* currentInstant
+      const format = yield* requireImportFormat(ticket.originalName)
+      const reportFormat = (yield* transferFormats).includes('xlsx') ? 'xlsx' : format
       const claim = yield* claimImportSourceTicketAtomicRepo({
         ...lookup,
         etag,
@@ -354,7 +363,7 @@ export const preflightImport = Effect.fn('imports.preflight')(function* (
         sourceVersionId: versionId,
         sourceSize: ticket.sizeBytes,
         protocolVersion: IMPORT_PROTOCOL_VERSION,
-        policy,
+        policy: { ...policy, reportFormat },
         createdAt: now,
         updatedAt: now,
         createdBy: actor.id,
@@ -387,7 +396,8 @@ export const confirmImport = Effect.fn('imports.confirm')(function* (input: Conf
         return yield* appError('DATA_SCOPE_DENIED', { resource: '导入确认' })
       }
       yield* authorizeImportOwner(job, true)
-      const policy = yield* verifyTransferPolicy('imports', job.policy)
+      yield* requireImportFormat(job.originalFilename)
+      const policy = yield* verifyTransferPolicy('imports', importPolicy(job.policy)?.budget)
       if (
         job.stage !== 'confirmation' ||
         job.status !== 'pending' ||

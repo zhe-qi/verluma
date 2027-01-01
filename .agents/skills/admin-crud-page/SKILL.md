@@ -18,6 +18,7 @@ description: 在 Verluma 管理台新增 CRUD 页面、列表、详情抽屉或�
    - 列表路由加载时自动使用[`RouteFallback`](../../../apps/admin/src/components/shells/route-fallback.tsx)通用占位。工具栏、表头、权限操作和分页只在真实页面定义。
 3. 列表页
    - 复用 `ListPageShell` 和 `getListQueryState`，使用契约的分页参数。偏移分页用 `toPaginationState(...)` 映射服务端元数据，游标分页按契约传递游标。
+   - 列表挂载后保持同一表头和列宽设置。首屏请求中显示加载提示，后台刷新保留已有行，按实际可见行数判断空态。空提示在横向滚动区外居中。复用 [ListPageShell](../../../apps/admin/src/components/shells/list-page-shell.tsx)，避免用整页条件返回替换表格。
    - 用 [`useListTable`](../../../apps/admin/src/hooks/use-list-table.ts)创建表格，将返回的 `display` 传给 `ListPageShell.tableDisplay`。在 [`table-display.ts`](../../../apps/admin/src/lib/table-display.ts)登记稳定的视图键与主列。
    - 搜索复用 `TableSearchInput`，关键词改动需要重置分页时接 `useKeywordPagination`。带搜索和次要操作的响应式工具栏使用 `responsiveToolbar`。跨页勾选复用 `updateSelectedIds`，批量操作使用 `selectionActions`。
    - 状态/枚举展示映射必须标注 `Record<EnumType, ...>`，确保编译期完备。
@@ -70,4 +71,4 @@ ai.saved(values, await orpcClient.orders.create(values))
 
 按[验证约定](../../../AGENTS.md#验证)选择检查范围。单独排查类型问题可用 `pnpm --filter @verluma/admin typecheck`。涉及登录或关键路径时补跑计划未覆盖的专项 E2E，构建问题再运行管理台 build。
 
-- 验收入口权限、首屏请求、搜索与分页联动。涉及列表布局时，核对宽窄窗口下加载态与真实页面的对齐，以及相关控件的键盘操作。涉及显示设置或多选时，参考 [表格显示](../../../apps/admin/e2e/table-display.spec.ts)与[表格操作](../../../apps/admin/e2e/table-actions.spec.ts)的用例。
+- 验收入口权限、首屏请求、搜索与分页联动。涉及列表布局时，核对宽窄窗口下路由占位与真实页面的对齐，依次检查慢请求、有数据、筛选为空和刷新时的表头与滚动位置，以及相关控件的键盘操作。涉及显示设置或多选时，参考 [表格显示](../../../apps/admin/e2e/table-display.spec.ts)与[表格操作](../../../apps/admin/e2e/table-actions.spec.ts)的用例。

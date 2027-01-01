@@ -30,8 +30,10 @@ RUN --network=none pnpm --filter @verluma/admin build
 
 FROM nginx:1.27-alpine AS runner
 COPY LICENSE /usr/share/nginx/html/LICENSE.txt
-# module:exports
+# module:excelize
 COPY --chmod=a=rX libs/excelize/LICENSES.md /usr/share/nginx/html/libs/excelize/LICENSES.md
+# endmodule
+# module:csv
 COPY --chmod=a=rX libs/csv/LICENSES.md /usr/share/nginx/html/libs/csv/LICENSES.md
 # endmodule
 # module:printing

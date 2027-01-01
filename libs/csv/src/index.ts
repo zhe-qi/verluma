@@ -9,4 +9,5 @@ export type {
   CsvPoolOptions,
   CsvReason,
   CsvRow,
+  CsvSource,
 } from './types.ts'

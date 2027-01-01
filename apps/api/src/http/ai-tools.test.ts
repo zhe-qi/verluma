@@ -1,13 +1,47 @@
 import { expect, it, vi } from 'vitest'
+import { z } from 'zod'
 
 import { createFeatureAiCapabilities } from '#ai-capabilities'
 import { aiToolContext } from '#features/ai/logic'
 import { createAiCapabilityRegistry } from '#shared/ai/capabilities'
+import { moduleAvailable } from '#testing/module-availability'
+import { isPermission } from '@verluma/contract'
 
 import { APPLY_FILTERS, planPageNavigation } from './ai-page-action.ts'
 import { describeAiTools, fitAiTools, aiToolTokens } from './ai-tools.ts'
 
 const registry = createAiCapabilityRegistry(createFeatureAiCapabilities())
+
+it.skipIf(!moduleAvailable('exports'))('模型目录仅提供可用的导出格式，受控提案必须有 CSV', () => {
+  const allowed = new Set(
+    ['ai:use', 'ai:mutate', 'dict:read', 'export:create', 'export:read'].filter(isPermission),
+  )
+  const tools = (format?: 'csv' | 'xlsx') =>
+    describeAiTools(registry, allowed, false, false, false, {
+      approvals: false,
+      preview: false,
+      ...(format
+        ? {
+            exportInputs: {
+              csv: format === 'csv',
+              schema: z.object({ format: z.literal(format) }),
+            },
+          }
+        : {}),
+    })
+  try {
+    vi.stubEnv('AGENT_WRITES', 'off')
+    expect(tools().map((tool) => tool.name)).not.toContain('createExportJob')
+    expect(tools('xlsx').find((tool) => tool.name === 'createExportJob')?.schema).toMatchObject({
+      properties: { format: { const: 'xlsx' } },
+    })
+    vi.stubEnv('AGENT_WRITES', 'enabled')
+    expect(tools('xlsx').map((tool) => tool.name)).not.toContain('proposeChange')
+    expect(tools('csv').map((tool) => tool.name)).toContain('proposeChange')
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})
 
 it('同一工具目录同时支持问答、查询和操作，旧端只读约束独立生效', () => {
   const tools = (answerOnly = false) =>

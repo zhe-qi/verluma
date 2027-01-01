@@ -1,6 +1,6 @@
 import { Layer } from 'effect'
 
-import { CsvService } from '#infra/csv'
+import { CsvService } from '#infra/table-capabilities'
 import { ProposalExports } from '#shared/controlled-export'
 import { type ModuleManifest } from '#shared/module-manifest'
 
@@ -12,11 +12,10 @@ export const moduleManifest = {
   id: 'exports',
   registry: { bindings: ['admin:exports', 'contract:export-audit'] },
   files: [
+    '.agents/skills/data-transfer/SKILL.md',
     'apps/api/src/features/exports/**',
-    'libs/excelize/**',
-    'libs/csv/**',
-    'apps/api/src/infra/csv*.ts',
-    'apps/api/src/infra/spreadsheet*.ts',
+    'apps/api/src/infra/transfer-sheet.ts',
+    'apps/api/src/infra/table-capabilities*.ts',
     'apps/api/src/infra/transfer-policy*.ts',
     'libs/contract/src/domains/exports/**',
     'libs/db/src/schema/exports*.ts',
@@ -27,7 +26,10 @@ export const moduleManifest = {
   ],
   deps: ['resources'],
   contributes: {
-    layers: [() => Layer.merge(CsvService.layer, Layer.succeed(ProposalExports, proposalExports))],
+    layers: [
+      (env) =>
+        Layer.merge(CsvService.live(env.APP_ROLE), Layer.succeed(ProposalExports, proposalExports)),
+    ],
     approvalBusinessAdapters: [fullUserExportApprovalRegistration],
     resourceDownloaders: [{ purpose: 'export_artifact', download: presignExportResourceDownload }],
     dashboardMetrics: { asyncTasks: getExportTaskBucketsRepo },

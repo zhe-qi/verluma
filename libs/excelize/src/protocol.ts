@@ -79,7 +79,7 @@ export type Batch = {
   bytes: number
   adaptive?: { minBytes: number; cooldownMs: number }
 }
-export type Operation = 'inspect' | 'read' | 'write'
+export type Operation = 'inspect' | 'read' | 'write' | 'structured' | 'check'
 export type Options = { signal: AbortSignal; limits: ExcelizeLimits; batch?: Batch }
 export type Sheet = { name: string; index: number }
 export type RowBatch = {
@@ -87,7 +87,7 @@ export type RowBatch = {
   rows: readonly { line: number; fields: readonly string[] }[]
 }
 
-export const protocolVersion = 2
+export const protocolVersion = 3
 export const tag = {
   hello: 1,
   ready: 2,

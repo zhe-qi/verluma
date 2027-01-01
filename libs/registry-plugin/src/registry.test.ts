@@ -1,7 +1,7 @@
 import { execFile, type ExecFileException } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, matchesGlob } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -48,6 +48,7 @@ const outputPaths = [
   'apps/api/src/composition/modules.gen.ts',
   'apps/api/src/composition/scope-strategy.gen.ts',
   'apps/api/src/composition/scope-mode.gen.ts',
+  'apps/api/src/composition/table-components.gen.ts',
 ]
 const outputPathsWithAi = [...outputPaths.slice(0, 4), aiNavigationOutput, ...outputPaths.slice(4)]
 const scopeSource = [
@@ -224,11 +225,53 @@ describe('注册表同步', () => {
         key: 'orderNote',
         domain: 'sales/order-note',
         frontend: ['apps/admin/src/features/sales/order-note'],
+        selectionGlobs: [
+          'apps/admin/src/features/sales/order-note/**',
+          'apps/admin/src/features/system/sales/order-note/**',
+          'apps/admin/src/routes/**/sales/order-note.tsx',
+        ],
         permissions: ['order-note:read'],
         routes: ['apps/admin/src/routes/_authenticated/sales/order-note.tsx'],
         tests: [featuresPath + '/sales/order-note/logic.test.ts'],
       },
     ])
+  })
+
+  it('领域索引按声明匹配已删除的页面、路由和跨域文件，展示目录不扩大选测', async () => {
+    const context = 'apps/admin/src/features/context-engine'
+    await Promise.all([
+      addFile(context + '/step-evidence.tsx'),
+      addFile(context + '/reader-catalog.tsx'),
+      addSlice('context-engine', ['admin']),
+      addFile(
+        featuresPath + '/ai/module.ts',
+        `export const moduleManifest = { id: 'ai', files: [
+          'apps/api/src/features/ai/**',
+          'apps/admin/src/features/ai/**',
+          '${context}/step-evidence*.tsx',
+          'apps/admin/src/routes/_authenticated/ai-agent.tsx',
+          'apps/admin/src/components/ui/{bubble,item}.tsx',
+        ] }`,
+      ),
+      addFile(
+        featuresPath + '/imports/module.ts',
+        "export const moduleManifest = { id: 'imports', registry: { adminFeature: 'exports' } }",
+      ),
+    ])
+    const index = await readDomainIndex(rootDir)
+    const owners = (path: string) =>
+      index
+        .filter(({ selectionGlobs }) => selectionGlobs.some((glob) => matchesGlob(path, glob)))
+        .map(({ id }) => id)
+    expect(index.find(({ id }) => id === 'ai')?.frontend).toEqual([context])
+    expect(owners(context + '/step-evidence.browser.test.tsx')).toEqual(['ai', 'context-engine'])
+    expect(owners(context + '/reader-catalog.tsx')).toEqual(['context-engine'])
+    expect(owners('apps/admin/src/components/ui/bubble.tsx')).toEqual(['ai'])
+    expect(owners('apps/admin/src/routes/_authenticated/ai-agent.tsx')).toEqual(['ai'])
+    expect(owners('apps/admin/src/routes/_authenticated/system/exports.tsx')).toEqual(['imports'])
+    expect(owners('apps/admin/src/features/system/exports/old.tsx')).toEqual(['imports'])
+    expect(owners('apps/admin/src/features/imports/old.tsx')).toEqual([])
+    expect(owners(featuresPath + '/ai/service.ts')).toEqual([])
   })
 
   it('仅过期的 AI 产物也应报漂移，写入时保留非生成文件', async () => {

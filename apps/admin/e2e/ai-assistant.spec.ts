@@ -341,17 +341,18 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
           ]
         : []
   const diagnosis: object[] = []
-  if (text === '核实菜单权限') {
+  const browse = text === '有什么建议吗，知识库里面有什么内容吗' || text === '查看知识库目录'
+  if (text === '核实菜单权限' || browse) {
     const card = {
       visibility: 'current',
       notice: '当前可见结果',
-      toolName: 'diagnoseMenuAccess',
+      toolName: browse ? 'browseDocuments' : 'diagnoseMenuAccess',
       executionId: ids.history,
       approvalStatus: 'not_required',
       executionStatus: 'succeeded',
       expiresAt: null,
       args: null,
-      result: { rowScope: 'self' },
+      result: browse ? { catalog: ids.fresh, empty: false } : { rowScope: 'self' },
     }
     diagnosis.push(
       {
@@ -467,6 +468,9 @@ function chatResponse(input: unknown, origin?: string, cookie?: string) {
       if (diagnosis.length) {
         assistant.content = { visibility: 'hidden', notice: '历史业务数据已隐藏' }
         assistant.toolCards = [assistant.content]
+        if (browse) {
+          assistant.currentOnly = 'catalog'
+        }
       }
       for (const part of extras) {
         if (part.type === 'reasoning-delta' && part.delta) {
@@ -1035,7 +1039,60 @@ test('收到响应前断网可编辑原问题，延迟失败不覆盖下一条�
   expect(attempts).toBe(2)
 })
 
-test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示', async ({ page }) => {
+test('知识库和业务连续两问只在当轮显示目录，重新查询不携带标题 @reader-catalog', async ({
+  page,
+}) => {
+  test.skip(!isPermission('context:read'), '未安装知识库')
+  await installAiApi(page, ['ai:use', 'context:read'].filter(isPermission))
+  const title = '内部差旅手册'
+  const text = '差旅结束后请留存票据。'
+  const ref = 'local-document-ref'
+  await page.route('**/api/rpc/admin/contextEngine/readerCatalog', (route) =>
+    route.fulfill({
+      headers: cors,
+      json: {
+        json: { cursor: ids.fresh, items: [{ title, category: '文本', revision: ids.first, ref }] },
+      },
+    }),
+  )
+  await page.route('**/api/rpc/admin/contextEngine/readEvidence', (route) =>
+    route.fulfill({
+      headers: cors,
+      json: {
+        json: {
+          ref,
+          source: 'document',
+          title,
+          revision: ids.first,
+          text,
+          locations: [{ kind: 'record', label: '第一段' }],
+          precision: 'exact',
+          reviewRequired: false,
+        },
+      },
+    }),
+  )
+  await page.goto('/dashboard')
+  await openAssistant(page)
+  await send(page, '有什么建议吗，知识库里面有什么内容吗')
+  const open = drawer(page).getByRole('button', { name: /内部差旅手册/ })
+  await open.click()
+  await expect(drawer(page).getByText(text)).toBeVisible()
+  await send(page, '有哪些业务我可以询问的')
+  await expect(drawer(page).getByText(/已回答 有哪些业务我可以询问的/)).toBeVisible()
+  await expect(drawer(page).getByText(text)).toHaveCount(0)
+  await expect(open).toHaveCount(0)
+  await closeAssistant(page)
+  await openAssistant(page)
+  await expect(drawer(page).getByText('此结果仅在查询时显示，可重新查询。')).toHaveCount(1)
+  expect(mock.calls).toHaveLength(2)
+  await drawer(page).getByRole('button', { name: '重新查看目录' }).click()
+  await expect(open).toBeVisible()
+  expect(mock.calls).toHaveLength(3)
+  expect(JSON.stringify(mock.calls)).not.toMatch(/内部差旅手册|留存票据|local-document-ref/)
+})
+
+test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示 @history', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
   await page.goto('/dashboard')
   await openAssistant(page)
@@ -1051,11 +1108,11 @@ test('本轮诊断在回放交接后可读，关闭重开仅显示隐藏提示',
   await expect(reply).toBeVisible()
   await closeAssistant(page)
   await openAssistant(page)
-  await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible()
+  await expect(drawer(page).getByText('历史业务数据已隐藏')).toHaveCount(1)
   await expect(reply).toHaveCount(0)
 })
 
-test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授权复现', async ({ page }) => {
+test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授权复现 @revocation', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
   await page.goto('/dashboard')
   await openAssistant(page)
@@ -1087,7 +1144,7 @@ test('在窗口内撤权，已读到的诊断自动隐藏且不会因重新授�
   await expect(drawer(page).getByText('历史业务数据已隐藏').first()).toBeVisible()
 })
 
-test('重新核权失去角色读取权限时不保留本轮诊断', async ({ page }) => {
+test('重新核权失去角色读取权限时不保留本轮诊断 @revocation', async ({ page }) => {
   await installAiApi(page, ['ai:use', 'user:read', 'role:read'])
   await page.goto('/dashboard')
   await openAssistant(page)
@@ -1491,7 +1548,7 @@ test('会话历史分页后只挂载滚动区域附近的会话', async ({ page 
   await expect(first).toHaveCount(0)
 })
 
-test('从历史游标加载更早消息，并支持搜索、重命名、归档查看和软删除', async ({ page }) => {
+test('从历史游标加载更早消息，并支持搜索、重命名、归档查看和软删除 @history', async ({ page }) => {
   mock.conversations = [detail(ids.history), detail(ids.archived, 'archived')]
   await installAiApi(page, ['ai:use'])
   await page.goto('/dashboard')
@@ -2462,7 +2519,7 @@ test('AI 面板可从边缘拖拽调宽并切换悬浮或嵌入', async ({ page 
   await expect(shell).toHaveCSS('width', `${fullWidth}px`)
 })
 
-test('布局切换及 Activity 多标签切换不中断正在生成的回复', async ({ page }) => {
+test('布局切换及 Activity 多标签切换不中断正在生成的回复 @stream', async ({ page }) => {
   mock.hold = new Promise<void>((resolve) => {
     mock.release = resolve
   })
@@ -2512,7 +2569,9 @@ test('布局切换及 Activity 多标签切换不中断正在生成的回复', a
   expect(mock.calls).toHaveLength(1)
 })
 
-test('确认审批先更新成功卡与用户表，续写失败后保留终态，刷新依然可见', async ({ page }) => {
+test('确认审批先更新成功卡与用户表，续写失败后保留终态，刷新依然可见 @approval', async ({
+  page,
+}) => {
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
   await page.goto('/system/users')
   await expect(page.getByRole('row', { name: /研发成员/ })).toBeVisible()
@@ -2555,7 +2614,7 @@ test('确认审批先更新成功卡与用户表，续写失败后保留终态�
   await expect(card.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
 })
 
-test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝终态为准', async ({ page }) => {
+test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝终态为准 @approval', async ({ page }) => {
   mock.conversations = [detail(ids.first)]
   const pending = pendingCard()
   mock.card = pending
@@ -2591,7 +2650,7 @@ test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝�
   ])
 })
 
-test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后仍可拒绝', async ({ page }) => {
+test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后仍可拒绝 @approval', async ({ page }) => {
   mock.conversations = [detail(ids.first)]
   mock.card = pendingCard(new Date(Date.now() - 1000).toISOString())
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
@@ -2622,7 +2681,7 @@ test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后�
   ])
 })
 
-test('重开抽屉从持久化数据发现其他客户端已提交的操作并刷新主表', async ({ page }) => {
+test('重开抽屉从持久化数据发现其他客户端已提交的操作并刷新主表 @approval', async ({ page }) => {
   mock.conversations = [detail(ids.first)]
   mock.card = pendingCard()
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
@@ -2640,7 +2699,9 @@ test('重开抽屉从持久化数据发现其他客户端已提交的操作并�
   expect(mock.decisions).toHaveLength(0)
 })
 
-test('35 条消息重新核验时隐藏两页旧缓存与冻结参数，详情 404 不显示旧内容', async ({ page }) => {
+test('35 条消息重新核验时隐藏两页旧缓存与冻结参数，详情 404 不显示旧内容 @approval', async ({
+  page,
+}) => {
   mock.conversations = [detail(ids.first)]
   mock.card = pendingCard()
   mock.approvalOlder = true
@@ -2697,7 +2758,7 @@ test('35 条消息重新核验时隐藏两页旧缓存与冻结参数，详情 4
   await expect(prompt(page)).toBeDisabled()
 })
 
-test('第 31 条之前的已知审批单在其他客户端执行后，仅补查该执行单并刷新一次业务表', async ({
+test('第 31 条之前的已知审批单在其他客户端执行后，仅补查该执行单并刷新一次业务表 @approval', async ({
   page,
 }) => {
   mock.conversations = [detail(ids.first)]
@@ -3163,7 +3224,7 @@ function verifySavedFields(values: Record<string, string>) {
     : 'unverified'
 }
 
-test('参数预填由用户改值后保存一次，以原修订提交，回执只带保存结果', async ({ page }) => {
+test('参数预填由用户改值后保存一次，以原修订提交，回执只带保存结果 @receipts', async ({ page }) => {
   const { editor, site, updatedAt, writes, receipts } = await installParamChat(page)
   const value = editor.getByPlaceholder('例如 false')
   await expect(value).toHaveValue('待确认标题')
@@ -3180,7 +3241,7 @@ test('参数预填由用户改值后保存一次，以原修订提交，回执�
   expect(JSON.stringify(mock.calls)).not.toContain(site.value)
 })
 
-test('参数保存回包与提交值不一致时按人工原值核验，保留空格', async ({ page }) => {
+test('参数保存回包与提交值不一致时按人工原值核验，保留空格 @receipts', async ({ page }) => {
   mock.persistedForm = { value: '不同的回包值' }
   const { editor, site, updatedAt, writes, receipts } = await installParamChat(page)
   const value = '  人工确定标题  '
@@ -3191,7 +3252,7 @@ test('参数保存回包与提交值不一致时按人工原值核验，保留�
   expect(receipts).toEqual([{ type: 'saved', id: site.id, updatedAt, values: { value } }])
 })
 
-test('参数预填异步加载期间用户打开新建表单，保留人工输入', async ({ page }) => {
+test('参数预填异步加载期间用户打开新建表单，保留人工输入 @receipts', async ({ page }) => {
   const gate = Promise.withResolvers<void>()
   mock.release = gate.resolve
   const loading = page.waitForRequest('**/api/rpc/admin/params/getByKey')
@@ -3207,14 +3268,14 @@ test('参数预填异步加载期间用户打开新建表单，保留人工输�
   expect(writes).toEqual([])
 })
 
-test('参数预填拒绝只读记录', async ({ page }) => {
+test('参数预填拒绝只读记录 @receipts', async ({ page }) => {
   const { editor, writes, receipts } = await installParamChat(page, undefined, true)
   await expect.poll(() => receipts).toEqual([{ type: 'blocked' }])
   await expect(editor).toHaveCount(0)
   expect(writes).toEqual([])
 })
 
-test('参数预填取消不保存，刷新只查后续任务的状态', async ({ page }) => {
+test('参数预填取消不保存，刷新只查后续任务的状态 @receipts', async ({ page }) => {
   const { editor, writes, receipts } = await installParamChat(page)
   await editor.getByRole('button', { name: '取消' }).click()
   await expect.poll(() => receipts).toEqual([{ type: 'cancelled' }])
@@ -3260,7 +3321,7 @@ async function installDictChat(page: Page) {
   return receipts
 }
 
-test('聊天预填允许接管，只在人工保存一次后回报核实结果', async ({ page }) => {
+test('聊天预填允许接管，只在人工保存一次后回报核实结果 @dict-receipts', async ({ page }) => {
   const receipts = await installDictChat(page)
   const saves: unknown[] = []
   page.on('request', (request) => {
@@ -3280,7 +3341,7 @@ test('聊天预填允许接管，只在人工保存一次后回报核实结果',
   expect(mock.calls).toHaveLength(1)
 })
 
-test('聊天预填刷新后只复查一次，不重放草稿或新建任务', async ({ page }) => {
+test('聊天预填刷新后只复查一次，不重放草稿或新建任务 @dict-receipts', async ({ page }) => {
   const receipts = await installDictChat(page)
   await send(page, '核对订单状态并预填')
   await expect.poll(() => receipts).toEqual(['drafted'])
@@ -3291,7 +3352,7 @@ test('聊天预填刷新后只复查一次，不重放草稿或新建任务', as
   expect(mock.entered.some((path) => path.startsWith('startRun:'))).toBe(false)
 })
 
-test('窄屏字典页聊天复用服务端任务，收起助手且只预填一次', async ({ page }) => {
+test('窄屏字典页聊天复用服务端任务，收起助手且只预填一次 @dict-receipts', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 860 })
   const receipts = await installDictChat(page)
   await send(page, '核对订单状态并预填')
@@ -3306,7 +3367,7 @@ test('窄屏字典页聊天复用服务端任务，收起助手且只预填一�
   await expect(drawer(page).getByText('正在返回数据。已回答 核对订单状态并预填')).toBeVisible()
 })
 
-test('聊天等待期间用户已输入下一条草稿，不强行切换至预填表单', async ({ page }) => {
+test('聊天等待期间用户已输入下一条草稿，不强行切换至预填表单 @dict-receipts', async ({ page }) => {
   const gate = Promise.withResolvers<void>()
   mock.hold = gate.promise
   mock.release = gate.resolve
@@ -3320,7 +3381,7 @@ test('聊天等待期间用户已输入下一条草稿，不强行切换至预�
   await expect(page.getByRole('dialog', { name: '新建数据字典' })).toHaveCount(0)
 })
 
-test('聊天等待期间切走再切回字典页，原请求无权操作新视图', async ({ page }) => {
+test('聊天等待期间切走再切回字典页，原请求无权操作新视图 @dict-receipts', async ({ page }) => {
   const gate = Promise.withResolvers<void>()
   mock.hold = gate.promise
   mock.release = gate.resolve
@@ -3381,7 +3442,9 @@ async function installNoticeChat(page: Page, holdSave?: Promise<void>) {
   return { receipts, saves, id, create, dialog }
 }
 
-test('公告预填仅允许人工保存草稿，回执核对修改后的标题和 Markdown 正文', async ({ page }) => {
+test('公告预填仅允许人工保存草稿，回执核对修改后的标题和 Markdown 正文 @receipts', async ({
+  page,
+}) => {
   const gate = Promise.withResolvers<void>()
   mock.release = gate.resolve
   const { receipts, saves, id, dialog } = await installNoticeChat(page, gate.promise)
@@ -3406,7 +3469,9 @@ test('公告预填仅允许人工保存草稿，回执核对修改后的标题�
   expect(mock.calls).toHaveLength(1)
 })
 
-test('公告保存回包与提交值不一致时按契约核验人工标题和 Markdown 正文', async ({ page }) => {
+test('公告保存回包与提交值不一致时按契约核验人工标题和 Markdown 正文 @receipts', async ({
+  page,
+}) => {
   mock.persistedForm = { title: '另一标题', content: '另一正文' }
   const { receipts, saves, id, dialog } = await installNoticeChat(page)
   await dialog.getByRole('textbox', { name: '公告标题' }).fill('  维护延期  ')
@@ -3424,7 +3489,7 @@ test('公告保存回包与提交值不一致时按契约核验人工标题和 M
   ])
 })
 
-test('公告预填取消不写入，手工新建恢复空表单和发布选项', async ({ page }) => {
+test('公告预填取消不写入，手工新建恢复空表单和发布选项 @receipts', async ({ page }) => {
   const { receipts, saves, create, dialog } = await installNoticeChat(page)
   await dialog.getByRole('button', { name: '取消' }).click()
   await expect.poll(() => receipts).toEqual([{ type: 'cancelled' }])

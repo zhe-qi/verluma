@@ -103,6 +103,7 @@ it('卸载的管理台模块不提供页面、命令、操作和预取入口', a
     }),
   ).toBeNull()
   const onClick = vi.fn<() => void>()
+  expect(exportsModule.useImportDisabledReason()).toBeUndefined()
   expect(exportsModule.batchImportAction(onClick)).toBeUndefined()
   expect(onClick).not.toHaveBeenCalled()
   await expect(exportsModule.downloadExport('job')).rejects.toThrow('未安装导出模块')

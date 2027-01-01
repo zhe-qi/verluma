@@ -8,6 +8,13 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 const { approveExport } = await import('./approved-export.mjs')
 // endmodule
 export async function checkTransfers(a, { rpc, report, upload, download }, departmentCode) {
+  const formats = []
+  // module:csv
+  formats.push('csv')
+  // endmodule
+  // module:excelize
+  formats.push('xlsx')
+  // endmodule
   async function workbook(page, signed) {
     const encoded = await page.evaluate(async (url) => {
       const response = await fetch(url)
@@ -50,10 +57,15 @@ export async function checkTransfers(a, { rpc, report, upload, download }, depar
     report(domain, '任务成功且收到 SSE')
     return detail
   }
-  const pending = await rpc(a, 'exports/create', { jobType: 'dicts', format: 'csv' }, 202)
-  const exported = await completedJob(a, 'exports', pending.id)
-  const csv = await download(a, await rpc(a, 'exports/presignDownload', { id: exported.id }))
-  assert.ok(csv.length)
+  async function checkExport(page, id, format) {
+    const signed = await rpc(page, 'exports/presignDownload', { id })
+    if (format === 'csv') {
+      assert.ok((await download(page, signed)).length)
+    } else {
+      const files = await workbook(page, signed)
+      assert.ok(files['xl/worksheets/sheet1.xml'])
+    }
+  }
   const newUser = () => [
     'trial' + randomUUID().slice(0, 8),
     '验收测试',
@@ -105,60 +117,90 @@ export async function checkTransfers(a, { rpc, report, upload, download }, depar
     return result
   }
 
-  const template = await rpc(a, 'imports/downloadTemplate', { jobType: 'users', format: 'csv' })
-  const header = Buffer.from(template.contentBase64, 'base64').toString().split(/\r?\n/)[0]
-  const rejected = newUser()
-  rejected[2] = 'invalid-email'
-  const csvPreview = await preview(
-    'csv',
-    [header, newUser().join(','), rejected.join(','), ''].join('\r\n'),
-    'text/csv',
-  )
-  const issues = await rpc(a, 'imports/issues', { id: csvPreview.id, page: 1, pageSize: 10 })
-  assert.deepEqual(
-    issues.items.map((row) => [row.rowNumber, row.field]),
-    [[3, 'email']],
-  )
-  const imported = await confirm(csvPreview, 'partial_failed')
-  assert.equal(imported.reportStatus, 'succeeded')
-  const files = await workbook(
-    a,
-    await rpc(a, 'imports/presignErrorReportDownload', { id: imported.id }),
-  )
-  assert.ok(files['xl/worksheets/sheet2.xml'])
-  const reportText = Object.entries(files)
-    .filter(([name]) => name.endsWith('.xml'))
-    .map(([, bytes]) => strFromU8(bytes))
-    .join('')
-  assert.ok(reportText.includes(rejected[0]) && !reportText.includes(rejected[3]))
-
-  // 只修改本次下载的空白模板，在第一张表补一行合成数据。
-  const xlsx = await rpc(a, 'imports/downloadTemplate', { jobType: 'users', format: 'xlsx' })
-  const parts = unzipSync(Buffer.from(xlsx.contentBase64, 'base64'))
-  const sheet = 'xl/worksheets/sheet1.xml'
-  const row = newUser()
-    .map((value, index) => {
-      const escaped = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-      return (
-        '<c r="' +
-        String.fromCharCode(65 + index) +
-        '2" t="inlineStr"><is><t>' +
-        escaped +
-        '</t></is></c>'
+  async function checkFormat(format) {
+    const pending = await rpc(a, 'exports/create', { jobType: 'dicts', format }, 202)
+    const exported = await completedJob(a, 'exports', pending.id)
+    await checkExport(a, exported.id, format)
+    const template = await rpc(a, 'imports/downloadTemplate', { jobType: 'users', format })
+    const bytes = Buffer.from(template.contentBase64, 'base64')
+    function body(rows) {
+      if (format === 'csv') {
+        const header = bytes.toString().split(/\r?\n/)[0]
+        return [header, ...rows.map((row) => row.join(',')), ''].join('\r\n')
+      }
+      const parts = unzipSync(bytes)
+      const sheet = 'xl/worksheets/sheet1.xml'
+      const xml = strFromU8(parts[sheet])
+      assert.ok(xml.includes('</sheetData>'))
+      const data = rows.map((row, index) => {
+        const n = index + 2
+        const cells = row.map((value, column) => {
+          const escaped = value
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+          return `<c r="${String.fromCharCode(65 + column)}${n}" t="inlineStr"><is><t>${escaped}</t></is></c>`
+        })
+        return `<row r="${n}">${cells.join('')}</row>`
+      })
+      parts[sheet] = strToU8(xml.replace('</sheetData>', data.join('') + '</sheetData>'))
+      return zipSync(parts)
+    }
+    const mime = format === 'csv' ? 'text/csv' : template.mimeType
+    const rejected = newUser()
+    rejected[2] = 'invalid-email'
+    const valid = await preview(format, body([newUser(), rejected]), mime)
+    const issues = await rpc(a, 'imports/issues', { id: valid.id, page: 1, pageSize: 10 })
+    assert.deepEqual(
+      issues.items.map((row) => [row.rowNumber, row.field]),
+      [[3, 'email']],
+    )
+    const imported = await confirm(valid, 'partial_failed')
+    assert.equal(imported.reportStatus, 'succeeded')
+    const signed = await rpc(a, 'imports/presignErrorReportDownload', { id: imported.id })
+    let reportText
+    if (signed.filename.endsWith('.csv')) {
+      assert.equal(formats.includes('csv'), true)
+      reportText = await download(a, signed)
+      assert.ok(
+        reportText.includes('原始行号') &&
+          reportText.includes('邮箱') &&
+          !reportText.includes(rejected[0]),
       )
-    })
-    .join('')
-  const xml = strFromU8(parts[sheet])
-  assert.ok(xml.includes('</sheetData>'))
-  parts[sheet] = strToU8(xml.replace('</sheetData>', '<row r="2">' + row + '</row></sheetData>'))
-  const ready = await preview('xlsx', zipSync(parts), xlsx.mimeType)
-  await confirm(ready, 'succeeded')
-  const cancel = await preview('csv', [header, newUser().join(',')].join('\r\n'), 'text/csv')
-  const cancelled = await rpc(a, 'imports/cancel', { id: cancel.id })
-  assert.equal(cancelled.stage, 'cancelled')
-  assert.equal(cancelled.successRows, 0)
-  report('CSV 和 XLSX 预检、确认、失败报告和取消通过')
+    } else {
+      assert.equal(formats.includes('xlsx'), true)
+      const files = await workbook(a, signed)
+      assert.ok(files['xl/worksheets/sheet2.xml'])
+      reportText = Object.entries(files)
+        .filter(([name]) => name.endsWith('.xml'))
+        .map(([, bytes]) => strFromU8(bytes))
+        .join('')
+      assert.ok(reportText.includes(rejected[0]))
+    }
+    assert.ok(!reportText.includes(rejected[3]))
+    await confirm(await preview(format, body([newUser()]), mime), 'succeeded')
+    const cancel = await preview(format, body([newUser()]), mime)
+    const cancelled = await rpc(a, 'imports/cancel', { id: cancel.id })
+    assert.equal(cancelled.stage, 'cancelled')
+    assert.equal(cancelled.successRows, 0)
+    report(format, '导出、预检、确认、失败报告和取消通过')
+  }
+  assert.ok(formats.length, '未选择表格组件')
+  // 同一浏览器会话中按顺序核对两套任务和 SSE 事件。
+  // module:csv
+  await checkFormat('csv')
+  // endmodule
+  // module:excelize
+  await checkFormat('xlsx')
+  // endmodule
   // module:approvals
-  await approveExport(a, { rpc, report, waitForStage, completedJob, workbook })
+  await approveExport(a, {
+    rpc,
+    report,
+    waitForStage,
+    completedJob,
+    checkExport,
+    format: formats.at(-1),
+  })
   // endmodule
 }

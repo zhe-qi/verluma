@@ -3,6 +3,7 @@ import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
+  ExportFormatsOutputSchema,
   CreateExportJobInputSchema,
   CreateUsersExportInputSchema,
   ExportDownloadOutputSchema,
@@ -13,6 +14,17 @@ import {
 } from './schema.ts'
 
 export const contract = {
+  formats: adminProcedure('export:create')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/exports/formats',
+        summary: '查询当前可用的导出格式',
+        tags: ['数据导出'],
+      }),
+    )
+    .output(ExportFormatsOutputSchema),
+
   list: adminProcedure('export:read')
     .meta(
       contractRoute({

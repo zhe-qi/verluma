@@ -18,6 +18,7 @@ import {
 
 import { CancelTask } from './cancel-task'
 import { importStatus, taskPollInterval } from './constants'
+import { FormatNotice, useTransferFormats } from './transfer-formats'
 import { useTaskSubmitted } from './use-task-submitted'
 
 const IMPORT_FIELD_LABELS: Record<NonNullable<UserImportIssue['field']>, () => string> = {
@@ -188,6 +189,7 @@ export function ImportReview({
   downloadReport?: ReactNode
 }) {
   const submitted = useTaskSubmitted('imports')
+  const availability = useTransferFormats('imports')
   const userId = useAuthStore((state) => state.auth.user?.id)
   const query = useQuery({
     ...orpc.imports.getById.queryOptions({ input: { id } }),
@@ -202,6 +204,7 @@ export function ImportReview({
     },
     onError: (error) => {
       applyServerError(error)
+      void availability.refresh()
       void query.refetch()
     },
   })
@@ -219,6 +222,9 @@ export function ImportReview({
   if (!job) {
     return <p role="status">{m.common_loading()}</p>
   }
+  const supported = availability.formats.some((format) =>
+    job.originalFilename.toLowerCase().endsWith('.' + format),
+  )
   const mine = userId === job.ownerId
   const { validationId, validatedRows } = job
   return (
@@ -240,8 +246,9 @@ export function ImportReview({
           validatedRows !== null &&
           validatedRows > 0 && (
             <Can permission={['import:create', 'user:write']} mode="all">
+              <FormatNotice availability={availability} blocked={!supported} />
               <Button
-                disabled={query.isFetching || confirm.isPending}
+                disabled={!supported || query.isFetching || confirm.isPending}
                 onClick={() => confirm.mutate({ id, validationId, confirmedRows: validatedRows })}
               >
                 {validatedRows === job.totalRows

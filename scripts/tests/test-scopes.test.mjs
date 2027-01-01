@@ -1,7 +1,9 @@
+import { createRequire } from 'node:module'
+
 import { expect, it } from 'vitest'
 
 import { planTemplateMatrix } from '../template/modules.mjs'
-import { selectScopeTests } from '../template/test-scopes.mjs'
+import { describeScope, selectScopeTests, testsForChanges } from '../template/test-scopes.mjs'
 
 const core = 'apps/api/src/shared/data-scope/sql.test.ts'
 const app = 'apps/api/src/http/app.test.ts'
@@ -10,6 +12,49 @@ const departments = 'apps/api/src/features/departments/service.test.ts'
 const notices = 'apps/api/src/features/notices/notices-inbox.test.ts'
 const integration = 'apps/api/src/contract-consistency.test.ts'
 const files = [core, app, ai, departments, notices, integration]
+
+it('作用域描述可同步加载，装配全量时仍按执行入口的实际单测范围解释', () => {
+  const scope = createRequire(import.meta.url)('../template/test-scopes.mjs')
+  const changes = [
+    { path: 'apps/api/src/features/ai/module.ts', status: 'M' },
+    { path: 'apps/api/src/shared/data-scope/sql.ts', status: 'D' },
+    { path: 'apps/admin/src/routeTree.gen.ts', status: 'M' },
+  ]
+  expect(planTemplateMatrix(changes).mode).toBe('full')
+  expect(scope.describeScope(changes)).toEqual({
+    all: false,
+    modules: ['core', 'ai'],
+    widePaths: [],
+  })
+  expect(testsForChanges(files, changes, [notices]).files).toEqual([
+    core,
+    app,
+    ai,
+    notices,
+    integration,
+  ])
+})
+
+it('作用域描述区分无单测、独立生成物、未知路径和缺失差异', () => {
+  const docs = { path: 'README.md', status: 'M' }
+  const generated = { path: 'apps/admin/src/routeTree.gen.ts', status: 'M' }
+  const source = { path: ai, status: 'D' }
+  const unknown = { path: 'unknown', status: 'A' }
+  const lock = { path: 'pnpm-lock.yaml', status: 'M' }
+  expect(describeScope([docs])).toEqual({ all: false, modules: [], widePaths: [] })
+  expect(describeScope([docs, generated])).toEqual({
+    all: true,
+    modules: [],
+    widePaths: [generated.path],
+  })
+  expect(describeScope([generated, docs, unknown, source, lock, unknown])).toEqual({
+    all: true,
+    modules: [],
+    widePaths: [unknown.path, lock.path],
+  })
+  expect(describeScope([])).toEqual({ all: true, modules: [], widePaths: [] })
+  expect(testsForChanges(files, [source, unknown]).files).toEqual(files)
+})
 
 it('core 运行核心服务与 HTTP 入口的测试', () => {
   expect(selectScopeTests(files, { core: true, modules: [] })).toEqual([core, app])

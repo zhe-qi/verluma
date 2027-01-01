@@ -118,6 +118,17 @@ const EnvObjectSchema = z.object({
   CONTEXT_DATABASE_URL: z.string().trim().min(1).optional(),
   CONTEXT_EXTRACTOR: z.string().trim().min(1).optional(),
   CONTEXT_EXTRACTOR_KEY: z.string().trim().min(1).optional(),
+  CONTEXT_DOCLING_URL: z.string().trim().optional(),
+  CONTEXT_DOCLING_KEY: z.string().trim().optional(),
+  CONTEXT_DOCLING_VERSION: z.string().trim().optional(),
+  CONTEXT_DOCLING_FORMATS: z.string().trim().optional(),
+  CONTEXT_DOCLING_TIMEOUT_MS: z.string().trim().optional(),
+  CONTEXT_DOCLING_CONCURRENCY: z.string().trim().optional(),
+  CONTEXT_HINDSIGHT_MODE: z.enum(['disabled', 'remote']).optional(),
+  CONTEXT_HINDSIGHT_MODEL_POLICIES: z.string().trim().optional(),
+  CONTEXT_HINDSIGHT_URL: z.string().trim().optional(),
+  CONTEXT_HINDSIGHT_KEY: z.string().trim().optional(),
+  CONTEXT_HINDSIGHT_APPROVED: BooleanStringSchema.optional(),
   CONTEXT_PARSER: z.string().trim().min(1).optional(),
   CONTEXT_SILICONFLOW: z.string().trim().min(1).optional(),
   CONTEXT_SILICONFLOW_KEY: z.string().trim().min(1).optional(),
@@ -395,6 +406,8 @@ export const runtimeSecretKeys = [
   // module:context-engine
   'CONTEXT_DATABASE_URL',
   'CONTEXT_EXTRACTOR_KEY',
+  'CONTEXT_DOCLING_KEY',
+  'CONTEXT_HINDSIGHT_KEY',
   'CONTEXT_SILICONFLOW_KEY',
   // endmodule
 ] as const satisfies readonly (keyof AppEnv)[]

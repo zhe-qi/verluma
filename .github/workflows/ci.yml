@@ -75,13 +75,18 @@ jobs:
         if: steps.plan.outputs.pdf != 'false'
         run: pnpm build:printing
       # endmodule
-      # module:exports
+      # module:excelize
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         if: steps.plan.outputs.buildNative != 'false'
         with:
           go-version: '1.27.5'
           cache-dependency-path: libs/excelize/go/go.sum
-      - name: 准备文件引擎，源码变更时运行 Go 和 Rust 单测
+      - name: 构建并验证 Excelize
+        if: steps.plan.outputs.buildNative != 'false'
+        run: pnpm --filter @verluma/excelize ${{ steps.plan.outputs.native == 'false' && 'build' || 'test' }}
+      # endmodule
+      # module:csv
+      - name: 构建并验证 CSV
         if: steps.plan.outputs.buildNative != 'false'
         env:
           NATIVE_TESTS: ${{ steps.plan.outputs.native }}
@@ -89,13 +94,10 @@ jobs:
           rustup toolchain install 1.92.0 --profile minimal --target wasm32-unknown-unknown
           export RUSTUP_TOOLCHAIN=1.92.0
           echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
-          if [[ "$NATIVE_TESTS" == false ]]; then
-            pnpm build:transfers
-          else
-            pnpm --filter @verluma/excelize test
+          if [[ "$NATIVE_TESTS" != false ]]; then
             cargo test --locked --manifest-path libs/csv/rust/Cargo.toml
-            pnpm --filter @verluma/csv build
           fi
+          pnpm --filter @verluma/csv build
       # endmodule
       # module:printing
       - name: 离线生成样例，逐页校验中文、金额、书签与条码
@@ -137,6 +139,8 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -f scripts/template/test-scopes.mjs ]]; then
             pnpm test:scope --name-status0 "$RUNNER_TEMP/changes"
+          elif [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            pnpm test --experimental.recordDependencies
           else
             pnpm test
           fi
@@ -147,17 +151,29 @@ jobs:
         env:
           PLAYWRIGHT_CHANNEL: chromium
         run: node scripts/verify/ci.mjs "$RUNNER_TEMP/changes" --ui
+      - name: 用完整单测记录抽查最近一次业务修改的选测范围
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        run: node scripts/verify/ci.mjs --audit-impact
+      - name: 每周运行完整管理台组件和端到端回归
+        if: github.event_name == 'schedule'
+        env:
+          PLAYWRIGHT_CHANNEL: chromium
+        run: node scripts/verify/ci.mjs --all-ui
       - name: 验证生产镜像入口与静态资源
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         run: |
           docker build -t verluma-api:ci .
           docker run --rm --network none verluma-api:ci node --input-type=module -e "await import('./apps/api/dist/migrate.js'); await import('./apps/api/dist/server.js'); await import('./apps/api/dist/worker.js')"
-          # module:exports
           docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --workdir /tmp verluma-api:ci sh -ec '
-            test "$(id -u)" != 0 && test -w /tmp && test -x "$EXCELIZE_BIN_PATH"
-            test -s "$VERLUMA_CSV_ASSET_DIR/csv-worker.mjs" && test -s "$VERLUMA_CSV_ASSET_DIR/csv.wasm"
+            test "$(id -u)" != 0 && test -w /tmp
             node --input-type=module -e "await import(\"/app/apps/api/dist/server.js\"); await import(\"/app/apps/api/dist/worker.js\")"
           '
+          # module:excelize
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --workdir /tmp verluma-api:ci node /app/apps/api/dist/excelize-check.js
+          # endmodule
+          # module:csv
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --workdir /tmp verluma-api:ci node /app/apps/api/dist/csv-check.js
           # endmodule
           # module:printing
           docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --workdir /tmp verluma-api:ci node /app/apps/api/dist/printing-check.js

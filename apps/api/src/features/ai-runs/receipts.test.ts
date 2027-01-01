@@ -975,34 +975,38 @@ async function chatDict(intent?: string) {
   return { draft, values, conversationId, source: turn.chatSource }
 }
 
-it.each(['取消原操作，不要再创建公告', '别创建了', '把标题换成乙', '新任务，请创建公告草稿'])(
-  '公告聊天先改口「%s」，原预填不得首次登记或写入',
-  async (text) => {
-    const { turn, conversationId } = await pageTurn('请预填新增公告，标题为甲', '/system/notices')
-    const { run, values, finish } = await noticeTask(turn.chatSource)
-    const operationId = z.uuid().parse(run.operationId)
-    await pageTurn(text, '/system/notices', conversationId)
-    const before = await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))
-    expect.soft(await finish({ type: 'submitting', operationId, values })).toMatchObject({
-      status: 409,
-      data: { code: 'CONFLICT' },
-    })
-    expect
-      .soft((await rpc('notices/create', { ...values, operationId, runId: run.runId })).status)
-      .toBe(409)
-    expect.soft((await rpc('notices/create', { ...values, operationId })).status).toBe(409)
-    expect.soft(await db.$count(notices, eq(notices.title, values.title))).toBe(0)
-    expect.soft(await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))).toBe(before)
-    const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, run.runId))
-    expect(row).toMatchObject({
-      version: 1,
-      state: { result: 'waiting', chatSource: { conversationId } },
-    })
-    expect(run).not.toHaveProperty('chatSource')
-  },
-)
+it.each([
+  '取消原操作，不要再创建公告',
+  '别创建了',
+  '算了，只讲方法',
+  'Never mind, just explain how to create a draft.',
+  '把标题换成乙',
+  '新任务，请创建公告草稿',
+])('公告聊天先改口「%s」，原预填不得首次登记或写入', async (text) => {
+  const { turn, conversationId } = await pageTurn('请预填新增公告，标题为甲', '/system/notices')
+  const { run, values, finish } = await noticeTask(turn.chatSource)
+  const operationId = z.uuid().parse(run.operationId)
+  await pageTurn(text, '/system/notices', conversationId)
+  const before = await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))
+  expect.soft(await finish({ type: 'submitting', operationId, values })).toMatchObject({
+    status: 409,
+    data: { code: 'CONFLICT' },
+  })
+  expect
+    .soft((await rpc('notices/create', { ...values, operationId, runId: run.runId })).status)
+    .toBe(409)
+  expect.soft((await rpc('notices/create', { ...values, operationId })).status).toBe(409)
+  expect.soft(await db.$count(notices, eq(notices.title, values.title))).toBe(0)
+  expect.soft(await db.$count(auditLogs, eq(auditLogs.action, 'notice:create'))).toBe(before)
+  const [row] = await db.select().from(aiRuns).where(eq(aiRuns.id, run.runId))
+  expect(row).toMatchObject({
+    version: 1,
+    state: { result: 'waiting', chatSource: { conversationId } },
+  })
+  expect(run).not.toHaveProperty('chatSource')
+})
 
-it.each(['取消原操作，不要再创建字典', '把编码改成 delivery_status'])(
+it.each(['取消原操作，不要再创建字典', '算了，只讲方法', '把编码改成 delivery_status'])(
   '字典聊天先说“%s”，旧页面不能首次登记，不能改走无任务号的兼容新增',
   async (text) => {
     const { conversationId, draft, values } = await chatDict()

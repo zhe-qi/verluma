@@ -11,10 +11,12 @@ import {
   ContextAssessmentSchema,
   ContextEvidenceOpenSchema,
   ContextOpenInputSchema,
+  ContextReaderCatalogSchema,
   type ContextEntry,
 } from '@verluma/contract'
 
 import { Assessment } from './assessment'
+import { ReaderCatalog } from './reader-catalog'
 import { SourceLocation } from './source-location'
 
 const locator = ContextOpenInputSchema.extend({
@@ -27,6 +29,10 @@ const native = ContextEvidenceOpenSchema.extend({
   revision: z.string().min(1).max(256),
 })
 const sourceLocator = z.union([locator, native])
+const catalog = z.strictObject({
+  catalog: ContextReaderCatalogSchema.shape.cursor,
+  empty: z.boolean(),
+})
 const answer = z.object({
   sources: z.array(sourceLocator).max(3),
   inventory: ContextAssessmentSchema.shape.inventory,
@@ -42,6 +48,9 @@ const answer = z.object({
 
 // 只允许当轮保留定位信息。所有摘录都从当前有权打开的原版本读取。
 export function documentLocators(result: unknown) {
+  if (result && typeof result === 'object' && 'catalog' in result) {
+    return catalog.safeParse(result).data ?? null
+  }
   return answer.safeParse(result).data ?? null
 }
 
@@ -142,6 +151,9 @@ export function DocumentAnswer({ result }: { result: unknown }) {
   if (!parsed) {
     return <p role="status">{m.context_engine_unavailable()}</p>
   }
+  if ('catalog' in parsed) {
+    return parsed.empty ? null : <ReaderCatalog key={parsed.catalog} cursor={parsed.catalog} />
+  }
   if (parsed.review && parsed.inventory) {
     return (
       <div className="space-y-2">
@@ -158,7 +170,7 @@ function LiveAnswer({ locators }: { locators: string }) {
   const [detail, setDetail] = useState<Quote | null>(null)
   const pending = useRef<AbortController | null>(null)
   useEffect(() => {
-    const current = documentLocators(JSON.parse(locators))
+    const current = answer.safeParse(JSON.parse(locators)).data
     if (!current?.sources.length) {
       return
     }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
@@ -29,9 +30,10 @@ const (
 )
 
 const (
-	controlLimit = 64 << 10
-	frameLimit   = 64 << 20
-	safeInteger  = 1<<53 - 1
+	protocolVersion = 3
+	controlLimit    = 64 << 10
+	frameLimit      = 64 << 20
+	safeInteger     = 1<<53 - 1
 )
 
 var order = binary.LittleEndian
@@ -77,7 +79,7 @@ func (r *request) valid(op string) bool {
 			return false
 		}
 	}
-	if r.Op != op || r.Version != 2 ||
+	if r.Op != op || r.Version != protocolVersion ||
 		l.Rows <= 0 || l.Rows > excelize.TotalRows ||
 		l.Columns <= 0 || l.Columns > excelize.MaxColumns ||
 		l.Sheets <= 0 || l.Sheets > 1024 ||
@@ -97,7 +99,7 @@ func (r *request) valid(op string) bool {
 			}
 		}
 		return r.Values == "" || r.Values == "raw" || r.Values == "display"
-	case "inspect", "write":
+	case "inspect", "write", "structured", "check":
 		return r.Values == "" && r.Sheets == nil
 	}
 	return false
@@ -149,6 +151,7 @@ type session struct {
 	cells    int64
 	sequence int
 	target   int
+	metadata *workbookMetadata
 }
 
 func (s *session) receive(max int) (byte, []byte, error) {
@@ -168,6 +171,12 @@ func (s *session) receive(max int) (byte, []byte, error) {
 }
 
 func (s *session) send(kind byte, data []byte, max int) error {
+	if s.Op == "structured" && (kind == rows || kind == info) {
+		if int64(len(data)) > s.Limits.Output {
+			return exceeded
+		}
+		s.Limits.Output -= int64(len(data))
+	}
 	if len(data)+1 > max {
 		return exceeded
 	}
@@ -206,7 +215,7 @@ func decode(data []byte, value any) error {
 }
 
 func (s *session) handle(args []string) error {
-	if len(args) != 2 || args[1] != "2" {
+	if len(args) != 2 || args[1] != strconv.Itoa(protocolVersion) {
 		return protocolError
 	}
 	kind, data, err := s.receive(controlLimit)
@@ -215,6 +224,9 @@ func (s *session) handle(args []string) error {
 	}
 	if err := s.jsonFrame(ready, s.handshake, controlLimit); err != nil {
 		return err
+	}
+	if s.Op == "check" {
+		return nil
 	}
 	if s.Op == "write" {
 		return s.write()

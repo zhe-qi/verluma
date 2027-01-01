@@ -3,7 +3,12 @@ import {
   useDepartmentOptions,
   installed as departmentsInstalled,
 } from '@/app/modules/departments.gen'
-import { batchImportAction, UserExportButton, UserTransferDialogs } from '@/app/modules/exports.gen'
+import {
+  batchImportAction,
+  useImportDisabledReason,
+  UserExportButton,
+  UserTransferDialogs,
+} from '@/app/modules/exports.gen'
 import { Can, canUseOptionalAction, evaluateUserPermission } from '@/components/can'
 import { DataTable } from '@/components/data-table'
 import { ListFilterSelect } from '@/components/list-filter-select'
@@ -195,6 +200,7 @@ function UsersList({ userId }: { readonly userId: string }) {
     initialView?.display,
   )
   const searchInput = useRef<HTMLInputElement>(null)
+  const importDisabledReason = useImportDisabledReason()
   const [importing, setImporting] = useState(false)
   const [exportSelection, setExportSelection] = useState<UsersExportSelection | null>(null)
   const { status } = filters
@@ -764,7 +770,9 @@ function UsersList({ userId }: { readonly userId: string }) {
               allLabel={m.users_all_status()}
             />
           ),
-          secondaryAction: canWrite ? batchImportAction(() => setImporting(true)) : undefined,
+          secondaryAction: canWrite
+            ? batchImportAction(() => setImporting(true), importDisabledReason)
+            : undefined,
         }}
         actions={
           <>

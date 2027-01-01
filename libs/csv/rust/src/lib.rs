@@ -212,7 +212,7 @@ thread_local! {
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn version() -> u32 {
-    2
+    3
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
@@ -242,8 +242,11 @@ pub extern "C" fn start(
             return Reason::Protocol as u32;
         }
         let codec = match mode {
-            0 => Codec::Read(read::Reader::new(limits)),
+            0 => Codec::Read(read::Reader::new(limits, false)),
             1 => Codec::Write(write::Writer::new(limits)),
+            2 if limits.frame - limits.record >= 24 + 4 * limits.columns as usize => {
+                Codec::Read(read::Reader::new(limits, true))
+            }
             _ => return Reason::Protocol as u32,
         };
         *instance = Instance {

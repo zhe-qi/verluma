@@ -25,6 +25,8 @@ Read the relevant reference document before performing any Hatchet CLI task:
 - **Debugging a failed or stuck run** → `references/debug-run.md`
 - **Replaying a run with the same or new input** → `references/replay-run.md`
 
+项目工作流和 SDK 文档见 [Hatchet 文档索引](agents-entry.md)。真实联调按[测试指南](../../../docs/testing.md)选择独立测试实例。
+
 ## Key conventions
 
 - For local development, prefer embedded mode: no token, account, or server needed (`references/local-dev-embedded.md`).

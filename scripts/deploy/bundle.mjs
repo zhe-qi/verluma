@@ -231,8 +231,10 @@ export function copyDeploymentFiles(dir, selection) {
     // module:printing
     'libs/typst/LICENSES.md',
     // endmodule
-    // module:exports
+    // module:excelize
     'libs/excelize/LICENSES.md',
+    // endmodule
+    // module:csv
     'libs/csv/LICENSES.md',
     // endmodule
     'scripts/deploy/manage.mjs',

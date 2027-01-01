@@ -14,6 +14,12 @@ export default defineConfig({
       // module:printing
       'printing-check': 'src/features/printing/templates/check.ts',
       // endmodule
+      // module:csv
+      'csv-check': 'dev/csv-check.ts',
+      // endmodule
+      // module:excelize
+      'excelize-check': '../../libs/excelize/scripts/check.mjs',
+      // endmodule
       seed: '../../libs/db/src/seed.ts',
     },
     outDir: 'dist',
@@ -47,7 +53,7 @@ export default defineConfig({
       // module:printing
       { from: 'src/features/printing/templates/*.typ', to: 'dist/printing' },
       // endmodule
-      // module:exports
+      // module:csv
       { from: '../../libs/csv/dist/csv-worker.mjs', to: 'dist/csv' },
       { from: '../../libs/csv/dist/csv.wasm', to: 'dist/csv' },
       // endmodule

@@ -25,6 +25,7 @@ import { StepContextProvider } from '#shared/context-provider'
 import { CreationReview } from '#shared/creation-binding'
 import { reauthorizeLockedActor } from '#shared/principal-loader'
 import { CurrentRequestContext } from '#shared/request-context'
+import { historicalCsv } from '#testing/context-engine/csv-fixture'
 import { identity, publishedHarness, roles } from '#testing/context-engine/published-harness'
 import { createPgliteTestHarness } from '#testing/pglite-harness'
 import { createHatchetStub } from '#testing/stubs/hatchet.stub'
@@ -804,7 +805,9 @@ it('原件、分片、受众、管理范围及重建回滚使用真实迁移并�
         format: 'csv' as const,
         base64: csv.toString('base64'),
       }
-      const first = yield* as(upload(input))
+      expect((yield* list()).formats).toEqual(['txt', 'md'])
+      expect((yield* Effect.flip(as(upload(input)))).code).toBe('UNPROCESSABLE_ENTITY')
+      const first = yield* as(upload(input).pipe(historicalCsv(2, [1, 1, 1])))
       expect((yield* as(upload(input))).created).toBe(false)
       const sameFile = {
         title: input.title,
@@ -909,7 +912,10 @@ it('原件、分片、受众、管理范围及重建回滚使用真实迁移并�
       }
       expect((yield* Effect.flip(as(upload(staged)))).code).toBe('UNPROCESSABLE_ENTITY')
       expect((yield* Effect.flip(other.as(stageFile(part)))).code).toBe('DATA_SCOPE_DENIED')
-      yield* as(stageFile({ ...part, base64: csv.toString('base64') }))
+      expect(
+        (yield* Effect.flip(as(stageFile({ ...part, base64: csv.toString('base64') })))).code,
+      ).toBe('VALIDATION_ERROR')
+      yield* as(stageFile({ ...part, base64: Buffer.alloc(size).toString('base64') }))
       expect((yield* Effect.flip(as(upload(staged)))).code).toBe('UNPROCESSABLE_ENTITY')
       yield* as(stageFile(part))
       const next = yield* as(upload(staged))
@@ -1149,7 +1155,7 @@ it('汇总清单使用已发布的整行表格，核算留存筛选条件和分�
             format: 'csv',
             requestKey: randomUUID(),
             base64: Buffer.from('区域,备注,费用（元）\r\n' + rows).toString('base64'),
-          }),
+          }).pipe(historicalCsv(3, rows.includes('另附明细') ? [1, 2, 1] : [1, 1])),
         )
         expect(yield* executeContextBuild({ ...space!, buildId: receipt.buildId })).toEqual({
           status: 'published',

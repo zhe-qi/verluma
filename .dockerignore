@@ -39,8 +39,10 @@ libs/typst/offline/**
 output/pdf/
 # endmodule
 
-# module:exports
+# module:excelize
 libs/excelize/bin/
+# endmodule
+# module:csv
 libs/csv/dist/
 libs/csv/**/target/
 libs/csv/experiment/

@@ -299,14 +299,18 @@ VERLUMA_CONFIG_FILE=/certificates/verluma.json
 
 | 旧变量 | JSON 字段 | 值 |
 | --- | --- | --- |
-| `CONTEXT_PARSER` | `context.parser` | 解析器对象，包含 Python、脚本路径和超时 |
 | `CONTEXT_EXTRACTOR` | `context.extractor` | 外部提取配置，包含账本、费用上限和超时 |
 | `CONTEXT_SILICONFLOW` | `context.siliconflow` | 外部检索服务配置，费用上限使用十进制字符串 |
 | `CONTEXT_RETRIEVAL` | `context.retrieval` | 检索程序、索引目录、组装方式及可选向量配置 |
 | `EXTERNAL_CLIENTS` | `external.clients` | 客户端数组，登记和运行时使用同一份清单 |
 | `VERLUMA_TRANSFER_BUDGET` | `transfers.budget` | 字节数、并发、内存、超时和任务配额组成的对象 |
 
-这六项直接写 JSON 对象或数组，不需要把内容转义成字符串。上下文引擎的本地程序安装、目录权限与费用示例见仓库 `apps/api/src/features/context-engine/README.md`。
+这五项直接写 JSON 对象或数组，不需要把内容转义成字符串。上下文引擎的本地程序安装、目录权限与费用示例见仓库 `apps/api/src/features/context-engine/README.md`。
+
+旧 `CONTEXT_PARSER` 和 `context.parser` 已停用，不再启动解析脚本。下列新选项直接设置环境变量，密钥也可使用对应的 `_FILE`。默认不接入任何外部服务。
+
+- Docling 使用 `CONTEXT_DOCLING_URL`、`CONTEXT_DOCLING_VERSION`、`CONTEXT_DOCLING_FORMATS` 和可选的 `CONTEXT_DOCLING_KEY`。仅填写独立部署并经实测的格式，逗号分隔。超时和并发使用 `CONTEXT_DOCLING_TIMEOUT_MS`、`CONTEXT_DOCLING_CONCURRENCY`，默认 15000 毫秒和 1。
+- 仅 AI 与上下文模块同时安装时提供个人偏好。保持 `CONTEXT_HINDSIGHT_MODE=disabled`，直到完成自托管服务的隔离、模型费用和数据范围检查。启用需配置 `remote`、`CONTEXT_HINDSIGHT_URL`、`CONTEXT_HINDSIGHT_KEY` 和 `CONTEXT_HINDSIGHT_APPROVED=true`。只有 `CONTEXT_HINDSIGHT_MODEL_POLICIES` 列出的模型外发策略可以接收偏好，留空禁止注入。
 
 ### 升级后可移除的设置
 

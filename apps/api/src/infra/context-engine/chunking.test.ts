@@ -3,6 +3,7 @@ import { hash } from 'node:crypto'
 import * as fc from 'fast-check'
 import { expect, it } from 'vitest'
 
+import { csvMap } from '#testing/context-engine/csv-fixture'
 import type { ContextSourceMap } from '@verluma/contract'
 
 import {
@@ -568,15 +569,19 @@ it('层级标题兼容 BOM 和下划线，子节携带上层明确范围，后�
   expect(parts.map(({ chunk }) => chunk.content).join('')).toBe(body)
 })
 
-it('大表后半段仍绑定表头和末尾备注，跨行表格记录不被父块切断', async () => {
+it('大表后半段仍绑定表头和末尾备注，跨行表格记录不被父块切断', () => {
   const rows = [
     '物品,说明,数量（件）',
     ...Array.from({ length: 750 }, (_, i) => i + ',"测试\n续行",2'),
     '注：已扣除退货',
   ]
   const body = rows.join('\n')
-  const parsed = await parseContextFile('csv', Buffer.from(body), new AbortController().signal)
-  const parts = fileSections('库存', body, parsed.sourceMap)
+  const map = csvMap(
+    3,
+    rows.map((row) => row.split('\n').length),
+  )
+  Object.assign(map.regions.at(-1)!, { role: 'footnote', reviewRequired: true, endColumn: 1 })
+  const parts = fileSections('库存', body, map)
   expect(parts.map((p) => p.chunk.content).join('')).toBe(body)
   const middle = parts[Math.floor(parts.length / 2)]!.unit
   expect(middle.exceptions).toMatchObject([
@@ -621,10 +626,9 @@ it('合并表题、真实列头和附注随长工作表的远端数据复读', (
   ])
 })
 
-it('单个逻辑记录长于父块时采用一个证据单元和多条检索片段', async () => {
+it('单个逻辑记录长于父块时采用一个证据单元和多条检索片段', () => {
   const body = '甲,"' + '条款😀'.repeat(800) + '\n补充",1'
-  const parsed = await parseContextFile('csv', Buffer.from(body), new AbortController().signal)
-  const parts = fileSections('说明', body, parsed.sourceMap)
+  const parts = fileSections('说明', body, csvMap(3, [2]))
   expect(parts.length).toBeGreaterThan(1)
   expect(new Set(parts.map((p) => p.unit)).size).toBe(1)
   expect(parts[0]!.unit.anchor.end_line).toBe(2)

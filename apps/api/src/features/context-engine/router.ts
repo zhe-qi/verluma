@@ -9,6 +9,7 @@ import {
   upload,
   rebuild,
   catalog,
+  readerCatalog,
   versions,
   setAudience,
   assess,
@@ -28,6 +29,11 @@ const admin = implement(adminContract.contextEngine)
   .use(requireAuthMiddleware)
 
 export const adminRouter = {
+  readerCatalog: admin.readerCatalog.handler(
+    handlerGen(function* ({ input }) {
+      return yield* readerCatalog(input)
+    }),
+  ),
   readEvidence: admin.readEvidence.handler(
     handlerGen(function* ({ input }) {
       return yield* readEvidence(input)

@@ -6,15 +6,18 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  checkExcelize,
   ExcelizeError,
   type ExcelizeLimits,
   inspectWorkbook,
   readRows,
+  readStructuredRows,
   writeRows,
   type WriteSheet,
 } from './index.ts'
 import { frames, tag } from './protocol.ts'
 import { rowDecoder } from './streams.ts'
+import { structuredBatches } from './structured.ts'
 
 const limits: ExcelizeLimits = {
   maxInputBytes: 16 << 20,
@@ -81,6 +84,40 @@ afterEach(() => {
 })
 
 describe('真实工作簿', () => {
+  it('结构化读取保留物理行列、类型与格式，公式前缀文本仍是文本', async () => {
+    const file = await workbook()
+    const batches = await Array.fromAsync(readStructuredRows(source(file), options))
+    expect(batches[0]?.sheet).toMatchObject({ name: '明细', width: 2, visible: true })
+    expect(batches.flatMap((b) => b.rows).map((row) => row.line)).toEqual([1, 2, 3, 4, 5])
+    expect(batches.flatMap((b) => b.rows)[1]?.cells[1]).toMatchObject({
+      column: 2,
+      type: 'inlineStr',
+      value: '=1+1',
+      formatId: 49,
+      formula: false,
+    })
+    await checkExcelize(options.signal)
+  })
+
+  it('结构化读取取消时回收等待确认的进程，协议检查也响应取消与缺件', async () => {
+    const file = await workbook()
+    const controller = new AbortController()
+    const reader = readStructuredRows(source(file), { ...options, signal: controller.signal })
+    expect((await reader.next()).done).toBe(false)
+    controller.abort()
+    await expect(reader.next()).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(checkExcelize(controller.signal)).rejects.toMatchObject({ code: 'CANCELLED' })
+    await expect(checkExcelize(options.signal)).resolves.toBeUndefined()
+    await expect(
+      readStructuredRows(source(file), {
+        ...options,
+        limits: { ...limits, maxOutputBytes: 1 },
+      }).next(),
+    ).rejects.toMatchObject({ code: 'LIMIT_EXCEEDED' })
+    vi.stubEnv('EXCELIZE_BIN_PATH', './missing')
+    await expect(checkExcelize(options.signal)).rejects.toMatchObject({ code: 'BINARY_MISSING' })
+  })
+
   it('首表仅表头，按名称和索引指定顺序，保留空字段、公式前缀与物理行号', async () => {
     const file = await workbook([{ ...sheet, name: '空模板', rows: [] }, sheet])
     const inspected = await inspectWorkbook(
@@ -131,7 +168,7 @@ describe('真实工作簿', () => {
     expect(result.flatMap((b) => b.rows.map((r) => r.fields))).toEqual([['自动', '显式'], ...rows])
   })
 
-  it('未选中的第二表也计入预检，两个入口都在首批返回前拒绝', async () => {
+  it('未选中的第二表也计入预检，三个入口都在首批返回前拒绝', async () => {
     const file = await workbook([
       { ...sheet, rows: [] },
       { ...sheet, name: '附表' },
@@ -140,6 +177,7 @@ describe('真实工作簿', () => {
     const expected = { code: 'LIMIT_EXCEEDED', reason: 'WORKBOOK_CELLS' }
     await expect(inspectWorkbook(source(file), settings)).rejects.toMatchObject(expected)
     await expect(readRows(source(file), settings).next()).rejects.toMatchObject(expected)
+    await expect(readStructuredRows(source(file), settings).next()).rejects.toMatchObject(expected)
   })
 
   it('超目标单行独占一批，32767 个 UTF-16 单元和 253 个换行可回读', async () => {
@@ -244,6 +282,53 @@ describe('真实工作簿', () => {
 })
 
 describe('帧验证', () => {
+  const cell = {
+    column: 1,
+    type: 'n',
+    visible: true,
+    formula: false,
+    value: '1',
+    formatId: 0,
+    format: '',
+  }
+  it.each([
+    ['公式夹带缓存', [{ ...cell, formula: true }]],
+    ['隐藏列夹带原值', [{ ...cell, visible: false }]],
+    ['列重复', [cell, cell]],
+    ['列越界', [{ ...cell, column: 3 }]],
+    ['未知类型', [{ ...cell, type: 'unknown' }]],
+    ['自定义格式缺失', [{ ...cell, formatId: 164 }]],
+  ])('结构化行拒绝%s', async (_, cells) => {
+    const first = {
+      type: tag.info,
+      body: Buffer.from(
+        JSON.stringify({
+          index: 0,
+          name: '表',
+          visible: true,
+          sheetCount: 1,
+          rowCount: 1,
+          width: 2,
+          date1904: false,
+          reviewRequired: false,
+          merges: [],
+        }),
+      ),
+    }
+    const body = Buffer.concat([
+      Buffer.of(1, 0, 0, 0),
+      Buffer.from(JSON.stringify([{ line: 1, visible: true, cells }])),
+    ])
+    const session = {
+      send: vi.fn<() => Promise<void>>(),
+      receive: async () => ({ type: tag.rows, body }),
+    }
+    await expect(
+      structuredBatches(session, first, limits, options.batch).next(),
+    ).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' })
+    expect(session.send).not.toHaveBeenCalled()
+  })
+
   it('每个分割位置均能处理半帧和粘包', async () => {
     const a = Buffer.from('👋中文')
     const bytes = Buffer.concat([binaryFrame(tag.rows, a), binaryFrame(tag.ack)])
@@ -414,6 +499,7 @@ describe('资源回收', () => {
 describe('独立进程的协议失败', () => {
   it.each([
     ['拒绝不执行预检的旧程序', 'send(2,{...hello,version:1})', 'PROTOCOL_ERROR'],
+    ['拒绝只支持普通行的旧程序', 'send(2,{...hello,version:2})', 'PROTOCOL_ERROR'],
     ['进程异常退出', 'process.exit(3)', 'PROCESS_CRASHED'],
     ['标准错误超限', 'process.stderr.write(Buffer.alloc(65537))', 'PROCESS_CRASHED'],
     ['截断', 'process.stdout.write(Buffer.of(4,0,0,0,5));process.exit(0)', 'PROTOCOL_ERROR'],
@@ -470,12 +556,13 @@ process.stdin.resume()`,
       )
       vi.stubEnv('VERLUMA_TEST_CREDENTIAL', '不允许传给子进程')
       vi.stubEnv('EXCELIZE_BIN_PATH', file)
-      await expect(
-        inspectWorkbook(source(Buffer.of(1)), {
-          ...options,
-          limits: { ...limits, timeoutMs: 1000 },
-        }),
-      ).rejects.toMatchObject({ code })
+      const request = behavior.includes('version:2')
+        ? checkExcelize(options.signal)
+        : inspectWorkbook(source(Buffer.of(1)), {
+            ...options,
+            limits: { ...limits, timeoutMs: 1000 },
+          })
+      await expect(request).rejects.toMatchObject({ code })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

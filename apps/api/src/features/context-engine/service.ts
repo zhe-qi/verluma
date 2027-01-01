@@ -63,11 +63,18 @@ import {
   IsoDateTimeSchema,
   ContextRequestSchema,
   ContextOpenInputSchema,
+  ContextReaderCatalogInputSchema,
+  ContextFileFormatSchema,
+  ContextFilePartSchema,
+  ContextUploadSchema,
   UuidSchema,
+  contextReaderPageSize,
   contextPartBytes,
   contextPartsUnavailable,
   type ContextCatalog,
   type ContextCatalogInput,
+  type ContextReaderCatalog,
+  type ContextReaderCatalogInput,
   type ContextAudience,
   type ContextAudiences,
   type ContextVersionsInput,
@@ -371,6 +378,9 @@ const partKey = (
   'context:upload:' +
   digest([who, input.documentId, input.requestKey, input.sha256, input.size, index])
 export const stageFile = Effect.fn('context-engine.stageFile')(function* (input: ContextFilePart) {
+  if (!ContextFilePartSchema.safeParse(input).success) {
+    return yield* appError('VALIDATION_ERROR')
+  }
   const access = yield* withRequest('context:write', () => manageDocument(input.documentId))
   if (!access.enabled) {
     return yield* unavailable()
@@ -390,6 +400,9 @@ export const stageFile = Effect.fn('context-engine.stageFile')(function* (input:
 })
 
 export const upload = Effect.fn('context-engine.upload')(function* (input: ContextUpload) {
+  if (!ContextUploadSchema.safeParse(input).success) {
+    return yield* appError('VALIDATION_ERROR')
+  }
   const { documentId, requestKey, title, format, validFrom, validTo } = input
   const direct = 'base64' in input ? Buffer.from(input.base64, 'base64') : undefined
   const request = submission(input, [
@@ -401,7 +414,7 @@ export const upload = Effect.fn('context-engine.upload')(function* (input: Conte
     validFrom,
     validTo,
   ])
-  // 解析可能启动受限的本机进程。权限前置，进程执行时不占用事务，落库前再核验。
+  // 先核对权限，解析与外部服务探测都在事务外，落库前再核验。
   const { previous, parser } = yield* withRequest('context:write', (_, runtime) =>
     checkSubmission(sourceRepo(runtime.db), request).pipe(
       Effect.map(({ previous }) => ({ previous, parser: runtime.parser })),
@@ -474,9 +487,8 @@ export function catalog(input: ContextCatalogInput) {
         limit: scan,
       })
       const items = page.slice(0, scan)
-      const formats = new Set<ContextFileFormat>(['txt', 'md', 'csv', ...(parser?.formats ?? [])])
       if (!items[0]) {
-        return { formats: [...formats], rows: [] }
+        return { parser, rows: [] }
       }
       const reader = yield* optionalActor('context:read')
       yield* switchRole('reader')
@@ -496,18 +508,32 @@ export function catalog(input: ContextCatalogInput) {
             collectionName?.toLowerCase().includes(keyword))
         ) {
           if (rows.length === input.limit) {
-            return { formats: [...formats], rows, next: rows.at(-1)?.documentId }
+            return { parser, rows, next: rows.at(-1)?.documentId }
           }
           rows.push({ ...row, collectionId, collectionName })
         }
       }
       return {
-        formats: [...formats],
+        parser,
         rows,
         next: page.length > scan ? items.at(-1)?.documentId : undefined,
       }
     }),
-  ).pipe(Effect.withSpan('context-engine.catalog'))
+  ).pipe(
+    Effect.flatMap(({ parser, ...page }) =>
+      Effect.gen(function* () {
+        // 先结束授权读取事务，避免在网络探测期间占用数据库连接。
+        const available = parser?.refresh
+          ? yield* Effect.tryPromise((signal) => parser.refresh!(signal)).pipe(
+              Effect.catch(() => Effect.succeed([])),
+            )
+          : (parser?.formats ?? [])
+        const formats = [...new Set<ContextFileFormat>(['txt', 'md', ...available])]
+        return { ...page, formats }
+      }),
+    ),
+    Effect.withSpan('context-engine.catalog'),
+  )
 }
 
 type Access = Effect.Success<ReturnType<ReturnType<typeof catalogRepo>['access']>>[number]
@@ -718,7 +744,7 @@ const reference = z.tuple([
   z.int().nonnegative(),
   UuidSchema,
 ])
-function entry(unit: VerifiedUnit) {
+function encodeRef(unit: ChunkKey & { id: string }) {
   const key = [
     unit.workspace_id,
     unit.document_id,
@@ -728,7 +754,10 @@ function entry(unit: VerifiedUnit) {
     unit.ordinal,
     unit.id,
   ]
-  return projectEntry(unit, Buffer.from(JSON.stringify(key)).toString('base64url'))
+  return Buffer.from(JSON.stringify(key)).toString('base64url')
+}
+function entry(unit: VerifiedUnit) {
+  return projectEntry(unit, encodeRef(unit))
 }
 const readRequest = Effect.fnUntraced(function* <A, E, R>(
   requested: readonly string[] | undefined,
@@ -1931,6 +1960,124 @@ const snapshotOf = Effect.fnUntraced(function* (
     ...(!asOf && current.recheckAt && { recheckAt: current.recheckAt }),
   }
   return { frame, missing: current.missing }
+})
+
+function readerCategory(
+  format: ContextFileFormat,
+): ContextReaderCatalog['items'][number]['category'] {
+  switch (format) {
+    case 'txt':
+    case 'md':
+      return '文本'
+    case 'csv':
+    case 'xlsx':
+      return '表格'
+    case 'png':
+    case 'jpeg':
+      return '图片'
+    case 'pdf':
+    case 'docx':
+      return '文档'
+    case 'pptx':
+      return '演示文稿'
+  }
+}
+
+const readerPosition = z.strictObject({
+  generation: z.string().length(64),
+  after: UuidSchema.optional(),
+  next: UuidSchema,
+  expires: z.int().positive(),
+})
+
+export const readerCatalog = Effect.fn('context-engine.readerCatalog')(function* (
+  input: ContextReaderCatalogInput = {},
+) {
+  const parsed = ContextReaderCatalogInputSchema.safeParse(input)
+  if (!parsed.success) {
+    return yield* appError('VALIDATION_ERROR')
+  }
+  const store = yield* Effect.serviceOption(RedisService)
+  if (store._tag === 'None' || (yield* ContextBackend)) {
+    return yield* unavailable()
+  }
+  const session = owner(yield* CurrentRequestContext)
+  const key = (id: string) => 'context:reader:' + digest([session, id])
+  const cursor = parsed.data.cursor ?? randomUUID()
+  let position: z.infer<typeof readerPosition> | undefined
+  if (parsed.data.cursor) {
+    const raw = yield* store.value.get(key(cursor))
+    if (!raw) {
+      return yield* unavailable()
+    }
+    position = yield* Effect.try({
+      try: () => readerPosition.parse(JSON.parse(raw)),
+      catch: unavailable,
+    })
+    if (position.expires <= (yield* Clock.currentTimeMillis)) {
+      return yield* unavailable()
+    }
+  }
+  const request = { key: 'reader-catalog-v1' }
+  const { generation, rows } = yield* readRequest(
+    undefined,
+    Effect.fnUntraced(function* (repo, scope) {
+      const { frame, missing } = yield* snapshotOf(repo, scope, request)
+      if (missing || (position && position.generation !== frame.generation)) {
+        return yield* unavailable()
+      }
+      const rows = yield* repo.readerPage(scope, position?.after, contextReaderPageSize + 1)
+      return { generation: frame.generation, rows }
+    }),
+    'repeatable read',
+  )
+  const page = rows.slice(0, contextReaderPageSize)
+  const items: ContextReaderCatalog['items'] = []
+  for (const row of page) {
+    const format = ContextFileFormatSchema.safeParse(row.format ?? 'txt')
+    if (!format.success || !row.id || row.ordinal === null || row.title.length > 200) {
+      return yield* unavailable()
+    }
+    items.push({
+      title: row.title.replaceAll(/[\p{Cc}\p{Bidi_Control}]/gu, ' ').trim() || '未命名文档',
+      category: readerCategory(format.data),
+      ref: encodeRef({ ...row, id: row.id, ordinal: row.ordinal }),
+      revision: row.revision_id,
+    })
+  }
+  // 只暂存位置和代次。本页和后续页共用首屏到期时间，复读同页不写入标题或续期。
+  const now = yield* Clock.currentTimeMillis
+  if (!position) {
+    position = { generation, next: randomUUID(), expires: now + 600_000 }
+    yield* store.value.set(key(cursor), JSON.stringify(position), 600)
+  }
+  const { expires } = position
+  const nextCursor = rows.length > page.length ? position.next : undefined
+  if (nextCursor && now < expires) {
+    const after = page.at(-1)!.document_id
+    const saved = yield* store.value.getOrSetJson(
+      key(nextCursor),
+      readerPosition,
+      { ttlSeconds: Math.ceil((expires - now) / 1000) },
+      Effect.sync(() => ({ generation, after, next: randomUUID(), expires })),
+    )
+    if (saved?.after !== after || saved.generation !== generation || saved.expires !== expires) {
+      return yield* unavailable()
+    }
+  }
+  // 交付前另开读已提交事务，覆盖首次快照及暂存凭据期间的换版、撤权和有效期边界。
+  const { frame, missing } = yield* readRequest(undefined, (repo, scope) =>
+    snapshotOf(repo, scope, request),
+  )
+  if (
+    missing ||
+    frame.generation !== generation ||
+    (frame.recheckAt && Temporal.Instant.compare(frame.recheckAt, yield* currentInstant) <= 0) ||
+    (yield* Clock.currentTimeMillis) >= expires
+  ) {
+    return yield* unavailable()
+  }
+  return { cursor, items, ...(nextCursor && { nextCursor }) }
 })
 
 // 仅服务端保存。key 绑定实际检索，review 另绑定任务目标、核对主题和所选原文。

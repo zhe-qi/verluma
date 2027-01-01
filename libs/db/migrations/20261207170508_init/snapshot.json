@@ -2,7 +2,7 @@
   "type": "base",
   "version": "10",
   "dialect": "postgres",
-  "id": "840df878-a0ac-40c1-a933-97b91addcfe5",
+  "id": "73de08af-681d-4dc3-8d7d-373254ff10f0",
   "prevIds": [
     "00000000-0000-0000-0000-000000000000"
   ],
@@ -870,6 +870,46 @@
         "n|rel|public.verification",
         "n|type|public.verification",
         "n|rel|public.verification_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "memory_owners"
+      ],
+      "writes": [
+        "s|tbl|public.memory_owners",
+        "n|tbl|public.memory_owners",
+        "e|tbl|public.memory_owners",
+        "n|rel|public.memory_owners",
+        "n|type|public.memory_owners",
+        "n|rel|public.memory_owners_pkey",
+        "n|rel|public.memory_owners_bank_key"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "memory_sources"
+      ],
+      "writes": [
+        "s|tbl|public.memory_sources",
+        "n|tbl|public.memory_sources",
+        "e|tbl|public.memory_sources",
+        "n|rel|public.memory_sources",
+        "n|type|public.memory_sources",
+        "n|rel|public.memory_sources_pkey",
+        "n|rel|public.memory_sources_version"
       ],
       "reads": [
         "n|sch|public"
@@ -3254,6 +3294,47 @@
         "n|tbl|public.verification",
         "n|sch|public",
         "n|col|public.verification.expires_at"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memory_sources",
+        "memory_sources_current"
+      ],
+      "writes": [
+        "s|idx|public.memory_sources_current",
+        "n|idx|public.memory_sources_current",
+        "e|idx|public.memory_sources_current",
+        "n|rel|public.memory_sources_current"
+      ],
+      "reads": [
+        "n|tbl|public.memory_sources",
+        "n|sch|public",
+        "n|col|public.memory_sources.user_id"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "memory_sources",
+        "memory_sources_due"
+      ],
+      "writes": [
+        "s|idx|public.memory_sources_due",
+        "n|idx|public.memory_sources_due",
+        "e|idx|public.memory_sources_due",
+        "n|rel|public.memory_sources_due"
+      ],
+      "reads": [
+        "n|tbl|public.memory_sources",
+        "n|sch|public",
+        "n|col|public.memory_sources.next_attempt",
+        "n|col|public.memory_sources.document"
       ]
     },
     {
@@ -6394,6 +6475,52 @@
       "statementTarget": [
         "table",
         "public",
+        "memory_owners"
+      ],
+      "writes": [
+        "s|fk|public.memory_owners.memory_owners_user_id_user_id_fkey",
+        "n|fk|public.memory_owners.memory_owners_user_id_user_id_fkey",
+        "e|fk|public.memory_owners.memory_owners_user_id_user_id_fkey",
+        "n|con|public.memory_owners.memory_owners_user_id_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.memory_owners",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.memory_owners.user_id",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "memory_sources"
+      ],
+      "writes": [
+        "s|fk|public.memory_sources.memory_sources_user_id_memory_owners_user_id_fkey",
+        "n|fk|public.memory_sources.memory_sources_user_id_memory_owners_user_id_fkey",
+        "e|fk|public.memory_sources.memory_sources_user_id_memory_owners_user_id_fkey",
+        "n|con|public.memory_sources.memory_sources_user_id_memory_owners_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.memory_sources",
+        "n|sch|public",
+        "n|tbl|public.memory_owners",
+        "n|sch|public",
+        "n|col|public.memory_sources.user_id",
+        "n|col|public.memory_owners.user_id",
+        "e|uniqueness|public.memory_owners.user_id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
         "context_adoptions"
       ],
       "writes": [
@@ -8444,6 +8571,18 @@
     {
       "schema": "public",
       "name": "verification",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "memory_owners",
+      "isRlsEnabled": false,
+      "entityType": "tables"
+    },
+    {
+      "schema": "public",
+      "name": "memory_sources",
       "isRlsEnabled": false,
       "entityType": "tables"
     },
@@ -12112,6 +12251,201 @@
       "schema": "public",
       "table": "verification",
       "name": "updated_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "bank",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "0",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "enabled",
+      "type": "boolean",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "true",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "document",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "user_id",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "version",
+      "type": "integer",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "preference",
+      "type": "text",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "created_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "now()",
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "synced_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "revoked_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "cleaned_at",
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "claim",
+      "type": "uuid",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "entityType": "columns"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "next_attempt",
       "type": "timestamp with time zone",
       "typeSchema": null,
       "notNull": true,
@@ -21677,6 +22011,53 @@
     },
     {
       "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_current",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "user_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"revoked_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_due",
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "next_attempt",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "document",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": false,
+      "where": "\"cleaned_at\" IS NULL",
+      "with": "",
+      "method": "btree",
+      "entityType": "indexes"
+    },
+    {
+      "schema": "public",
       "table": "context_adoptions",
       "name": "context_adoptions_current_idx",
       "nameExplicit": true,
@@ -24987,6 +25368,40 @@
     },
     {
       "schema": "public",
+      "table": "memory_owners",
+      "name": "memory_owners_user_id_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "user",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_user_id_memory_owners_user_id_fkey",
+      "nameExplicit": false,
+      "columns": [
+        "user_id"
+      ],
+      "schemaTo": "public",
+      "tableTo": "memory_owners",
+      "columnsTo": [
+        "user_id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "RESTRICT",
+      "entityType": "fks"
+    },
+    {
+      "schema": "public",
       "table": "context_adoptions",
       "name": "context_adoptions_workspace_id_document_id_revision_id_fkey",
       "nameExplicit": true,
@@ -26927,6 +27342,26 @@
     },
     {
       "schema": "public",
+      "table": "memory_owners",
+      "name": "memory_owners_pkey",
+      "columns": [
+        "user_id"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_pkey",
+      "columns": [
+        "document"
+      ],
+      "nameExplicit": false,
+      "entityType": "pks"
+    },
+    {
+      "schema": "public",
       "table": "context_workspaces",
       "name": "context_workspaces_pkey",
       "columns": [
@@ -27419,6 +27854,18 @@
     },
     {
       "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_version",
+      "nameExplicit": true,
+      "columns": [
+        "user_id",
+        "version"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "context_builds",
       "name": "context_builds_workspace_id_document_id_actor_id_request_ke_key",
       "nameExplicit": true,
@@ -27678,6 +28125,17 @@
     },
     {
       "schema": "public",
+      "table": "memory_owners",
+      "name": "memory_owners_bank_key",
+      "nameExplicit": false,
+      "columns": [
+        "bank"
+      ],
+      "nullsNotDistinct": false,
+      "entityType": "uniques"
+    },
+    {
+      "schema": "public",
       "table": "state_sessions",
       "name": "state_sessions_token_key",
       "nameExplicit": false,
@@ -27808,6 +28266,20 @@
       "table": "user_roles",
       "name": "user_roles_source_ck",
       "value": "(\"source\" = 'manual' and \"source_id\" = 'manual' and \"expires_at\" is null)\n        or (\"source\" <> 'manual' and btrim(\"source\") <> ''\n          and btrim(\"source_id\") not in ('', 'manual')\n          and \"department_id\" is not null and \"expires_at\" is not null)",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "memory_owners",
+      "name": "memory_owner_version",
+      "value": "\"version\" >= 0",
+      "entityType": "checks"
+    },
+    {
+      "schema": "public",
+      "table": "memory_sources",
+      "name": "memory_sources_lifecycle",
+      "value": "\"version\" > 0 AND (\n    (\"revoked_at\" IS NULL AND \"cleaned_at\" IS NULL AND \"preference\" IS NOT NULL\n      AND \"preference\" IN ('table','list','examples','definition','checklist','summary'))\n    OR (\"revoked_at\" IS NOT NULL AND \"preference\" IS NULL))",
       "entityType": "checks"
     },
     {

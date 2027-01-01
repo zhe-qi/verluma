@@ -3,6 +3,7 @@ import { pickOrpcErrors } from '#core/errors'
 import { adminProcedure, contractRoute } from '#core/meta'
 
 import {
+  ImportFormatsOutputSchema,
   ConfirmImportInputSchema,
   DownloadImportTemplateInputSchema,
   DownloadImportTemplateOutputSchema,
@@ -25,6 +26,17 @@ const importCreateErrors = pickOrpcErrors([
 ])
 
 export const contract = {
+  formats: adminProcedure('import:create')
+    .meta(
+      contractRoute({
+        method: 'GET',
+        path: '/imports/formats',
+        summary: '查询当前可用的导入格式',
+        tags: ['数据导入'],
+      }),
+    )
+    .output(ImportFormatsOutputSchema),
+
   list: adminProcedure('import:read')
     .meta(
       contractRoute({

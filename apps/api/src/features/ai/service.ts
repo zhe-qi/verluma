@@ -22,6 +22,7 @@ import {
   projectAiCreateCard,
   Unmasked,
 } from '#shared/ai/field-projection'
+import { noMemory, PersonalMemory } from '#shared/ai/memory'
 import { redactSnapshotValues } from '#shared/ai/snapshot-projection'
 import { matchesWriteTarget, proposalScope } from '#shared/ai/task-target'
 import { publicProposal } from '#shared/ai/write-proposal'
@@ -32,6 +33,7 @@ import { resolveDataScope } from '#shared/data-scope/plan'
 import { appError, type AppError } from '#shared/errors'
 import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import {
+  type ChangeAiMemory,
   type RenameAiConversationInput,
   AiExecutionSnapshotSchema,
   AiScopeSnapshotSchema,
@@ -540,13 +542,15 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
     }
   }
   const checkExport = name === 'getExportStatus'
+  const bound = checkExport && turn.local === 'export' ? turn.exportTarget : undefined
   if (
     (checkNotice || checkExport) &&
-    (turn.suppliedIds.length !== 1 ||
-      (checkExport && !turn.checkExport) ||
-      statusRequestInput(turn.intent, name)?.id !== turn.suppliedIds[0] ||
+    ((checkExport && !turn.checkExport) ||
+      (!bound &&
+        (turn.suppliedIds.length !== 1 ||
+          statusRequestInput(turn.intent, name)?.id !== turn.suppliedIds[0])) ||
       z.object({ id: z.uuid() }).safeParse(plan.args).data?.id.toLowerCase() !==
-        turn.suppliedIds[0])
+        (bound ?? turn.suppliedIds[0]))
   ) {
     return yield* invalidChat(checkExport ? '请明确要核实的导出任务 ID' : '请明确要核实的公告 ID')
   }
@@ -640,7 +644,10 @@ export const executeAiReadTool = Effect.fn('ai.executeReadTool')(function* (
         card: currentToolCard(execution, snapshotJson.cardArgs, snapshotJson.cardResult),
         finalAnswer: checkNotice
           ? noticeStatusAnswer(modelOutput, turn.suppliedIds[0])
-          : tool.finalAnswer?.(modelOutput, modelArgs),
+          : tool.finalAnswer?.(
+              name === 'queryDocuments' ? snapshotJson.cardResult : modelOutput,
+              modelArgs,
+            ),
         modelArgs,
         modelOutput,
         redactHits,
@@ -1123,6 +1130,9 @@ export const prepareAiContinuation = Effect.fn('ai.prepareContinuation')(functio
     repeatedApproval: false,
     intent: '',
     chatSource: undefined,
+    local: undefined,
+    localReply: undefined,
+    exportTarget: undefined,
     checkDocuments: false,
     checkNotice: false,
     checkMenu: false,
@@ -1187,4 +1197,17 @@ export const cleanupExpiredAiConversations = Effect.fn('ai.cleanupRetention')(fu
     }
   }
   return { retentionDays, deletedCount }
+})
+
+export const getMemory = Effect.fn('ai.getMemory')(function* () {
+  const port = yield* PersonalMemory
+  return port ? yield* port.get : noMemory
+})
+
+export const changeMemory = Effect.fn('ai.changeMemory')(function* (input: ChangeAiMemory) {
+  const port = yield* PersonalMemory
+  if (!port) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '当前未安装个人记忆组件' })
+  }
+  return yield* port.change(input)
 })

@@ -74,7 +74,7 @@ export class WasmTask {
     const { limits, batch } = policy
     check(
       core.start(
-        mode === 'read' ? 0 : 1,
+        mode === 'write' ? 1 : policy.sourcePositions ? 2 : 0,
         limits.maxBytes,
         limits.maxRows ?? 0xffffffff,
         limits.maxColumns,

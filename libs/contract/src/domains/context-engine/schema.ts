@@ -39,6 +39,28 @@ const citationRef = z
 export const ContextOpenInputSchema = z.strictObject({ ref: citationRef })
 export type ContextOpenInput = z.infer<typeof ContextOpenInputSchema>
 
+export const ContextReaderCatalogInputSchema = z.strictObject({
+  cursor: UuidSchema.optional().meta({ description: '首屏省略，复读或翻页时沿用服务端凭据' }),
+})
+export type ContextReaderCatalogInput = z.infer<typeof ContextReaderCatalogInputSchema>
+
+export const contextReaderPageSize = 5
+export const ContextReaderCatalogSchema = z.strictObject({
+  cursor: UuidSchema.meta({ description: '本页凭据，限当前会话，首屏起十分钟内有效' }),
+  nextCursor: UuidSchema.optional(),
+  items: z
+    .array(
+      z.strictObject({
+        title: nonEmptyText.max(200),
+        category: z.enum(['文本', '表格', '图片', '演示文稿', '文档']),
+        ref: citationRef,
+        revision: UuidSchema,
+      }),
+    )
+    .max(contextReaderPageSize),
+})
+export type ContextReaderCatalog = z.infer<typeof ContextReaderCatalogSchema>
+
 const span = z
   .strictObject({
     kind: z.literal('span'),

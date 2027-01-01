@@ -1,4 +1,4 @@
-import { inArray, and, asc, desc, eq, gt, isNull, lt, or } from 'drizzle-orm'
+import { sql, inArray, and, asc, desc, eq, gt, isNull, lt, or } from 'drizzle-orm'
 import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
@@ -27,6 +27,26 @@ export const byRetryKeyRepo = Effect.fnUntraced(function* (key: string) {
   const [row] = yield* db.use((d) => d.select().from(proposals).where(eq(proposals.retryKey, key)))
   return row
 })
+export const embeddedExportsRepo = Effect.fnUntraced(function* (actorId: string, keys: string[]) {
+  if (!keys.length) {
+    return []
+  }
+  return yield* (yield* DbService).use((d) =>
+    d
+      .select()
+      .from(proposals)
+      .where(
+        and(
+          eq(proposals.actorId, actorId),
+          eq(proposals.source, 'embedded'),
+          inArray(proposals.retryKey, keys),
+          sql`${proposals.change}->>'kind' = 'export'`,
+        ),
+      )
+      .limit(2),
+  )
+})
+
 export const insertProposalRepo = Effect.fnUntraced(function* (
   input: typeof proposals.$inferInsert,
 ) {

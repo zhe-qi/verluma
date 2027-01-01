@@ -9,8 +9,8 @@ import { HatchetService, defineTaskDescriptor, isRetryableTaskFailure } from '#i
 import { IdempotencyService } from '#infra/idempotency.layer'
 import { InboxService } from '#infra/inbox.layer'
 import { recordWorkflowIntents } from '#infra/outbox'
-import { verifyStoredArtifact } from '#infra/spreadsheet'
 import { StorageService } from '#infra/storage.layer'
+import { requireTransferFormat, transferFormats } from '#infra/table-capabilities'
 import {
   requireTransferAdmission,
   transferPolicy,
@@ -18,6 +18,7 @@ import {
   runTransferStage,
   transferTimedOut,
 } from '#infra/transfer-policy'
+import { verifyStoredArtifact } from '#infra/transfer-sheet'
 import { lockApprovalBusinessActor, requiresApproval } from '#shared/approval-bindings'
 import { ApprovalWithdrawn } from '#shared/approval-withdrawn'
 import type { ProposalExports } from '#shared/controlled-export'
@@ -45,6 +46,7 @@ import {
   CreateUsersExportInputSchema,
   EXPORT_FILTER_SCHEMAS,
   EXPORT_JOB_READ_PERMISSION,
+  EXPORT_JOB_TYPES,
   type CreateExportJobInput,
   type CreateUsersExportInput,
   type ExportJob,
@@ -125,6 +127,21 @@ function assertExportOwnerAccess(actor: AuthenticatedUser, ownerId: string) {
   return appError('DATA_SCOPE_DENIED', { resource: '导出任务' })
 }
 
+export const listExportFormats = Effect.fn('exports.formats')(function* () {
+  const actor = yield* authorizeAction('export:read')
+  const allowed = yield* (yield* AuthzService).evaluateAllowedActions(
+    toAuthzPrincipalSlice(actor),
+    GLOBAL_RESOURCE,
+    [...new Set(Object.values(EXPORT_JOB_READ_PERMISSION))],
+  )
+  const canExport = EXPORT_JOB_TYPES.some(
+    (type) =>
+      allowed.includes(EXPORT_JOB_READ_PERMISSION[type]) &&
+      exportScope(actor, type).kind !== 'NONE',
+  )
+  return { formats: canExport ? [...(yield* transferFormats)] : [] }
+})
+
 export const listExportJobs = Effect.fn('exports.list')(function* (input: ListExportJobsInput) {
   const actor = yield* CurrentActor
   const { rows, total } = yield* listExportJobsRepo(input, {
@@ -178,6 +195,7 @@ const persistExportJob = Effect.fnUntraced(function* (input: {
 }) {
   // 普通界面、AI 写入、提案和 A2A 统一在创建记录前准入。
   yield* requireTransferAdmission
+  yield* requireTransferFormat(input.format)
   const db = yield* DbService
   const hatchet = yield* HatchetService
   const audit = yield* AuditService
@@ -240,6 +258,7 @@ const approvalSnapshot = Effect.fnUntraced(function* (id: string, actorId: strin
   if (authorizedExportScope(job, { kind: 'ALL' })?.kind !== 'ALL') {
     return yield* snapshotConflict()
   }
+  yield* requireTransferFormat(job.format)
   const policy = yield* verifyTransferPolicy('users', job.policy)
   return { job, policy, businessVersion: job.snapshotDigest }
 })
@@ -427,6 +446,32 @@ export const createExportJob = Effect.fn('exports.create')(function* (
 
 // 仅服务端写入已确认数据集的摘要，普通导出输入仍按原白名单解析。
 export const proposalExports: ProposalExports['Service'] = {
+  toolInputs: (allowed) =>
+    transferFormats.pipe(
+      Effect.map((formats) => {
+        const types = EXPORT_JOB_TYPES.filter((type) =>
+          allowed.has(EXPORT_JOB_READ_PERMISSION[type]),
+        )
+        if (
+          !formats.length ||
+          !types.length ||
+          !allowed.has('export:read') ||
+          !allowed.has('export:create')
+        ) {
+          return
+        }
+        const csv = formats.includes('csv')
+        const format = z.enum(formats)
+        return {
+          csv,
+          schema: CreateExportJobInputSchema.safeExtend({
+            jobType: z.enum(types),
+            format: csv ? format.default('csv') : format,
+          }),
+        }
+      }),
+    ),
+  requireCsv: requireTransferFormat('csv'),
   accept: Effect.fnUntraced(function* (diff) {
     const actor = yield* CurrentActor
     const job = yield* persistExportJob({
@@ -499,6 +544,16 @@ export const listA2aExportJobs = Effect.fn('exports.listA2a')(function* (
   return { items, nextCursor: page.nextCursor, total }
 })
 
+const claimAvailableExport = Effect.fnUntraced(function* (jobId: string, runId: string) {
+  const db = yield* DbService
+  // 缺件时回滚本次领取，巡检仍可在原截止时间前重新投递同一任务。
+  return yield* db.withTransaction(
+    claimExportJobAtomicRepo(jobId, runId).pipe(
+      Effect.tap((job) => (job ? requireTransferFormat(job.format) : Effect.void)),
+    ),
+  )
+})
+
 export const executeExportJob = Effect.fn('exports.executeJob')(
   (
     input: z.infer<typeof EXPORT_FILE_TASK_DESC.inputSchema>,
@@ -507,7 +562,7 @@ export const executeExportJob = Effect.fn('exports.executeJob')(
   ) =>
     withJobClaim(
       EXPORT_FILE_TASK_DESC.inputSchema.safeParse(input).success
-        ? claimExportJobAtomicRepo(input.exportJobId, runId)
+        ? claimAvailableExport(input.exportJobId, runId)
         : Effect.fail(appError('VALIDATION_ERROR')),
       (claimed, run) => runExportJobWithCleanup(claimed, run, hasRetryRemaining),
     ),
@@ -570,6 +625,7 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     run,
     deadline,
     Effect.gen(function* () {
+      yield* requireTransferFormat(claimed.format)
       const policy = yield* verifyTransferPolicy(claimed.jobType, claimed.policy)
       const authorize = Effect.fnUntraced(function* () {
         const principal = yield* lockApprovalBusinessActor(claimed.ownerId, 'export:create')
@@ -797,7 +853,8 @@ const runExportJobWithCleanup = Effect.fnUntraced(function* (
     claimed.deadlineAt.epochMilliseconds > (yield* Clock.currentTimeMillis) &&
     isAppErrorLike(failure) &&
     isRetryableTaskFailure(failure) &&
-    !interrupted
+    !interrupted &&
+    (yield* transferFormats).includes(claimed.format)
   ) {
     const pending = yield* finishFailedExportAttemptRepo(claimed.id, claimed.attemptId, {
       status: 'pending',
@@ -922,6 +979,10 @@ export const reconcileStaleExportJobs = Effect.fn('exports.reconcileStale')(func
                 : 'POLICY_CHANGED',
           )
           failedStuckCount++
+          return
+        }
+        if (!(yield* transferFormats).includes(job.format)) {
+          yield* noteExportInspectionRepo(job, now)
           return
         }
         if (job.status === 'running' && job.attemptId) {

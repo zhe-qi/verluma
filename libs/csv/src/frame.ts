@@ -86,7 +86,7 @@ export function encodeFrame(
 export function decodeFrame(
   input: Buffer,
   ordinal: number,
-  { limits, batch }: Policy,
+  { limits, batch, sourcePositions }: Policy,
   rows: number,
   target: number,
 ): CsvEvent {
@@ -107,7 +107,6 @@ export function decodeFrame(
     cells += width
     check(line > previousLine && cells <= limits.maxCells)
     check(width > 0 && width <= limits.maxColumns && offset + 4 * width <= input.length)
-    previousLine = line
     const fields: string[] = []
     for (let column = 0; column < width; column++) {
       check(offset + 4 <= input.length)
@@ -117,13 +116,29 @@ export function decodeFrame(
       fields.push(bytes === 0 ? '' : decodeField(input.subarray(offset, offset + bytes)))
       offset += bytes
     }
-    result.push({ ordinal: ordinal + record, line, fields })
+    const row: CsvRow = { ordinal: ordinal + record, line, fields }
+    previousLine = line
+    if (sourcePositions) {
+      check(offset + 12 <= input.length)
+      const lastLine = input.readUInt32LE(offset)
+      const fromByte = input.readUInt32LE(offset + 4)
+      const toByte = input.readUInt32LE(offset + 8)
+      check(lastLine >= line && fromByte <= toByte && toByte <= limits.maxBytes)
+      row.source = { firstLine: line, lastLine, fromByte, toByte }
+      previousLine = lastLine
+      offset += 12
+    }
+    result.push(row)
   }
   check(offset === input.length)
   if (ordinal === 0) {
     const header = result[0]
     check(header)
-    return { kind: 'header', fields: header.fields }
+    return {
+      kind: 'header',
+      fields: header.fields,
+      ...(header.source && { source: header.source }),
+    }
   }
   return { kind: 'rows', rows: result }
 }

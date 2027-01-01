@@ -69,7 +69,7 @@ export function isTransferSource(file: string) {
 
 export function isContextEngineSource(file: string) {
   return (
-    /^apps\/api\/src\/infra\/context-engine\/(?:Cargo\.(?:toml|lock)|[\w.-]+\.ts|(?:parser|embed)(?:_test)?\.py|(?:requirements|embeddings)\.(?:in|lock)|src\/lib\.rs)$/.test(
+    /^apps\/api\/src\/infra\/context-engine\/(?:Cargo\.(?:toml|lock)|[\w.-]+\.ts|embed(?:_test)?\.py|embeddings\.(?:in|lock)|src\/lib\.rs)$/.test(
       file,
     ) ||
     /^apps\/api\/src\/infra\/context-engine\/tantivy\/(?:Cargo\.(?:toml|lock)|src\/(?:main|disk|groups)\.rs)$/.test(
@@ -79,7 +79,10 @@ export function isContextEngineSource(file: string) {
 }
 
 export function isProjectFile(file: string) {
-  if (file.startsWith('apps/api/src/infra/context-engine/')) {
+  if (
+    file.startsWith('apps/api/src/infra/context-engine/') ||
+    file.startsWith('docs/context-engine/')
+  ) {
     return isContextEngineSource(file)
   }
   if (file.startsWith('libs/typst/')) {
@@ -114,6 +117,8 @@ export function isProjectFile(file: string) {
     return false
   }
   if (
+    file === 'apps/api/src/testing/context-engine/legacy-parser.ts' ||
+    file === 'apps/api/src/features/context-engine/parser.service.test.ts' ||
     file === 'libs/db/src/schema/legacy-sessions.ts' ||
     file === 'libs/db/src/schema/legacy-sessions.comments.ts' ||
     file.startsWith('libs/dev-console/') ||
