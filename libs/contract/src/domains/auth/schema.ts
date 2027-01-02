@@ -37,7 +37,7 @@ export const AuthUserSchema = z.object({
   email: EmailSchema.nullable().meta({ description: '联系邮箱（选填）' }),
   username: UsernameSchema.meta({ description: '登录用户名（全局唯一）' }),
   name: NonEmptyStringSchema.max(100).meta({ description: '用户显示名称' }),
-  avatarUrl: z.url().nullable().meta({ description: '头像地址' }),
+  image: z.url().nullable().meta({ description: '头像地址' }),
   status: RecordStatusSchema.meta({ description: '账号启停状态' }),
   mustChangePassword: z.boolean().meta({ description: '是否要求首次登录/重置后强制修改密码' }),
   twoFactorEnabled: z.boolean().meta({ description: '是否已开启两步验证（2FA）' }),

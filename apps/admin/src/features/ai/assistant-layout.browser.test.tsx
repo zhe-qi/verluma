@@ -51,7 +51,7 @@ test('停靠抽屉在六种布局切换时保留回复与输入，视口无溢�
         id: 'ai-layout-test',
         username: 'test',
         name: '测试用户',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['ai:use'],

@@ -119,7 +119,7 @@ test('旧稿中已不在候选列表的角色可以独立移除，保存时只�
         id: crypto.randomUUID(),
         name: '管理员',
         username: 'manager',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['role:read', 'notice:write'],

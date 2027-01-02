@@ -29,7 +29,7 @@ const user: AdminAuthProfile = {
   id: 'test-user',
   username: 'operator',
   name: '值班员',
-  avatarUrl: null,
+  image: null,
   departmentName: null,
   roles: [],
   permissions: ['user:read'],

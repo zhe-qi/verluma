@@ -119,7 +119,7 @@ function renderShell(children: ReactNode, mode: LayoutMode = 'sidebar-nav') {
         id: 'layout-browser-test',
         name: '测试用户',
         username: null,
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: [],

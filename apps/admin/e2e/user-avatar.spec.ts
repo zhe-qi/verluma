@@ -12,7 +12,7 @@ test('用户列表显示站内头像，读取被拒时回退到名字首字', as
       id,
       name,
       username: 'example' + index,
-      avatarUrl: '/api/avatars/' + id + '/' + crypto.randomUUID(),
+      image: '/api/avatars/' + id + '/' + crypto.randomUUID(),
       departmentId: null,
       isSuperAdmin: false,
       mustChangePassword: false,
@@ -29,7 +29,7 @@ test('用户列表显示站内头像，读取被拒时回退到名字首字', as
     }),
   )
   await page.route('**/api/avatars/**', (route) =>
-    route.request().url().endsWith(items[0]!.avatarUrl)
+    route.request().url().endsWith(items[0]!.image)
       ? route.fulfill({
           contentType: 'image/webp',
           body: Buffer.from(
@@ -40,6 +40,6 @@ test('用户列表显示站内头像，读取被拒时回退到名字首字', as
       : route.fulfill({ status: 404 }),
   )
   await page.goto('/system/users')
-  await expect(page.locator('img[src="' + items[0]!.avatarUrl + '"]')).toBeVisible()
+  await expect(page.locator('img[src="' + items[0]!.image + '"]')).toBeVisible()
   await expect(page.getByText('周', { exact: true })).toBeVisible()
 })

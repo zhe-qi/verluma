@@ -46,6 +46,18 @@ function source(overrides: Partial<AdminUserSource> = {}): AdminUserSource {
 }
 
 describe('users 纯函数核心', () => {
+  it('用户列表只返回本人有效头像的站内路径，外链和停用账号省略头像', () => {
+    const path = '/api/avatars/' + BASE_USER.id + '/' + MEMBER_ROLE_ID
+    const image = 'https://admin.example.com' + path
+    expect(toAdminUser(source({ user: { ...BASE_USER, image } })).image).toBe(path)
+    expect(
+      toAdminUser(source({ user: { ...BASE_USER, image: 'https://example.com/a.jpg' } })),
+    ).not.toHaveProperty('image')
+    expect(
+      toAdminUser(source({ user: { ...BASE_USER, image, status: 'disabled' } })),
+    ).not.toHaveProperty('image')
+  })
+
   it('toAdminUser 把 Temporal 转 ISO 字符串并按序摊平角色绑定', () => {
     expect(toAdminUser(source())).toEqual({
       id: BASE_USER.id,

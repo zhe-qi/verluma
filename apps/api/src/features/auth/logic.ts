@@ -38,22 +38,22 @@ export interface AuthMeActorSource {
   }>
 }
 
-const mapAuthUserBase = createRowMapper(AuthUserSchema.omit({ avatarUrl: true }), ['createdAt'])
+const mapAuthUserBase = createRowMapper(AuthUserSchema.omit({ image: true }), ['createdAt'])
 
 /**
  * 纯函数核心：用户本体读模型 → `AuthUser` 契约 DTO。
- * 统一处理 `avatarUrl` 与 `createdAt` 时间序列化，供 `auth.me` 与资料更新复用。
+ * 统一处理 `image` 与 `createdAt` 时间序列化，供 `auth.me` 与资料更新复用。
  */
 export function toAuthUser(user: AuthMeProfileSource['user'], origin?: string): AuthUser {
   // 不展示历史外链或第三方身份提供方写入的头像。
   const key = avatarKey(user.id, user.image)
-  const avatarUrl = key && origin ? new URL('/api/' + key, origin).href : null
-  return { ...mapAuthUserBase(user), avatarUrl }
+  const image = key && origin ? new URL('/api/' + key, origin).href : null
+  return { ...mapAuthUserBase(user), image }
 }
 
 /**
  * 纯函数核心：跨表聚合读模型 + 已认证主体 → `auth.me` 契约 DTO。
- * 统一处理 `avatarUrl`、`createdAt` 时间序列化、部门摘要、角色编码与最终生效权限点；
+ * 统一处理 `image`、`createdAt` 时间序列化、部门摘要、角色编码与最终生效权限点；
  * 当壳层传入 Cedar 求值结果 `evaluatedPermissions` 时直接以其为单一真理源。
  */
 export function toAuthMe(

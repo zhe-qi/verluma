@@ -45,7 +45,7 @@ test('只有导入读取权限时方向键留在唯一页签，不能进入导�
         id: crypto.randomUUID(),
         name: '导入人员',
         username: 'importer',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['import:read'],

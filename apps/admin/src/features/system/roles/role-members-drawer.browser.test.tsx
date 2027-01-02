@@ -57,7 +57,7 @@ test('角色成员全选仅移除账号级手动授权，部门角色不能在�
         id: crypto.randomUUID(),
         name: '管理员',
         username: 'admin',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['role:write', 'user:read', 'role:read'],

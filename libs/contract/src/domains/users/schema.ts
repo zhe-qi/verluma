@@ -39,7 +39,7 @@ export const AdminUserSchema = z.object({
   name: userFields.name,
   email: userFields.email,
   username: userFields.username,
-  avatarUrl: z
+  image: z
     .string()
     .startsWith('/api/avatars/')
     .optional()

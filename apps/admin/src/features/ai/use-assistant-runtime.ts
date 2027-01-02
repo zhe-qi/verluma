@@ -41,7 +41,6 @@ import {
   type AiSession,
 } from './chat-transport'
 import { getAiCommands } from './commands'
-import { useConversationList } from './conversation-history'
 import { captureDictRun } from './dict-run-bridge'
 import { AdminAiPathnameSchema, navigateToAiPage, resolveAiNavigation } from './navigation'
 import { captureAiPageContext, readAiPageContext, isAiPageCurrent } from './page-context'
@@ -78,7 +77,6 @@ const continuationLabels: Record<string, () => string> = {
 
 export interface ThreadProps {
   readonly threadKey: number
-  readonly historyId: string | null | undefined
   readonly open: boolean
   readonly desktop: boolean
   readonly homeTarget: HTMLElement | null
@@ -99,7 +97,6 @@ function messageHistoryOptions(id: string) {
 
 export function useAssistantRuntime({
   threadKey,
-  historyId,
   open,
   desktop,
   tableTarget,
@@ -166,7 +163,6 @@ export function useAssistantRuntime({
     createAiChatTransport((id) => useAiAssistantStore.getState().acceptSession(threadKey, id)),
   )
 
-  const latest = useConversationList(active && historyId === undefined)
   const models = useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: active })
   const detail = useQuery({
     ...orpc.ai.getConversation.queryOptions({ input: { id: activeId ?? '' } }),
@@ -443,22 +439,6 @@ export function useAssistantRuntime({
     [stop],
   )
 
-  useEffect(() => {
-    if (!active || historyId !== undefined || !latest.isSuccess || !canStartThread(threadKey)) {
-      return
-    }
-    const candidate = latest.data.pages
-      .flatMap((page) => page.items)
-      .find(({ status }) => status === 'active')
-    if (!candidate && latest.hasNextPage) {
-      if (!latest.isFetching) {
-        void latest.fetchNextPage()
-      }
-      return
-    }
-    useAiAssistantStore.getState().selectConversation(candidate?.id ?? null, { keepLaunch: true })
-  }, [active, historyId, latest, threadKey])
-
   const model = resolveAiModel(models.data ?? [], modelPreference, detail.data?.modelId)
   const archived =
     streamArchived || session?.status === 'archived' || detail.data?.status === 'archived'
@@ -518,7 +498,7 @@ export function useAssistantRuntime({
   if (rechecking && replayReady) {
     setRechecking(false)
   }
-  const loadingHistory = historyId === undefined || (open && Boolean(activeId) && !replayReady)
+  const loadingHistory = open && Boolean(activeId) && !replayReady
   const taskPreferences = replayReady ? detail.data.taskPreferences : undefined
   const modelChanged = model?.id !== detail.data?.modelId
   const savingPreference = useIsMutating({ mutationKey: orpc.ai.setTaskPreferences.mutationKey() })
@@ -738,11 +718,7 @@ export function useAssistantRuntime({
           )
           .slice(0, 3)
       : []
-  // 首次查找最近会话时，整页先展示欢迎内容。历史核验和发送仍由 loadingHistory 控制。
-  const isEmpty =
-    historyMessages.length === 0 &&
-    liveMessages.length === 0 &&
-    (!loadingHistory || (home && historyId === undefined && !activeId))
+  const isEmpty = historyMessages.length === 0 && liveMessages.length === 0 && !loadingHistory
 
   function send(text: string) {
     const value = text.trim()
@@ -866,10 +842,7 @@ export function useAssistantRuntime({
     }
   }, [focusRequested, home, disabled, open])
 
-  const initialLoadError =
-    historyId === undefined
-      ? latest.isError || latest.isFetchNextPageError
-      : detailError || historyError
+  const initialLoadError = detailError || historyError
   const errorText =
     chat.error instanceof AiChatError
       ? chat.error.message || m.ai_chat_failed()
@@ -902,9 +875,7 @@ export function useAssistantRuntime({
       },
       retry: initialLoadError
         ? () => {
-            if (historyId === undefined) {
-              void (latest.isFetchNextPageError ? latest.fetchNextPage() : latest.refetch())
-            } else if (detail.isError) {
+            if (detail.isError) {
               void detail.refetch()
             } else {
               void history.refetch()
@@ -970,7 +941,7 @@ export function useAssistantRuntime({
         chat.clearError()
         useAiAssistantStore.getState().selectModel(id)
       },
-      usedTokens: historyId === null && activeId === null ? 0 : contextUsage?.usedTokens,
+      usedTokens: activeId === null ? 0 : contextUsage?.usedTokens,
       input: {
         inputRef,
         draft,

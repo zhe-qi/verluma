@@ -30,7 +30,7 @@ function mount(initial: Memory) {
         id: 'memory-test',
         username: 'test',
         name: '测试用户',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['ai:use'],

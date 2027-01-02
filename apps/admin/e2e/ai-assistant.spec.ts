@@ -799,6 +799,13 @@ async function openAssistant(page: Page, waitForPrompt = true) {
   }
 }
 
+async function openHistoricalConversation(page: Page) {
+  await openAssistant(page)
+  await drawer(page).getByRole('button', { name: '历史会话' }).click()
+  await page.getByRole('button', { name: /^历史会话\s/ }).click()
+  await expect(prompt(page)).toBeEnabled()
+}
+
 async function closeAssistant(page: Page) {
   await drawer(page)
     .getByRole('button', { name: /^(关闭|收起回复)$/ })
@@ -897,7 +904,6 @@ test('AI Agent 推荐任务按权限轮换，预填草稿并可恢复最近会�
     { ...detail(ids.archived, 'archived'), title: '更早的会话' },
   ]
   await page.goto('/ai-agent')
-  await drawer(page).getByRole('button', { name: '新建对话' }).click()
   const recent = drawer(page).getByRole('button', { name: /排查运营角色的菜单权限/ })
   await expect(recent).toBeVisible()
   await expect(drawer(page).getByText('更早的会话')).toHaveCount(0)
@@ -915,6 +921,15 @@ test('AI Agent 推荐任务按权限轮换，预填草稿并可恢复最近会�
   await page.getByRole('textbox', { name: '搜索历史会话' }).press('Escape')
   await recent.click()
   await expect(drawer(page).getByText(/历史消息 35/)).toBeVisible()
+  await page.reload()
+  await expect(recent).toBeVisible()
+  await expect(prompt(page)).toBeEnabled()
+  await expect(drawer(page).getByText(/历史消息 35/)).toHaveCount(0)
+  expect(mock.entered.filter((entry) => entry === 'getConversation:')).toHaveLength(1)
+  expect(mock.calls).toHaveLength(0)
+  await send(page, '开始新任务')
+  await expect(drawer(page).getByText(/已回答 开始新任务/)).toBeVisible()
+  expect(mock.calls[0]?.body.conversationId).toBeUndefined()
 })
 
 test('窄屏 AI Agent 整页对话从欢迎页进入消息流', async ({ page }) => {
@@ -1567,7 +1582,7 @@ test('从历史游标加载更早消息，并支持搜索、重命名、归档�
   mock.conversations = [detail(ids.history), detail(ids.archived, 'archived')]
   await installAiApi(page, ['ai:use'])
   await page.goto('/dashboard')
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   await expect(drawer(page).getByText(/历史消息 35/)).toBeVisible()
   await expect(drawer(page).getByText('历史业务数据已隐藏')).toBeVisible()
   expect(mock.entered.indexOf('getConversation:')).toBeLessThan(
@@ -2584,7 +2599,7 @@ test('布局切换及 Activity 多标签切换不中断正在生成的回复 @st
   expect(mock.calls).toHaveLength(1)
 })
 
-test('确认审批先更新成功卡与用户表，续写失败后保留终态，刷新依然可见 @approval', async ({
+test('确认审批先更新成功卡与用户表，续写失败后保留终态，刷新后从历史打开依然可见 @approval', async ({
   page,
 }) => {
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
@@ -2624,7 +2639,7 @@ test('确认审批先更新成功卡与用户表，续写失败后保留终态�
     { trigger: 'approve-tool', conversationId: ids.first, executionId, modelId: 'stub-fast' },
   ])
   await page.reload()
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   await expect(card.getByText('执行成功')).toBeVisible()
   await expect(card.getByRole('button', { name: '拒绝', exact: true })).toHaveCount(0)
 })
@@ -2644,7 +2659,7 @@ test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝�
     await route.abort('connectionreset')
   })
   await page.goto('/dashboard')
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
   const confirm = card.getByRole('button', { name: '确认执行' })
   const reject = card.getByRole('button', { name: '拒绝', exact: true })
@@ -2658,7 +2673,7 @@ test('双击写卡确认只提交一次，响应丢失后以历史里的拒绝�
   await expect(confirm).toHaveCount(0)
   await expect(reject).toHaveCount(0)
   await page.reload()
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   await expect(card.getByText('已拒绝')).toBeVisible()
   expect(mock.decisions).toEqual([
     { trigger: 'approve-tool', conversationId: ids.first, executionId, modelId: 'stub-fast' },
@@ -2670,7 +2685,7 @@ test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后�
   mock.card = pendingCard(new Date(Date.now() - 1000).toISOString())
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
   await page.goto('/dashboard')
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
   await expect(card.getByText('已过期')).toBeVisible()
   await expect(card.getByRole('button', { name: '确认执行' })).toBeDisabled()
@@ -2685,7 +2700,7 @@ test('拒绝审批进入终态，超时审批按钮禁用，撤销写权限后�
     })
   })
   await page.reload()
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   await expect(card.getByText('当前权限不足，无法确认执行。')).toBeVisible()
   await card.getByRole('button', { name: '拒绝', exact: true }).click()
   await expect(card.getByText('已拒绝')).toBeVisible()
@@ -2701,7 +2716,7 @@ test('重开抽屉从持久化数据发现其他客户端已提交的操作并�
   mock.card = pendingCard()
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
   await page.goto('/system/users')
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   const card = drawer(page).getByRole('region', { name: '启用或停用用户' })
   await expect(card.getByRole('button', { name: '确认执行' })).toBeEnabled()
   await closeAssistant(page)
@@ -2722,7 +2737,7 @@ test('35 条消息重新核验时隐藏两页旧缓存与冻结参数，详情 4
   mock.approvalOlder = true
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
   await page.goto('/dashboard')
-  await openAssistant(page)
+  await openHistoricalConversation(page)
   const panel = drawer(page)
   const card = panel.getByRole('region', { name: '启用或停用用户' })
   const oldContent = panel.getByText(/历史消息 35|历史消息 5\s|缓存工具姓名|将浏览器成员设为禁用/)
@@ -2781,8 +2796,8 @@ test('第 31 条之前的已知审批单在其他客户端执行后，仅补查�
   mock.approvalOlder = true
   await installAiApi(page, ['ai:use', 'ai:mutate', 'user:write'])
   await page.goto('/system/users')
-  await expect(page.getByRole('row', { name: /研发成员/ })).toContainText('正常使用')
-  await openAssistant(page)
+  await expect(page.getByRole('row', { name: /研发成员/ })).toContainText('启用')
+  await openHistoricalConversation(page)
   const panel = drawer(page)
   const card = panel.getByRole('region', { name: '启用或停用用户' })
   await expect(card.getByRole('button', { name: '确认执行' })).toBeEnabled()

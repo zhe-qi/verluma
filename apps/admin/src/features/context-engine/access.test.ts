@@ -84,7 +84,7 @@ it('菜单和直达按页面权限同步裁剪，只读旧入口跳转检索', (
       permissions: ['user:read', 'audit:read', ...permissions],
       roles: [],
       departmentName: null,
-      avatarUrl: null,
+      image: null,
       mustChangePassword: false,
       twoFactorEnabled: false,
     }

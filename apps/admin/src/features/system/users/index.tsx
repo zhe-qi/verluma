@@ -173,6 +173,21 @@ export function UsersPage() {
   return userId ? <UsersList key={userId} userId={userId} /> : null
 }
 
+function UserAvatar({ user }: { user: AdminUser }) {
+  const image = useAuthStore(({ auth }) => {
+    if (user.status !== 'active' || auth.user?.id !== user.id) {
+      return user.image
+    }
+    return auth.pendingAvatar ? auth.pendingAvatar.src : (auth.avatarPreview?.src ?? user.image)
+  })
+  return (
+    <Avatar aria-hidden="true">
+      {image && <AvatarImage src={image} alt="" loading="lazy" />}
+      <AvatarFallback>{Array.from(displayUserName(user))[0]}</AvatarFallback>
+    </Avatar>
+  )
+}
+
 function UsersList({ userId }: { readonly userId: string }) {
   const queryClient = useQueryClient()
   const currentUser = useAuthStore((state) => state.auth.user)
@@ -442,12 +457,7 @@ function UsersList({ userId }: { readonly userId: string }) {
         meta: { className: 'min-w-56' },
         cell: ({ row }) => (
           <div className="flex items-center gap-2">
-            <Avatar aria-hidden="true">
-              {row.original.avatarUrl && (
-                <AvatarImage src={row.original.avatarUrl} alt="" loading="lazy" />
-              )}
-              <AvatarFallback>{Array.from(displayUserName(row.original))[0]}</AvatarFallback>
-            </Avatar>
+            <UserAvatar user={row.original} />
             <div className="space-y-0.5">
               <div className="flex flex-wrap items-center gap-1.5 font-medium">
                 <span className="max-w-56 truncate" title={displayUserName(row.original)}>

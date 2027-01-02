@@ -12,7 +12,7 @@ describe('useAuthStore', () => {
         email: 'admin@verluma.dev',
         username: 'admin',
         name: '系统超管',
-        avatarUrl: null,
+        image: null,
         status: 'active',
         mustChangePassword: false,
         twoFactorEnabled: false,

@@ -39,7 +39,7 @@ const admin: AdminAuthProfile = {
   isSuperAdmin: true,
   permissions: ['user:write'],
   departmentName: null,
-  avatarUrl: null,
+  image: null,
   roles: [],
   mustChangePassword: false,
   twoFactorEnabled: true,

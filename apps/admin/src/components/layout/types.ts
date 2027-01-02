@@ -7,7 +7,7 @@ import { type Permission } from '@verluma/contract/permissions'
  * 侧边栏 / 用户菜单展示模型：从登录态 `AdminAuthProfile` 派生，
  * 避免布局层与 store 各自手抄用户展示字段。
  */
-type User = Pick<AdminAuthProfile, 'name' | 'username' | 'avatarUrl'>
+type User = Pick<AdminAuthProfile, 'name' | 'username' | 'image'>
 
 type Team = {
   name: string

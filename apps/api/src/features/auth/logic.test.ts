@@ -5,11 +5,12 @@ import { toAuthMe } from './logic.ts'
 const AT = Temporal.Instant.fromEpochMilliseconds(1_700_000_000_000)
 
 describe('auth toAuthMe 纯函数核心', () => {
-  it('统一回落到默认头像（avatarUrl=null）、序列化 createdAt、拼装部门并按授权顺序去重角色和权限点', () => {
+  it('统一回落到默认头像（image=null）、序列化 createdAt、拼装部门并按授权顺序去重角色和权限点', () => {
     const result = toAuthMe(
       {
         user: {
           id: 'user-1',
+          image: 'https://example.com/external.jpg',
           email: 'member@verluma.dev',
           username: 'member',
           name: '研发成员',
@@ -28,9 +29,11 @@ describe('auth toAuthMe 纯函数核心', () => {
           { code: 'admin', permissions: ['user:read', 'user:write'] },
         ],
       },
+      undefined,
+      'https://admin.example.com',
     )
 
-    expect(result.user.avatarUrl).toBeNull()
+    expect(result.user.image).toBeNull()
     expect(result.user.createdAt).toBe(AT.toString())
     expect(result.department).toEqual({ id: 'dept-1', code: 'engineering', name: '研发部' })
     expect(result.roles).toEqual(['admin', 'auditor'])
@@ -58,7 +61,7 @@ describe('auth toAuthMe 纯函数核心', () => {
     )
 
     expect(result.department).toBeNull()
-    expect(result.user.avatarUrl).toBeNull()
+    expect(result.user.image).toBeNull()
     expect(result.roles).toEqual([])
     expect(result.permissions).toEqual([])
     expect(result.isSuperAdmin).toBe(true)

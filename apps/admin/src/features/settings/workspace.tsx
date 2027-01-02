@@ -36,8 +36,8 @@ interface SettingItem {
 interface SettingsAccountSummary {
   readonly name: string
   readonly subtitle: string
-  readonly editAvatar: () => void
-  readonly avatarUrl: string
+  readonly editAvatar: (() => void) | undefined
+  readonly image: string
   readonly initial: string | null
 }
 
@@ -183,11 +183,12 @@ export function SettingsWorkspace({
             <button
               type="button"
               aria-label={m.avatar_edit()}
+              disabled={!account.editAvatar}
               onClick={account.editAvatar}
               className="focus-visible:ring-ring shrink-0 rounded-full focus-visible:ring-2"
             >
               <Avatar className="size-9 shrink-0 ring-1 ring-white/25">
-                <AvatarImage src={account.avatarUrl} alt="" />
+                <AvatarImage src={account.image} alt="" />
                 <AvatarFallback className="text-xs font-semibold">
                   {account.initial ?? <UserRound className="size-4" />}
                 </AvatarFallback>

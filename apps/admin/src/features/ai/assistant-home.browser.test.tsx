@@ -42,7 +42,7 @@ const profile: AdminAuthProfile = {
   id: 'home-test',
   name: '测试账号',
   username: 'test',
-  avatarUrl: null,
+  image: null,
   departmentName: null,
   permissions: ['ai:use'],
   roles: [],

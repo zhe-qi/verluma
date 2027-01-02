@@ -63,11 +63,10 @@ interface Props {
   src: ImageBitmap
   pick: () => void
   restore?: () => void
-  save: (file: Blob) => Promise<void>
-  busy: boolean
+  save: (file: Blob) => void
 }
 
-export function Editor({ src, pick, restore, save, busy }: Props) {
+export function Editor({ src, pick, restore, save }: Props) {
   const [s, set] = useState(initial)
   const [adjust, showAdjust] = useState(false)
   const [compare, hold] = useState(false)
@@ -381,9 +380,7 @@ export function Editor({ src, pick, restore, save, busy }: Props) {
           {m.avatar_next()}
         </Button>
       </div>
-      {output && (
-        <AvatarOutput src={src} state={s} close={() => showOutput(false)} save={save} busy={busy} />
-      )}
+      {output && <AvatarOutput src={src} state={s} close={() => showOutput(false)} save={save} />}
     </div>
   )
 }

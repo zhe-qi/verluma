@@ -12,7 +12,7 @@ import { displayUserName } from '@/lib/preset-labels'
 import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { getLocale } from '@/paraglide/runtime.js'
-import { useAuthStore } from '@/stores/auth-store'
+import { useAuthStore, useProfileImage } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
@@ -64,6 +64,8 @@ export function SettingsModal() {
   const goForward = useSettingsModalStore((state) => state.goForward)
 
   const user = useAuthStore((state) => state.auth.user)
+  const profileImage = useProfileImage()
+  const savingAvatar = useAuthStore(({ auth }) => Boolean(auth.pendingAvatar))
   const twoFactorAvailable = user?.twoFactorAvailable === true
   const canRegenerateCodes = twoFactorAvailable && user.twoFactorEnabled && !user.enterpriseManaged
   const { resetTheme } = useTheme()
@@ -204,10 +206,10 @@ export function SettingsModal() {
               onDragStart={startDrag}
               onResetGeometry={resetGeometry}
               account={{
-                editAvatar: () => setAvatarOpen(true),
+                editAvatar: savingAvatar ? undefined : () => setAvatarOpen(true),
                 name: displayName,
                 subtitle: user?.username ? `@${user.username}` : m.settings_account_subtitle(),
-                avatarUrl: user?.avatarUrl || '/images/avatar.jpg',
+                image: profileImage || '/images/avatar.jpg',
                 initial,
               }}
               items={{
@@ -254,11 +256,11 @@ export function SettingsModal() {
                         size="icon-lg"
                         className="size-10 rounded-full"
                         aria-label={m.avatar_edit()}
-                        disabled={!user}
+                        disabled={!user || savingAvatar}
                         onClick={() => setAvatarOpen(true)}
                       >
                         <Avatar className="size-10 ring-1 ring-white/25">
-                          <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt="" />
+                          <AvatarImage src={profileImage || '/images/avatar.jpg'} alt="" />
                           <AvatarFallback>
                             {initial ?? <UserRound className="size-4" />}
                           </AvatarFallback>

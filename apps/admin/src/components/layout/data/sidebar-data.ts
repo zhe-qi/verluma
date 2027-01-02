@@ -38,7 +38,7 @@ export const sidebarData: SidebarData = {
   user: {
     name: m.user_signed_out(),
     username: null,
-    avatarUrl: '',
+    image: '',
   },
   teams: [],
   navGroups: [

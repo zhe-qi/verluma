@@ -266,7 +266,7 @@ function setupUserPage() {
     id: 'viewer',
     username: null,
     name: '列表测试',
-    avatarUrl: null,
+    image: null,
     departmentName: null,
     roles: [],
     permissions: ['ai:use', 'user:read', 'user:write'],

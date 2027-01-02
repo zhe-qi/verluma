@@ -16,7 +16,7 @@ import {
  */
 const mapAdminUserBase = createRowMapper(
   AdminUserSchema.omit({
-    avatarUrl: true,
+    image: true,
     departmentCode: true,
     departmentName: true,
     roleIds: true,
@@ -57,7 +57,7 @@ export function toAdminUser(source: AdminUserSource): AdminUser {
   const key = source.user.status === 'active' && avatarKey(source.user.id, source.user.image)
   return {
     ...mapAdminUserBase(source.user),
-    ...(key && { avatarUrl: '/api/' + key }),
+    ...(key && { image: '/api/' + key }),
     departmentCode: source.departmentCode,
     departmentName: source.departmentName,
     ...summarizeRoles(

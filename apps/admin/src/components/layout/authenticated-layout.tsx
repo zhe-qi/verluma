@@ -238,7 +238,7 @@ function useAccessRefresh() {
         const assistant = useAiAssistantStore.getState()
         if (user?.id !== previous.auth.user?.id || !canUseOptionalAction(user, 'ai:use')) {
           assistant.reset()
-        } else if (assistant.historyId !== undefined) {
+        } else if (assistant.hasOpened) {
           // 业务权限变化时丢弃旧流及回执，按当前权限重新加载同一会话。
           assistant.selectConversation(assistant.activeConversationId)
         }

@@ -8,7 +8,7 @@ export interface AdminAuthProfile {
   readonly id: string
   readonly username: string | null
   readonly name: string
-  readonly avatarUrl: string | null
+  readonly image: string | null
   readonly departmentId?: string | null
   readonly departmentName: string | null
   readonly roles: readonly string[]
@@ -44,6 +44,9 @@ export function authAccessKey(user: AdminAuthProfile | null) {
 interface AuthState {
   readonly auth: {
     readonly user: AdminAuthProfile | null
+    // 未收到回执时保留本地预览，收到后仅为对应的远端地址复用图片。
+    readonly pendingAvatar?: { readonly src: string | null }
+    readonly avatarPreview?: { readonly src: string; readonly remote: string }
     readonly setProfile: (profile: AuthMeOutput | null) => void
     readonly reset: () => void
   }
@@ -54,7 +57,7 @@ function mapAuthMeToProfile(me: AuthMeOutput): AdminAuthProfile {
     id: me.user.id,
     username: me.user.username,
     name: me.user.name,
-    avatarUrl: me.user.avatarUrl,
+    image: me.user.image,
     departmentId: me.department?.id ?? null,
     departmentName: me.department?.name ?? null,
     roles: me.roles,
@@ -98,6 +101,16 @@ export const useAuthStore = createObjectStore<AuthState>((set, get) => ({
       set((state) => ({
         auth: {
           ...state.auth,
+          pendingAvatar:
+            profile && state.auth.user?.id === profile.user.id
+              ? state.auth.pendingAvatar
+              : undefined,
+          avatarPreview:
+            profile &&
+            state.auth.user?.id === profile.user.id &&
+            state.auth.avatarPreview?.remote === profile.user.image
+              ? state.auth.avatarPreview
+              : undefined,
           user: profile ? mapAuthMeToProfile(profile) : null,
         },
       }))
@@ -109,8 +122,27 @@ export const useAuthStore = createObjectStore<AuthState>((set, get) => ({
         auth: {
           ...state.auth,
           user: null,
+          pendingAvatar: undefined,
+          avatarPreview: undefined,
         },
       }))
     },
   },
 }))
+
+export function useProfileImage() {
+  return useAuthStore(({ auth }) =>
+    auth.pendingAvatar ? auth.pendingAvatar.src : (auth.avatarPreview?.src ?? auth.user?.image),
+  )
+}
+
+useAuthStore.subscribe(({ auth }, previous) => {
+  const pending = previous.auth.pendingAvatar?.src
+  if (pending && pending !== auth.pendingAvatar?.src && pending !== auth.avatarPreview?.src) {
+    URL.revokeObjectURL(pending)
+  }
+  const src = previous.auth.avatarPreview?.src
+  if (src && src !== auth.avatarPreview?.src) {
+    URL.revokeObjectURL(src)
+  }
+})

@@ -19,7 +19,7 @@ function setUser(id: string) {
         id,
         username: id,
         name: id,
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: [],

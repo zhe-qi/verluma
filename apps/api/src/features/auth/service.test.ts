@@ -182,7 +182,7 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
           const me = yield* getAuthMe().pipe(
             Effect.provideService(CurrentRequestContext, makeRequestContext(MEMBER_USER_ID)),
           )
-          assert.isNull(me.user.avatarUrl)
+          assert.isNull(me.user.image)
 
           const [row] = yield* db.use((d) =>
             d.select({ image: users.image }).from(users).where(eq(users.id, MEMBER_USER_ID)),
@@ -208,22 +208,19 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
           Effect.gen(function* () {
             const db = yield* DbService
             const saved = yield* updateProfile({ avatarWebp })
-            assert.include(saved.avatarUrl ?? '', '/api/avatars/' + MEMBER_USER_ID + '/')
+            assert.include(saved.image ?? '', '/api/avatars/' + MEMBER_USER_ID + '/')
             const owners = yield* db.use((d) =>
-              d.select({ id: users.id }).from(users).where(eq(users.image, saved.avatarUrl!)),
+              d.select({ id: users.id }).from(users).where(eq(users.image, saved.image!)),
             )
             assert.deepStrictEqual(owners, [{ id: MEMBER_USER_ID }])
-            assert.strictEqual(
-              (yield* updateProfile({ name: '新名字' })).avatarUrl,
-              saved.avatarUrl,
-            )
+            assert.strictEqual((yield* updateProfile({ name: '新名字' })).image, saved.image)
             const malformed = yield* Effect.exit(
               updateProfile({
                 avatarWebp: new File([avatarWebp.slice(0, -8)], 'bad.webp', { type: 'image/webp' }),
               }),
             )
             assert.strictEqual(extractErrorCode(malformed), 'UNPROCESSABLE_ENTITY')
-            assert.isNull((yield* updateProfile({ avatarWebp: null })).avatarUrl)
+            assert.isNull((yield* updateProfile({ avatarWebp: null })).image)
             // 上传完成后账号被停用，资料写入回滚，待回收记录必须保留。
             yield* db.use((d) =>
               d.update(users).set({ status: 'disabled' }).where(eq(users.id, MEMBER_USER_ID)),

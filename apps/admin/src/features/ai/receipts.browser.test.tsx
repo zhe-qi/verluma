@@ -51,7 +51,7 @@ async function mount(
         id: actorId,
         name: '演示账号',
         username: 'test',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         permissions: [
           'ai:use',

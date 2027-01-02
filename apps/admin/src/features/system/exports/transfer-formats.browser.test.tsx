@@ -21,7 +21,7 @@ function renderDialog(importing: boolean, initial: ExportFileFormat[]) {
         id: crypto.randomUUID(),
         name: '测试管理员',
         username: 'tester',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         isSuperAdmin: false,

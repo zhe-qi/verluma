@@ -35,7 +35,7 @@ function useDesktop() {
 
 // 在 Suspense 外并行预取，避免欢迎页交接时最后一个订阅卸载，取消并重发在途请求。
 function AgentHomeQueries() {
-  const initial = useAiAssistantStore((state) => state.historyId === undefined)
+  const initial = useAiAssistantStore((state) => !state.activeConversationId)
   useQuery({ ...orpc.ai.listModels.queryOptions(), enabled: initial })
   useConversationList(initial)
   return null
@@ -63,7 +63,13 @@ export function AiAssistantHome() {
       return
     }
     const homeVisitId = crypto.randomUUID()
-    useAiAssistantStore.setState({ homeVisitId, homeTarget, tableTarget: null, open: true })
+    useAiAssistantStore.setState({
+      homeVisitId,
+      homeTarget,
+      tableTarget: null,
+      open: true,
+      hasOpened: true,
+    })
     return () => {
       if (useAiAssistantStore.getState().homeTarget === homeTarget) {
         // 只接续本次对话页发起的跳转，前进、后退不能复用上次访问的标记。
@@ -103,7 +109,8 @@ export function AiAssistantDrawer() {
   const homeTarget = useAiAssistantStore((state) => state.homeTarget)
   const tableTarget = useAiAssistantStore((state) => state.tableTarget)
   const threadKey = useAiAssistantStore((state) => state.threadKey)
-  const historyId = useAiAssistantStore((state) => state.historyId)
+  const hasOpened = useAiAssistantStore((state) => state.hasOpened)
+  const activeId = useAiAssistantStore((state) => state.activeConversationId)
   const desktop = useDesktop()
   const canUse = canUseOptionalAction(user, 'ai:use')
 
@@ -112,21 +119,21 @@ export function AiAssistantDrawer() {
     if (!canUse) {
       // 卸载旧订阅后清理重建的空条目。仅有审计权限的用户可能仍在使用审计查询。
       client.removeQueries({ queryKey: orpc.ai.key(), type: 'inactive' })
-      if (store.open || store.historyId !== undefined) {
+      if (store.hasOpened) {
         store.reset()
       }
     }
   }, [canUse, client])
   useEffect(observeAiPageTabs, [])
 
-  if (!canUse || (!homeTarget && !open && historyId === undefined)) {
+  if (!canUse || !hasOpened) {
     return null
   }
   return (
     <Suspense
       fallback={
         <DrawerSurface desktop={desktop} open={open} tableTarget={tableTarget}>
-          {homeTarget && !tableTarget && !historyId ? (
+          {homeTarget && !tableTarget && !activeId ? (
             <AgentPage />
           ) : (
             <p role="status" className="text-muted-foreground px-4 py-3 text-sm">
@@ -139,7 +146,6 @@ export function AiAssistantDrawer() {
       <AssistantThread
         key={threadKey}
         threadKey={threadKey}
-        historyId={historyId}
         open={open}
         desktop={desktop}
         homeTarget={homeTarget}

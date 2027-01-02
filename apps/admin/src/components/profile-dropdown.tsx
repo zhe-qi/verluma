@@ -16,7 +16,7 @@ import { preloadSettingsModal } from '@/features/settings/settings-modal-host'
 import useDialogState from '@/hooks/use-dialog-state'
 import { displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
+import { useAuthStore, useProfileImage } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useAppHotkeys, useFormatForAria, useFormatForDisplay } from '@tanstack/react-hotkeys'
 
@@ -40,6 +40,7 @@ function ProfileAvatar({
 export function ProfileDropdown() {
   const [open, setOpen] = useDialogState()
   const user = useAuthStore((state) => state.auth.user)
+  const profileImage = useProfileImage()
   const displayName = user ? displayUserName(user) : m.user_signed_out()
 
   return (
@@ -48,7 +49,7 @@ export function ProfileDropdown() {
         <DropdownMenuTrigger
           render={<Button variant="ghost" className="relative h-8 w-8 rounded-full" />}
         >
-          <ProfileAvatar src={user?.avatarUrl} name={displayName} />
+          <ProfileAvatar src={profileImage} name={displayName} />
         </DropdownMenuTrigger>
         <DropdownMenuContent className="w-56" align="end">
           <ProfileMenuItems showGitHub onSignOut={() => setOpen(true)} />
@@ -74,6 +75,7 @@ export function ProfileMenuItems({
   const formatForAria = useFormatForAria()
   const formatForDisplay = useFormatForDisplay()
   const user = useAuthStore((state) => state.auth.user)
+  const profileImage = useProfileImage()
   const displayName = user ? displayUserName(user) : m.user_signed_out()
   const displayAccount = user?.username ? `@${user.username}` : ''
 
@@ -81,7 +83,7 @@ export function ProfileMenuItems({
     <>
       <DropdownMenuGroup>
         <DropdownMenuLabel className="flex items-center gap-2 font-normal">
-          {showAvatar && <ProfileAvatar src={user?.avatarUrl} name={displayName} decorative />}
+          {showAvatar && <ProfileAvatar src={profileImage} name={displayName} decorative />}
           <div className="flex flex-col gap-1.5">
             <p className="text-sm leading-none font-medium">{displayName}</p>
             {displayAccount ? (

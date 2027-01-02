@@ -131,7 +131,7 @@ test('首次绑定仅使用企业会话，不呈现本地口令输入框', async
         id: crypto.randomUUID(),
         name: 'test',
         username: 'test',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: [],

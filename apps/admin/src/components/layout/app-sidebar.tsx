@@ -13,7 +13,7 @@ import {
 import { useLayout } from '@/context/layout-provider'
 import { displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore } from '@/stores/auth-store'
+import { useAuthStore, useProfileImage } from '@/stores/auth-store'
 import { useEffect, useState } from 'react'
 
 import { AppTitle } from './app-title'
@@ -39,12 +39,13 @@ export function AppSidebar({
   const { collapsible, variant, navMode, sidebarTheme } = useLayout()
   const { isMobile, state } = useSidebar()
   const currentUser = useAuthStore((state) => state.auth.user)
+  const profileImage = useProfileImage()
   const { href, visibleGroups, activeGroup } = useNavigation()
 
   const navUser: User = {
     name: currentUser ? displayUserName(currentUser) : m.common_loading(),
     username: currentUser?.username ?? null,
-    avatarUrl: currentUser?.avatarUrl ?? '',
+    image: profileImage ?? '',
   }
 
   const activeGroupId = activeGroup?.id ?? null

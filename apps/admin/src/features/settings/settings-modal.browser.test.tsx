@@ -52,7 +52,7 @@ function renderSettingsModal(
         id: '01950000-0000-7000-8000-000000000001',
         name: '周沪琪',
         username: 'huqi',
-        avatarUrl: null,
+        image: null,
         departmentName: '产品研发部',
         roles: ['超级管理员'],
         permissions: ['user:read', 'role:read'],
@@ -105,7 +105,7 @@ function renderSettingsModal(
     )
   })
 
-  return { host }
+  return { host, queryClient }
 }
 
 test.for([{}, { twoFactorAvailable: false, twoFactorEnabled: true }])(
@@ -301,7 +301,9 @@ test('桌面端支持拖拽顶栏移动窗口、拖拽边缘缩放以及双击�
 test('设置头像使用实际编码字节显示体积、切换质量、保存并恢复默认', async () => {
   renderSettingsModal()
   const original = window.fetch.bind(window)
-  const avatarUrl = new URL('/api/avatars/me/test', location.origin).href
+  const uploadedImageUrl = new URL('/api/avatars/me/test', location.origin).href
+  const upload = Promise.withResolvers<void>()
+  const download = Promise.withResolvers<void>()
   let uploaded: File | null = null
   const fetcher = vi.spyOn(window, 'fetch').mockImplementation(async (url, init) => {
     const path = url instanceof Request ? url.url : String(url)
@@ -309,14 +311,17 @@ test('设置头像使用实际编码字节显示体积、切换质量、保存�
     if (path.includes('/auth/updateProfile')) {
       const part = init?.body instanceof FormData ? init.body.get('0') : null
       uploaded = part instanceof File ? part : null
+      if (uploaded) {
+        await upload.promise
+      }
       return Response.json({
-        json: { ...user, avatarUrl: uploaded ? avatarUrl : null },
+        json: { ...user, image: uploaded ? uploadedImageUrl : null },
       })
     }
     if (path.includes('/auth/me')) {
       return Response.json({
         json: {
-          user: { ...user, avatarUrl: uploaded ? avatarUrl : null },
+          user: { ...user, image: uploaded ? uploadedImageUrl : null },
           department: null,
           roles: [],
           permissions: [],
@@ -324,7 +329,8 @@ test('设置头像使用实际编码字节显示体积、切换质量、保存�
         },
       })
     }
-    if (path === avatarUrl && uploaded) {
+    if (path === uploadedImageUrl && uploaded) {
+      await download.promise
       return new Response(uploaded)
     }
     return original(url, init)
@@ -379,13 +385,55 @@ test('设置头像使用实际编码字节显示体积、切换质量、保存�
   expect(new TextDecoder().decode(bytes.slice(12, 16))).toBe('VP8 ')
   await expect.element(dialog.getByText((bytes.length / 1024).toFixed(1) + ' KiB')).toBeVisible()
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
-  await expect.poll(() => useAuthStore.getState().auth.user?.avatarUrl).toBe(avatarUrl)
-  expect(new Uint8Array(await (await fetch(avatarUrl)).arrayBuffer())).toEqual(bytes)
+  const displayed = () => button('编辑头像').first().element().querySelector('img')?.src
+  await expect.element(dialog).not.toBeInTheDocument()
+  await expect.poll(displayed).toMatch(/^blob:/)
+  const local = displayed()!
+  expect(new Uint8Array(await (await fetch(local)).arrayBuffer())).toEqual(bytes)
+  upload.resolve()
+  await expect.poll(() => useAuthStore.getState().auth.user?.image).toBe(uploadedImageUrl)
+  expect(displayed()).toBe(local)
+  download.resolve()
+  await expect.poll(displayed).not.toBe(local)
+  await expect.poll(displayed).toMatch(/^blob:/)
+  expect(new Uint8Array(await (await fetch(displayed()!)).arrayBuffer())).toEqual(bytes)
   await button('编辑头像').first().click()
   await button('恢复默认头像').click()
   await page
     .getByRole('dialog', { name: '恢复默认头像' })
     .getByRole('button', { name: '保存' })
     .click()
-  await expect.poll(() => useAuthStore.getState().auth.user?.avatarUrl).toBeNull()
+  await expect.poll(() => useAuthStore.getState().auth.user?.image).toBeNull()
+})
+
+test('头像上传失败撤回预览，退出后的迟到回执不再生效', async () => {
+  const { queryClient } = renderSettingsModal()
+  const { saveAvatar } = await import('./avatar/save')
+  const user = useAuthStore.getState().auth.user!
+  const image = await (await fetch('/images/avatar.jpg')).blob()
+  const response = Promise.withResolvers<Response>()
+  const fetcher = vi
+    .spyOn(window, 'fetch')
+    .mockRejectedValueOnce(new Error('上传失败'))
+    .mockReturnValueOnce(response.promise)
+  const revoke = vi.spyOn(URL, 'revokeObjectURL')
+  onTestFinished(() => {
+    fetcher.mockRestore()
+    revoke.mockRestore()
+  })
+  const failed = saveAvatar(queryClient, user.id, image)
+  const local = useAuthStore.getState().auth.pendingAvatar?.src
+  expect(local).toMatch(/^blob:/)
+  await failed
+  expect(useAuthStore.getState().auth.pendingAvatar).toBeUndefined()
+  expect(useAuthStore.getState().auth.user).toEqual(user)
+  expect(revoke).toHaveBeenCalledWith(local)
+  const late = saveAvatar(queryClient, user.id, image)
+  const second = useAuthStore.getState().auth.pendingAvatar?.src
+  useAuthStore.getState().auth.reset()
+  response.resolve(Response.json({ json: { ...user, image: '/api/avatars/me/late' } }))
+  await late
+  expect(useAuthStore.getState().auth.user).toBeNull()
+  expect(useAuthStore.getState().auth.avatarPreview).toBeUndefined()
+  expect(revoke).toHaveBeenCalledWith(second)
 })

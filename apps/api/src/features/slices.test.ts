@@ -502,12 +502,12 @@ describe('管理台跨模块接口集成', () => {
       expect(avatarPresign.statusCode).toBe(422)
       expect(JSON.stringify(avatarPresign.body ?? {})).toContain('UNPROCESSABLE_ENTITY')
 
-      const meWithDefaultAvatar = await ctx.rpcCall<{ user: { avatarUrl: string | null } }>(
+      const meWithDefaultAvatar = await ctx.rpcCall<{ user: { image: string | null } }>(
         'admin/auth/me',
         {},
       )
       expect(meWithDefaultAvatar.statusCode).toBe(200)
-      expect(meWithDefaultAvatar.data?.user.avatarUrl).toBeNull()
+      expect(meWithDefaultAvatar.data?.user.image).toBeNull()
 
       const cookie = 'better-auth.session_token=admin-cookie'
       const updateAvatar = async (bytes: Uint8Array<ArrayBuffer>) => {
@@ -536,14 +536,14 @@ describe('管理台跨模块接口集成', () => {
       )
       const saved = await updateAvatar(bytes)
       expect(saved.statusCode).toBe(200)
-      const url = saved.json().json.avatarUrl as string
+      const url = saved.json().json.image as string
       expect(url).toMatch(
         new RegExp('^' + env.ADMIN_ORIGIN + '/api/avatars/' + ADMIN_USER_ID + '/'),
       )
       const path = new URL(url).pathname
       const readAvatar = async () =>
-        (await ctx.rpcCall<{ user: { avatarUrl: string | null } }>('admin/auth/me', {})).data?.user
-          .avatarUrl
+        (await ctx.rpcCall<{ user: { image: string | null } }>('admin/auth/me', {})).data?.user
+          .image
       expect(await readAvatar()).toBe(url)
       const get = (token: string) =>
         ctx.app.inject({ method: 'GET', url: path, headers: { cookie: token } })
@@ -565,11 +565,11 @@ describe('管理台跨模块接口集成', () => {
       const visible = await get(member)
       expect(visible.statusCode).toBe(200)
       expect(visible.rawPayload).toEqual(bytes)
-      const listing = await ctx.rpcCall<{ items: Array<{ id: string; avatarUrl?: string }> }>(
+      const listing = await ctx.rpcCall<{ items: Array<{ id: string; image?: string }> }>(
         'admin/users/list',
         { page: 1, pageSize: 50 },
       )
-      expect(listing.data?.items.find((item) => item.id === ADMIN_USER_ID)?.avatarUrl).toBe(path)
+      expect(listing.data?.items.find((item) => item.id === ADMIN_USER_ID)?.image).toBe(path)
       await db.delete(userRoles).where(eq(userRoles.roleId, roleId))
       expect((await get(member)).statusCode).toBe(404)
       expect(
@@ -585,10 +585,10 @@ describe('管理台跨模块接口集成', () => {
       expect((await get(cookie)).statusCode).toBe(404)
       expect(
         (
-          await ctx.rpcCall<{ avatarUrl: string | null }>('admin/auth/updateProfile', {
+          await ctx.rpcCall<{ image: string | null }>('admin/auth/updateProfile', {
             avatarWebp: null,
           })
-        ).data?.avatarUrl,
+        ).data?.image,
       ).toBeNull()
       expect(await readAvatar()).toBeNull()
       const storage = await ctx.runtime.runPromise(StorageService)

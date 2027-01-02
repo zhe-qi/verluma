@@ -35,7 +35,7 @@ export function NavUser({ user }: NavUserProps) {
   const identity = (
     <>
       <Avatar className="h-8 w-8 rounded-lg">
-        <AvatarImage src={user.avatarUrl || '/images/avatar.jpg'} alt={user.name} />
+        <AvatarImage src={user.image || '/images/avatar.jpg'} alt={user.name} />
         <AvatarFallback className="rounded-lg">{initials}</AvatarFallback>
       </Avatar>
       <div className="grid flex-1 text-start text-sm leading-tight">

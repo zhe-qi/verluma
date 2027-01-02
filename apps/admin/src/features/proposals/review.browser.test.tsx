@@ -75,7 +75,7 @@ async function decide(
         id: userId,
         username: 'tester',
         name: '测试账号',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         permissions: ['notice:read', 'notice:write'],
         roles: [],

@@ -7,15 +7,13 @@ import {
   DialogFooter,
 } from '@/components/ui/dialog'
 import { useLayout } from '@/context/layout-provider'
-import { useRefreshAuthProfile } from '@/lib/auth-profile'
-import { applyServerError } from '@/lib/error-handler'
-import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import { useAuthStore, type AdminAuthProfile } from '@/stores/auth-store'
+import type { AdminAuthProfile } from '@/stores/auth-store'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
-import { toast } from 'sonner'
 
 import { Editor } from './editor'
+import { saveAvatar } from './save'
 
 export default function AvatarDialog({
   profile,
@@ -25,16 +23,12 @@ export default function AvatarDialog({
   close: () => void
 }) {
   const { settingsModalStyle } = useLayout()
-  const [busy, wait] = useState(false)
+  const client = useQueryClient()
   const [restoring, restore] = useState(false)
   const [photo, setPhoto] = useState<{ src: ImageBitmap; id: number }>()
   const [error, setError] = useState(false)
   const file = useRef<HTMLInputElement>(null)
   const version = useRef(0)
-  const { refreshProfile, needsRetry } = useRefreshAuthProfile(() => {
-    toast.success(m.settings_profile_updated())
-    close()
-  })
   async function load(blob: Promise<Blob> | Blob) {
     const id = ++version.current
     try {
@@ -60,33 +54,22 @@ export default function AvatarDialog({
     }
   }
   useEffect(() => {
-    void load(fetch(profile.avatarUrl || '/images/avatar.jpg').then((r) => r.blob()))
+    void load(fetch(profile.image || '/images/avatar.jpg').then((r) => r.blob()))
     return () => {
       version.current++
     }
-  }, [profile.avatarUrl])
+  }, [profile.image])
   useEffect(() => () => photo?.src.close(), [photo])
-  async function save(blob: Blob | null) {
-    wait(true)
-    try {
-      const avatarWebp = blob ? new File([blob], 'avatar.webp', { type: 'image/webp' }) : null
-      if (useAuthStore.getState().auth.user?.id !== profile.id) {
-        return
-      }
-      await orpcClient.auth.updateProfile({ avatarWebp })
-      await refreshProfile()
-    } catch (e) {
-      applyServerError(e)
-    } finally {
-      wait(false)
-    }
+  function save(blob: Blob | null) {
+    close()
+    void saveAvatar(client, profile.id, blob)
   }
   const pick = () => file.current?.click()
   return (
     <Dialog
       open
       onOpenChange={(v) => {
-        if (!v && !busy) {
+        if (!v) {
           close()
         }
       }}
@@ -96,7 +79,7 @@ export default function AvatarDialog({
         className="lg-subdialog max-h-[94dvh] overflow-y-auto sm:max-w-[780px]"
         onPaste={(e) => {
           const img = e.clipboardData.files.item(0)
-          if (img && !busy && !restoring && !needsRetry) {
+          if (img && !restoring) {
             e.preventDefault()
             void load(img)
           }
@@ -105,7 +88,7 @@ export default function AvatarDialog({
         onDrop={(e) => {
           e.preventDefault()
           const img = e.dataTransfer.files.item(0)
-          if (img && !busy && !restoring && !needsRetry) {
+          if (img && !restoring) {
             void load(img)
           }
         }}
@@ -130,39 +113,27 @@ export default function AvatarDialog({
             {m.avatar_invalid()}
           </p>
         )}
-        {needsRetry ? (
-          <Button onClick={() => void refreshProfile()}>{m.settings_retry()}</Button>
-        ) : photo ? (
+        {photo ? (
           <Editor
             key={photo.id}
             src={photo.src}
             pick={pick}
             save={save}
-            busy={busy}
-            restore={profile.avatarUrl ? () => restore(true) : undefined}
+            restore={profile.image ? () => restore(true) : undefined}
           />
         ) : (
           <Button onClick={pick}>{m.avatar_pick()}</Button>
         )}
         {restoring && (
-          <Dialog
-            open
-            onOpenChange={(v) => {
-              if (!busy) {
-                restore(v)
-              }
-            }}
-          >
+          <Dialog open onOpenChange={restore}>
             <DialogContent>
               <DialogTitle>{m.avatar_restore()}</DialogTitle>
               <DialogDescription>{m.avatar_restore_hint()}</DialogDescription>
               <DialogFooter>
-                <Button variant="outline" disabled={busy} onClick={() => restore(false)}>
+                <Button variant="outline" onClick={() => restore(false)}>
                   {m.common_cancel()}
                 </Button>
-                <Button disabled={busy} onClick={() => void save(null)}>
-                  {m.settings_save()}
-                </Button>
+                <Button onClick={() => save(null)}>{m.settings_save()}</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>

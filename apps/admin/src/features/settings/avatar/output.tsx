@@ -54,10 +54,9 @@ interface Props {
   src: ImageBitmap
   state: Transform
   close: () => void
-  save: (file: Blob) => Promise<void>
-  busy: boolean
+  save: (file: Blob) => void
 }
-export function AvatarOutput({ src, state, close, save, busy }: Props) {
+export function AvatarOutput({ src, state, close, save }: Props) {
   const [size, resize] = useState('512')
   const [lossless, setLossless] = useState(true)
   const [quality, setQuality] = useState(90)
@@ -117,7 +116,7 @@ export function AvatarOutput({ src, state, close, save, busy }: Props) {
     <Dialog
       open
       onOpenChange={(v) => {
-        if (!v && !busy) {
+        if (!v) {
           close()
         }
       }}
@@ -140,7 +139,7 @@ export function AvatarOutput({ src, state, close, save, busy }: Props) {
             </output>
           </div>
         </div>
-        <fieldset disabled={busy} className="grid gap-4">
+        <fieldset className="grid gap-4">
           <div className="flex items-center justify-between">
             {m.avatar_size()}
             <Select value={size} onValueChange={(v) => v && resize(v)}>
@@ -193,20 +192,13 @@ export function AvatarOutput({ src, state, close, save, busy }: Props) {
           </p>
         )}
         <DialogFooter>
-          <Button variant="ghost" disabled={busy || png} onClick={() => void savePng()}>
+          <Button variant="ghost" disabled={png} onClick={() => void savePng()}>
             {m.avatar_png()}
           </Button>
-          <Button
-            variant="outline"
-            disabled={!ready || busy}
-            onClick={() => ready && download(ready.file)}
-          >
+          <Button variant="outline" disabled={!ready} onClick={() => ready && download(ready.file)}>
             {m.avatar_download()} WebP
           </Button>
-          <Button
-            disabled={!ready || tooLarge || busy}
-            onClick={() => ready && void save(ready.file)}
-          >
+          <Button disabled={!ready || tooLarge} onClick={() => ready && save(ready.file)}>
             {m.settings_save()}
           </Button>
         </DialogFooter>

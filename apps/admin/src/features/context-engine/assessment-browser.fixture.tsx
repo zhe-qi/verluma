@@ -52,7 +52,7 @@ export function mount(
     id: crypto.randomUUID(),
     name: '管理账号',
     username: null,
-    avatarUrl: null,
+    image: null,
     roles: [],
     permissions,
     isSuperAdmin: false,

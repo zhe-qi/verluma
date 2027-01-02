@@ -50,7 +50,7 @@ function mount(save: typeof window.fetch) {
         id: crypto.randomUUID(),
         name: '测试用户',
         username: 'demo',
-        avatarUrl: null,
+        image: null,
         departmentName: null,
         roles: [],
         permissions: ['audit:read'],

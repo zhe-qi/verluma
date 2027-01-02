@@ -17,7 +17,7 @@ it('仅安装部门模块且本地超管持有用户写权时展示入口并允�
     isSuperAdmin: true,
     permissions: ['user:write'],
     departmentName: null,
-    avatarUrl: null,
+    image: null,
     mustChangePassword: false,
     twoFactorEnabled: true,
     roles: [],

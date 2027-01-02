@@ -123,7 +123,7 @@ function mount(
     permissions,
     roles: [],
     departmentName: null,
-    avatarUrl: null,
+    image: null,
     mustChangePassword: false,
     twoFactorEnabled: false,
   }

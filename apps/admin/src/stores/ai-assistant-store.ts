@@ -36,8 +36,8 @@ interface AiAssistantState {
   readonly floatingHeight: number | undefined
   readonly floatingPosition: { readonly right: number; readonly top: number }
   readonly threadKey: number
-  /** undefined 表示首次打开，null 表示主动开启空会话。 */
-  readonly historyId: string | null | undefined
+  /** 首次打开后保留对话组件，收起抽屉时继续保留草稿和流。 */
+  readonly hasOpened: boolean
   readonly activeConversationId: string | null
   readonly selectedModelId: string | null
   readonly selectedReasoningEffort?: AiReasoningEffort
@@ -54,7 +54,7 @@ interface AiAssistantState {
     size: Partial<Pick<AiAssistantState, 'width' | 'floatingHeight'>> &
       Pick<AiAssistantState, 'floatingPosition'>,
   ) => void
-  readonly selectConversation: (id: string | null, options?: { keepLaunch?: boolean }) => void
+  readonly selectConversation: (id: string | null) => void
   readonly acceptSession: (threadKey: number, id: string) => void
   readonly selectModel: (id: string | null) => void
   readonly selectReasoningEffort: (effort: AiReasoningEffort) => void
@@ -80,7 +80,7 @@ const initialState = {
   width: 420,
   floatingHeight: undefined,
   floatingPosition: { right: 16, top: 56 },
-  historyId: undefined,
+  hasOpened: false,
   activeConversationId: null,
   selectedModelId: null,
   selectedReasoningEffort: undefined,
@@ -93,21 +93,32 @@ export const useAiAssistantStore = createObjectStore<AiAssistantState>((set) => 
   ...initialState,
   threadKey: 0,
   show: (launch) =>
-    set({ open: true, tableTarget: null, pendingLaunch: launch ?? null, focusRequested: !launch }),
-  showInTable: (tableTarget) => set({ open: true, tableTarget, pendingLaunch: null }),
+    set({
+      open: true,
+      hasOpened: true,
+      tableTarget: null,
+      pendingLaunch: launch ?? null,
+      focusRequested: !launch,
+    }),
+  showInTable: (tableTarget) =>
+    set({ open: true, hasOpened: true, tableTarget, pendingLaunch: null }),
   setOpen: (open) =>
-    set(open ? { open } : { open, tableTarget: null, pendingLaunch: null, focusRequested: false }),
+    set(
+      open
+        ? { open, hasOpened: true }
+        : { open, tableTarget: null, pendingLaunch: null, focusRequested: false },
+    ),
   setPinned: (pinned) => set({ pinned }),
   setWidth: (width) => set({ width }),
   setFloatingPosition: (floatingPosition) => set({ floatingPosition }),
   resizeFloating: (size) => set(size),
-  selectConversation: (id, options) =>
+  selectConversation: (id) =>
     set((state) => ({
-      historyId: id,
+      hasOpened: true,
       workbenchPreview: null,
       activeConversationId: id,
       threadKey: state.threadKey + 1,
-      pendingLaunch: options?.keepLaunch ? state.pendingLaunch : null,
+      pendingLaunch: null,
     })),
   acceptSession: (threadKey, id) =>
     set((state) =>
