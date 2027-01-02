@@ -204,7 +204,7 @@ SOFTWARE.
 
 ## Paraglide JS
 
-管理台打包时包含 Paraglide JS 生成的语言运行时代码。[上游发布包](https://www.npmjs.com/package/@inlang/paraglide-js/v/3.5.1)
+管理台打包时包含 Paraglide JS 生成的语言运行时代码。[上游发布包](https://www.npmjs.com/package/@inlang/paraglide-js/v/3.5.2)
 
 ```text
 MIT License

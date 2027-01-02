@@ -146,9 +146,9 @@ SaaS 需要额外设计租户归属。模板默认单租户，提供 `tenantColu
 
 这些检查也适用于 AI 生成的代码。新业务可用 [带 `--wire` 的 `pnpm slice` 命令](/docs/backend-guide#生成脚手架)生成起点。具体操作见[测试与排障](/docs/testing-and-ai)。
 
-#### 依赖版本这么新（甚至有 beta / rc），能上生产吗？
+#### 依赖版本这么新（含 RC 版本），能上生产吗？
 
-主工作区将 `@orpc/*` 与 `drizzle-orm` / `drizzle-kit` 固定到指定的 beta 和 RC 版本。升级前先检查契约生成、权限、迁移和真实 SDK 交互，再按业务负载和发布要求验收。根单测、浏览器组件测试和端到端测试是独立入口，详见[测试指南](/docs/testing-and-ai)。
+主工作区将 `@orpc/*` 与 `drizzle-orm` / `drizzle-kit` 分别锁定到 v2 正式版和 1.0 RC。升级前先检查契约生成、权限、迁移和真实 SDK 交互，再按业务负载和发布要求验收。根单测、浏览器组件测试和端到端测试是独立入口，详见[测试指南](/docs/testing-and-ai)。
 
 #### 已经在用其他后台模板，值得换吗？
 
@@ -174,7 +174,7 @@ Verluma 是按 **AI 辅助开发（Human + AI）的成本结构**设计的：强
 | TypeScript `7.1.2`            | 原生 Go 编译器，用 `tsc --noEmit` 检查类型，注册表和 lint 使用公开的 AST 与快照 API                  |
 | Effect `4.2.3`                | `Context.Service<Self, Shape>()("id")`、`Context.Reference`、`Layer.effect`、`Semaphore.make` |
 | Zod `4.6.7`                   | 用于业务契约、配置与任务载荷校验                       |
-| `@orpc/*`           | `2.0.0-beta.55`，前后端必须经 `catalog:` 锁同一版本                                       |
+| `@orpc/*`           | `2.0.1`，前后端必须经 `catalog:` 锁同一版本                                       |
 | Drizzle             | `drizzle-orm` / `drizzle-kit` 均为 `1.0.0-rc.6`，避免与 `0.45.x` 混用                 |
 
 `features/**` 中的业务代码不直接导入下列依赖，后端功能通过 `infra/` 提供的接口访问。

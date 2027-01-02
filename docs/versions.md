@@ -25,7 +25,7 @@
 | `zod`                                                | `4.6.7`                          | 契约、配置与任务载荷的运行时校验                                                                         |
 | `better-auth` / `@better-auth/drizzle-adapter`       | `1.7.32`                         | 使用 `relations-v2` 和 `defineRelations` 启用 `joins: true`。`@better-auth/passkey` 保持同版本           |
 | `postgres`                                           | `4.4.0`                          | 用于迁移、种子数据和只读数据库诊断。运行时 `DbService` 使用 `@effect/sql-pg`                             |
-| `@hatchet-dev/typescript-sdk`                        | `1.53.2`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
+| `@hatchet-dev/typescript-sdk`                        | `1.54.0`                         | 使用 `/v1` 入口，任务由 API 和 Worker 共享声明                                                           |
 | `@cap.js/server`                                     | `4.0.5`                          | CJS 默认导出 `Cap` 类                                                                                    |
 | `ai` / `@ai-sdk/openai-compatible` / `@ai-sdk/react` | `7.1.23` / `3.0.112` / `4.0.219` | 模型实现 `LanguageModelV4`。仅 `apps/api/src/infra/ai/ai.layer.ts` 可导入 `@ai-sdk/openai-compatible`    |
 
@@ -40,7 +40,7 @@
 | 依赖 / 运行时            | 版本线               | 在本项目中的用法                                                                                                     |
 | :----------------------- | :------------------- | :------------------------------------------------------------------------------------------------------------------- |
 | `react` / React Compiler | `19.3.1` / `0.164.0` | 通过 `oxc-transform-react` 编译，支持 `<Activity>` 和 `<ViewTransition>`。使用 React 内置的 `react/compiler-runtime` |
-| `@inlang/paraglide-js`   | `3.5.1`              | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                     |
+| `@inlang/paraglide-js`   | `3.5.2`              | v3 移除 `additionalFiles` / `experimentalMiddlewareLocaleSplitting`，Vite 默认 `virtual-modules`                     |
 | `@xyflow/react`          | `13.1.0`             | 用于审批流程设计器，移除审批模块时一起移除                                                                           |
 
 ### 日志、追踪和工具库
@@ -53,14 +53,14 @@
 | `content-disposition`                           | `3.1.0`            | 按名称导入 `create`、`parse` 或 `format`，不能直接调用默认导出。包内自带类型，无需另装 `@types/*`                       |
 | `knitwork`                                      | `1.3.0`            | 仅限 `libs/registry-plugin`                                                                                             |
 
-## 预发布版本线
+## oRPC 与 Drizzle 版本约束
 
-以下两套依赖在社区与本项目的完整回归基建中已验证稳定，且在生产场景被广泛采用；仓库经 `catalog:` 统一锁定版本，升级前先跑全量回归。
+仓库经 `catalog:` 统一锁定 oRPC v2 正式版与 Drizzle 1.0 RC，升级前先跑全量回归。
 
-| 依赖                                                                                                    | 版本            | 约束                             |
-| :------------------------------------------------------------------------------------------------------ | :-------------- | :------------------------------- |
-| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.0-beta.55` | 前后端经 `catalog:` 锁定同一版本 |
-| `drizzle-orm` / `drizzle-kit`                                                                           | `1.0.0-rc.6`    | 严禁与 `0.45.x` 混用             |
+| 依赖                                                                                                    | 版本         | 约束                             |
+| :------------------------------------------------------------------------------------------------------ | :----------- | :------------------------------- |
+| `@orpc/*`（`contract`/`server`/`client`/`openapi`/`json-schema`/`zod`/`effect`/`tanstack-query`/`mcp`） | `2.0.1`      | 前后端经 `catalog:` 锁定同一版本 |
+| `drizzle-orm` / `drizzle-kit`                                                                           | `1.0.0-rc.6` | 严禁与 `0.45.x` 混用             |
 
 ## `0.x` 依赖单文件隔离边界
 

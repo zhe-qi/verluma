@@ -48,15 +48,15 @@ catalog:
   # Contract & validation
   zod: 4.6.7
   ts-pattern: 5.9.2
-  '@orpc/client': 2.0.0-beta.55
-  '@orpc/contract': 2.0.0-beta.55
-  '@orpc/effect': 2.0.0-beta.55
-  '@orpc/json-schema': 2.0.0-beta.55
-  '@orpc/mcp': 2.0.0-beta.55
-  '@orpc/openapi': 2.0.0-beta.55
-  '@orpc/server': 2.0.0-beta.55
-  '@orpc/tanstack-query': 2.0.0-beta.55
-  '@orpc/zod': 2.0.0-beta.55
+  '@orpc/client': 2.0.1
+  '@orpc/contract': 2.0.1
+  '@orpc/effect': 2.0.1
+  '@orpc/json-schema': 2.0.1
+  '@orpc/mcp': 2.0.1
+  '@orpc/openapi': 2.0.1
+  '@orpc/server': 2.0.1
+  '@orpc/tanstack-query': 2.0.1
+  '@orpc/zod': 2.0.1
 
   # MCP 官方 Server SDK（@orpc/mcp 的 peer，提供 createMcpHandler 与 Streamable HTTP transport）
   '@modelcontextprotocol/server': 2.6.0
@@ -99,11 +99,11 @@ catalog:
   '@better-auth/passkey': 1.7.32
   '@better-auth/utils': 0.5.3
   '@simplewebauthn/server': 14.2.1
-  '@aws-sdk/client-s3': 3.1199.0
-  '@aws-sdk/s3-request-presigner': 3.1199.0
+  '@aws-sdk/client-s3': 3.1200.0
+  '@aws-sdk/s3-request-presigner': 3.1200.0
 
   # Async jobs & workflows
-  '@hatchet-dev/typescript-sdk': 1.53.2
+  '@hatchet-dev/typescript-sdk': 1.54.0
 
   # Admin frontend (satnaing/shadcn-admin + React 19 + Vite 8 + Tailwind v4)
   '@json-render/core': 0.24.0
@@ -116,7 +116,7 @@ catalog:
   react-dom: ^19.3.1
   '@types/react': ^19.3.4
   '@types/react-dom': ^19.3.0
-  '@inlang/paraglide-js': 3.5.1
+  '@inlang/paraglide-js': 3.5.2
   vite: npm:@voidzero-dev/vite-plus-core@8.4.5000
   '@vitejs/plugin-react': ^6.4.0
   '@tailwindcss/vite': ^4.3.5
@@ -130,18 +130,18 @@ catalog:
   '@tanstack/router-plugin': ^1.170.3
   '@tanstack/react-store': ^0.11.4
   '@tanstack/react-table': ^9.3.8
-  '@tanstack/react-virtual': ^3.15.5
+  '@tanstack/react-virtual': ^3.15.7
   '@tanstack/react-form': ^1.33.6
-  '@tiptap/core': 3.35.3
-  '@tiptap/markdown': 3.35.3
-  '@tiptap/pm': 3.35.3
-  '@tiptap/react': 3.35.3
-  '@tiptap/starter-kit': 3.35.3
+  '@tiptap/core': 3.35.4
+  '@tiptap/markdown': 3.35.4
+  '@tiptap/pm': 3.35.4
+  '@tiptap/react': 3.35.4
+  '@tiptap/starter-kit': 3.35.4
   sonner: ^2.0.8
   cmdk: 1.1.1
   date-fns: ^4.4.0
   '@date-fns/tz': ^1.5.0
-  lucide-react: ^1.96.0
+  lucide-react: ^1.98.0
   qrcode.react: 4.2.0
   class-variance-authority: ^0.7.1
   clsx: ^2.1.1

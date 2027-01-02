@@ -7,7 +7,7 @@ TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Ce
 ## Design philosophy
 
 - Built for AI-assisted engineering economics: Effect v4 typed errors/dependencies, FCIS layering, custom Oxlint architectural rules and the `context` / `slice` / `verify` harness turn implicit conventions into deterministic feedback for both humans and AI, keeping ongoing changes, custom tooling maintenance and optional evolutions (such as RLS multi-tenancy) low-friction.
-- Current mainstream baselines: Node 26 is the current Active LTS release; the admin UI uses Base UI (shadcn's default foundation) and the TanStack suite; Cedar provides general-purpose, statically validated authorization; Drizzle 1.0 RC and oRPC v2 beta are mature, pinned via `catalog:` and regression-tested across the repo.
+- Current mainstream baselines: Node 26 is the current Active LTS release; the admin UI uses Base UI (shadcn's default foundation) and the TanStack suite; Cedar provides general-purpose, statically validated authorization; Drizzle 1.0 RC and oRPC v2 are mature, pinned via `catalog:` and regression-tested across the repo.
 - Core runs purely on TypeScript via `pnpm dev:lite` with no Docker or `.env`. Full development prepares optional native engines automatically.
 
 ## Start here
