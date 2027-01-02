@@ -1,6 +1,6 @@
 import type { AiReasoningEffort } from '@/app/modules/ai.gen'
+import { createObjectStore } from '@/stores/object-store'
 import { replaceEqualDeep } from '@tanstack/react-query'
-import { create } from 'zustand'
 
 import type { WorkbenchProjection } from '@verluma/contract'
 
@@ -89,7 +89,7 @@ const initialState = {
   observedApprovals: {},
 }
 
-export const useAiAssistantStore = create<AiAssistantState>()((set) => ({
+export const useAiAssistantStore = createObjectStore<AiAssistantState>((set) => ({
   ...initialState,
   threadKey: 0,
   show: (launch) =>

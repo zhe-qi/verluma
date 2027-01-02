@@ -3,14 +3,15 @@ import { refreshApprovalEvents, subscribeApprovalEvents } from '@/app/modules/ap
 import { refreshJobEvents, subscribeJobEvents } from '@/app/modules/exports.gen'
 import { buildApiUrl } from '@/lib/api-base'
 import { isTransientRequestError } from '@/lib/error-handler'
-import { invalidateNoticeQueries } from '@/lib/notice-query'
+import { invalidateNoticeQueries, noticeQueryKeys } from '@/lib/notice-query'
 import { showNotificationToast } from '@/lib/notification-preferences'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { isSigningOut, useAuthStore } from '@/stores/auth-store'
 import { useSettingsModalStore } from '@/stores/settings-modal-store'
 import { useTabsStore } from '@/stores/tabs-store'
-import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { Batcher } from '@tanstack/react-pacer'
+import { hashKey, type QueryClient, type QueryKey, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -36,6 +37,21 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
   let pendingCheck: AbortController | undefined
   const active = () => !signal.aborted && isCurrentSession(userId)
 
+  // 批次跟随登录会话，短暂断网仍保留已收到的刷新，退出则丢弃。
+  const batch = new Batcher<QueryKey[]>(
+    (events) => {
+      if (!active()) {
+        return
+      }
+      const keys = new Map(events.flat().map((key) => [hashKey(key), key]))
+      for (const queryKey of keys.values()) {
+        void queryClient.invalidateQueries({ queryKey })
+      }
+    },
+    { wait: 75, maxSize: 20 },
+  )
+  const refresh = (...keys: QueryKey[]) => batch.addItem(keys)
+
   function pause() {
     clearTimeout(retryTimer)
     pendingCheck?.abort()
@@ -46,6 +62,8 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
 
   function stop() {
     controller.abort()
+    batch.cancel()
+    batch.clear()
     pause()
   }
 
@@ -122,7 +140,7 @@ export function subscribeStreamRecovery(queryClient: QueryClient, userId: string
     const onError = () => onFailure(source.readyState === EventSource.CLOSED)
     source.addEventListener('open', onOpen)
     source.addEventListener('error', onError)
-    const unsubscribe = subscribeAdminEvents(source, queryClient, userId, stop)
+    const unsubscribe = subscribeAdminEvents(source, queryClient, userId, stop, refresh)
     disconnect = () => {
       source.removeEventListener('open', onOpen)
       source.removeEventListener('error', onError)
@@ -159,9 +177,10 @@ function subscribeAdminEvents(
   queryClient: QueryClient,
   userId: string,
   stop: () => void,
+  refresh: (...keys: QueryKey[]) => void,
 ) {
-  const unsubscribeApprovals = subscribeApprovalEvents(source, queryClient)
-  const unsubscribeJobs = subscribeJobEvents(source, queryClient, (kind) =>
+  const unsubscribeApprovals = subscribeApprovalEvents(source, refresh)
+  const unsubscribeJobs = subscribeJobEvents(source, refresh, (kind) =>
     showNotificationToast(userId, kind),
   )
 
@@ -170,8 +189,7 @@ function subscribeAdminEvents(
       return
     }
     // 站内信落库后统一刷新未读汇总与列表，保证红点与消息流实时同步
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.unreadSummary.key() })
-    void queryClient.invalidateQueries({ queryKey: orpc.notifications.list.key() })
+    refresh(orpc.notifications.unreadSummary.key(), orpc.notifications.list.key())
     const payload = parseEventData(event.data, NotificationPayload)
     if (payload) {
       toast.info(payload.title, { description: payload.content })
@@ -182,7 +200,7 @@ function subscribeAdminEvents(
     if (!isCurrentSession(userId)) {
       return
     }
-    invalidateNoticeQueries(queryClient)
+    refresh(...noticeQueryKeys())
     const notice = parseEventData(event.data, NoticePayload)
     const title = notice?.title
     if (notice?.noticeType !== 'announcement' || showNotificationToast(userId, 'notice')) {

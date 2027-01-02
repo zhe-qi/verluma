@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
+import { RPCSerializer } from '@orpc/client'
 import { eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { Clock, Effect, Layer, ManagedRuntime } from 'effect'
 import { describe, expect, it as baseTest, vi } from 'vitest'
 
+import { collectStaleStorageObjects } from '#features/resources/tasks'
 import { createHttpApp } from '#http/app'
 import { AuditService } from '#infra/audit.layer'
 import { AuthService } from '#infra/auth.layer'
@@ -492,7 +494,7 @@ describe('管理台跨模块接口集成', () => {
       expect(download.statusCode).toBe(200)
       expect(download.data?.downloadUrl).toContain('X-Stub-Sign=download')
 
-      // 4. 头像直传安全收敛（B4/M15）：可信转码上线前 presign 一律 422，auth.me 回退默认头像（null）
+      // 4. 禁用原文件直传，仅允许当前用户提交通过服务端解码校验的 WebP。
       const avatarPresign = await ctx.rpcCall('admin/auth/presignAvatarUpload', {
         mimeType: 'image/png',
         sizeBytes: 1024,
@@ -506,6 +508,94 @@ describe('管理台跨模块接口集成', () => {
       )
       expect(meWithDefaultAvatar.statusCode).toBe(200)
       expect(meWithDefaultAvatar.data?.user.avatarUrl).toBeNull()
+
+      const cookie = 'better-auth.session_token=admin-cookie'
+      const updateAvatar = async (bytes: Uint8Array<ArrayBuffer>) => {
+        const form = new RPCSerializer().serialize({
+          avatarWebp: new File([bytes], 'avatar.webp', { type: 'image/webp' }),
+        })
+        if (!(form instanceof FormData)) {
+          throw Error('应通过 multipart 上传头像')
+        }
+        const req = new Request('http://localhost', { method: 'POST', body: form })
+        return ctx.app.inject({
+          method: 'POST',
+          url: '/api/rpc/admin/auth/updateProfile',
+          headers: {
+            cookie,
+            origin: env.ADMIN_ORIGIN,
+            'content-type': req.headers.get('content-type')!,
+          },
+          payload: Buffer.from(await req.arrayBuffer()),
+        })
+      }
+      expect((await updateAvatar(Buffer.alloc(64))).statusCode).toBe(422)
+      const bytes = Buffer.from(
+        'UklGRiQAAABXRUJQVlA4TBgAAAAv/8A/AAfQ//73v/8BAEX6/58i+p/6338=',
+        'base64',
+      )
+      const saved = await updateAvatar(bytes)
+      expect(saved.statusCode).toBe(200)
+      const url = saved.json().json.avatarUrl as string
+      expect(url).toMatch(
+        new RegExp('^' + env.ADMIN_ORIGIN + '/api/avatars/' + ADMIN_USER_ID + '/'),
+      )
+      const path = new URL(url).pathname
+      const readAvatar = async () =>
+        (await ctx.rpcCall<{ user: { avatarUrl: string | null } }>('admin/auth/me', {})).data?.user
+          .avatarUrl
+      expect(await readAvatar()).toBe(url)
+      const get = (token: string) =>
+        ctx.app.inject({ method: 'GET', url: path, headers: { cookie: token } })
+      expect((await get('')).statusCode).toBe(401)
+      const member = 'better-auth.session_token=member-cookie'
+      expect((await get(member)).statusCode).toBe(404)
+      const db = drizzle({ client: harness.pg })
+      const roleId = randomUUID()
+      await db.insert(roles).values({
+        id: roleId,
+        code: 'avatar_reader',
+        name: '用户查看',
+        permissions: ['user:read'],
+        dataScope: 'SELF_ONLY',
+      })
+      await db.insert(userRoles).values({ userId: MEMBER_USER_ID, roleId })
+      expect((await get(member)).statusCode).toBe(404)
+      await db.update(roles).set({ dataScope: 'ALL' }).where(eq(roles.id, roleId))
+      const visible = await get(member)
+      expect(visible.statusCode).toBe(200)
+      expect(visible.rawPayload).toEqual(bytes)
+      const listing = await ctx.rpcCall<{ items: Array<{ id: string; avatarUrl?: string }> }>(
+        'admin/users/list',
+        { page: 1, pageSize: 50 },
+      )
+      expect(listing.data?.items.find((item) => item.id === ADMIN_USER_ID)?.avatarUrl).toBe(path)
+      await db.delete(userRoles).where(eq(userRoles.roleId, roleId))
+      expect((await get(member)).statusCode).toBe(404)
+      expect(
+        (await ctx.app.inject({ method: 'GET', url: '/api/avatars/bad/bad', headers: { cookie } }))
+          .statusCode,
+      ).toBe(404)
+      const image = await get(cookie)
+      expect(image.statusCode).toBe(200)
+      expect(image.rawPayload).toEqual(bytes)
+      expect(image.headers['content-type']).toBe('image/webp')
+      const second = await updateAvatar(bytes)
+      expect(second.statusCode).toBe(200)
+      expect((await get(cookie)).statusCode).toBe(404)
+      expect(
+        (
+          await ctx.rpcCall<{ avatarUrl: string | null }>('admin/auth/updateProfile', {
+            avatarWebp: null,
+          })
+        ).data?.avatarUrl,
+      ).toBeNull()
+      expect(await readAvatar()).toBeNull()
+      const storage = await ctx.runtime.runPromise(StorageService)
+      const key = path.slice('/api/'.length)
+      expect(await ctx.runtime.runPromise(storage.headObject(key))).not.toBeNull()
+      expect((await ctx.runtime.runPromise(collectStaleStorageObjects())).processed).toBe(2)
+      expect(await ctx.runtime.runPromise(storage.headObject(key))).toBeNull()
     } finally {
       await ctx.close()
     }

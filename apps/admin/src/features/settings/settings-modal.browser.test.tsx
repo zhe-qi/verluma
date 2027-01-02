@@ -297,3 +297,95 @@ test('桌面端支持拖拽顶栏移动窗口、拖拽边缘缩放以及双击�
     .poll(() => Math.round(windowEl.getBoundingClientRect().width))
     .toBe(Math.round(initialRect.width))
 })
+
+test('设置头像使用实际编码字节显示体积、切换质量、保存并恢复默认', async () => {
+  renderSettingsModal()
+  const original = window.fetch.bind(window)
+  const avatarUrl = new URL('/api/avatars/me/test', location.origin).href
+  let uploaded: File | null = null
+  const fetcher = vi.spyOn(window, 'fetch').mockImplementation(async (url, init) => {
+    const path = url instanceof Request ? url.url : String(url)
+    const user = useAuthStore.getState().auth.user
+    if (path.includes('/auth/updateProfile')) {
+      const part = init?.body instanceof FormData ? init.body.get('0') : null
+      uploaded = part instanceof File ? part : null
+      return Response.json({
+        json: { ...user, avatarUrl: uploaded ? avatarUrl : null },
+      })
+    }
+    if (path.includes('/auth/me')) {
+      return Response.json({
+        json: {
+          user: { ...user, avatarUrl: uploaded ? avatarUrl : null },
+          department: null,
+          roles: [],
+          permissions: [],
+          isSuperAdmin: true,
+        },
+      })
+    }
+    if (path === avatarUrl && uploaded) {
+      return new Response(uploaded)
+    }
+    return original(url, init)
+  })
+  onTestFinished(() => {
+    fetcher.mockRestore()
+  })
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('编辑头像').first().click()
+  // 生成不依赖默认头像素材的 512 像素测试图，原尺寸验证无损路径。
+  await expect.element(button('右转')).toBeVisible()
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 512
+  const ctx = canvas.getContext('2d')!
+  const gradient = ctx.createLinearGradient(0, 0, 512, 512)
+  gradient.addColorStop(0, '#10a2e1')
+  gradient.addColorStop(1, '#df001a')
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, 512, 512)
+  const expected = ctx.getImageData(0, 0, 512, 512).data
+  const file = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)))
+  const transfer = new DataTransfer()
+  transfer.items.add(new File([file], 'avatar.png', { type: 'image/png' }))
+  page
+    .getByRole('dialog', { name: '编辑头像' })
+    .element()
+    .dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: transfer }))
+  await expect.element(page.getByText('512 × 512', { exact: true })).toBeVisible()
+  await button('右转').click()
+  await button('撤销').click()
+  await button('下一步').click()
+  const dialog = page.getByRole('dialog', { name: '保存头像' })
+  const preview = dialog.getByRole('img', { name: '实际显示效果' })
+  await expect.element(preview).toBeVisible()
+  const read = async () =>
+    new Uint8Array(await (await fetch(preview.element().getAttribute('src')!)).arrayBuffer())
+  const lossless = await read()
+  expect(new TextDecoder().decode(lossless.slice(12, 16))).toBe('VP8L')
+  const image = await createImageBitmap(new Blob([lossless]))
+  expect([image.width, image.height]).toEqual([512, 512])
+  ctx.drawImage(image, 0, 0)
+  image.close()
+  const decoded = ctx.getImageData(0, 0, 512, 512).data
+  expect(decoded.every((v, i) => v === expected[i])).toBe(true)
+  await button('自定义').click()
+  await expect.element(preview).toBeVisible()
+  const previous = preview.element().getAttribute('src')
+  const slider = dialog.getByRole('group', { name: '质量' })
+  await slider.click()
+  await expect.poll(() => preview.elements()[0]?.getAttribute('src') ?? previous).not.toBe(previous)
+  const bytes = await read()
+  expect(new TextDecoder().decode(bytes.slice(12, 16))).toBe('VP8 ')
+  await expect.element(dialog.getByText((bytes.length / 1024).toFixed(1) + ' KiB')).toBeVisible()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
+  await expect.poll(() => useAuthStore.getState().auth.user?.avatarUrl).toBe(avatarUrl)
+  expect(new Uint8Array(await (await fetch(avatarUrl)).arrayBuffer())).toEqual(bytes)
+  await button('编辑头像').first().click()
+  await button('恢复默认头像').click()
+  await page
+    .getByRole('dialog', { name: '恢复默认头像' })
+    .getByRole('button', { name: '保存' })
+    .click()
+  await expect.poll(() => useAuthStore.getState().auth.user?.avatarUrl).toBeNull()
+})

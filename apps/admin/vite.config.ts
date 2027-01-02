@@ -122,6 +122,8 @@ export default defineConfig(({ command, mode }) => {
         ...(existsSync(path.join(__dirname, 'src/app/modules/ai.installed.ts'))
           ? ['@ai-sdk/react', 'ai', 'streamdown']
           : []),
+        '@jsquash/webp/codec/enc/webp_enc.js',
+        '@jsquash/webp/meta',
         'recharts',
         '@tanstack/react-table',
         'lucide-react',

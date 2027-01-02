@@ -36,7 +36,7 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
 
 <!-- template:start -->
 
-Optional modules cover departments, approvals, imports and exports, Typst PDF printing, operations, an AI assistant and external assistant access. Projects start in single-tenant mode. See the [multi-tenancy guide](https://zheqi.mom/docs/multi-tenant) for tenant isolation.
+[Initialize a new project with AI](#initialize-a-new-project-with-ai) using a prompt for your workflow. Optional modules cover departments, approvals, imports and exports, Typst PDF printing, operations, an AI assistant and external assistant access. Projects start in single-tenant mode. See the [multi-tenancy guide](https://zheqi.mom/docs/multi-tenant) for tenant isolation.
 
 <!-- template:end -->
 
@@ -81,7 +81,7 @@ Verluma organizes code by business domain. Within each domain, it separates pure
 
 - **Dependency direction.** Alongside the service-layer SQL rule, `no-io-in-logic` restricts imports of Effect, database schemas and Node built-ins in pure logic. [Admin import rules](.oxlintrc.json) restrict dependencies on the server runtime and database packages.
 - **Contract consistency.** Zod schemas supply both oRPC types and OpenAPI definitions. TypeScript identifies incompatible callers after a contract change.
-- **Module composition.** Generated registries connect optional modules to the core. `pnpm gen:check` detects stale output. Template tests generate temporary projects to check module combinations.
+- **Module composition.** Generated registries connect optional modules to the core. `pnpm gen:check` detects stale output. Check modules, routes and tables in the new copy.
 
 <!-- template:start -->
 
@@ -181,21 +181,77 @@ For day-to-day development, run `pnpm dev` in an interactive terminal. It starts
 
 <!-- template:start -->
 
-### Create a project from the template
+### Initialize a new project with AI
 
-From the template repository root, choose a new or empty directory outside the repository.
+Open the Verluma source repository in a coding assistant that can edit files and run commands. Copy one prompt below and replace `../my-app` with an unused path outside the repository. The [initialize-verluma skill](.agents/skills/initialize-verluma/SKILL.md) works independently of the in-app assistant.
 
-```bash
-pnpm install --frozen-lockfile
-pnpm template create --out ../my-app --tables csv,excelize
-cd ../my-app
-pnpm install --frozen-lockfile
-pnpm context
+**Use a fresh copy and an empty database only.** For existing data or migration history, keep the migrations and ledger and apply incremental changes.
+
+**Core only**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Keep only the core. Test users, roles, dictionaries, system settings and data access without departments.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
 ```
 
-The last command lists the features in your new project. This example includes both Rust CSV and Go Excelize. With imports and exports enabled, specify `--tables csv`, `--tables excelize`, or both as shown above. Without imports and exports, you can still select either component for the knowledge base. Omitting both leaves TXT and Markdown available unless you configure a document service. Append `--dry-run` to the `template create` command for a preview. For a minimal project, add `--without ai,external,approvals,departments,exports,imports,ops,printing`. To omit just a few modules, list only those. Imports and exports share a page, so keep or remove them together.
+**Departments and approvals**
 
-The generator rebuilds the registries, routes, Cedar schema, and initial migration for your selection. The directory name `my-app` does not determine the package names. To rename packages and database roles, run `pnpm rename` before initializing the database. See the [template customization guide](https://zheqi.mom/docs/create-project), then follow the quick start above.
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only departments and approvals to the core. Test manager approval of announcements, revocation and visibility for unauthorized users.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**AI and context engine**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only the built-in AI assistant and context engine. Keep knowledge retrieval and shared proposals. Exclude external assistants and spreadsheet engines. Test access and retrieval with a stub, without paid calls.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**CSV only for imports and exports**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only imports and exports with Rust CSV. Test import validation and export downloads. Check that XLSX is unavailable and no proposal tables or UI remain.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**Enterprise directory and operations**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only departments, enterprise identity and operations. Test directory sync with fixtures, access to the operations console and webhook permissions. Do not connect to a live directory.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**External assistant only**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only external assistant access. Keep shared proposals and public MCP. Check that unauthorized calls fail, writes require confirmation and the built-in assistant is absent.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**Excel and PDF printing**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+Add only imports and exports with Go Excelize, plus Typst PDF printing. Test XLSX validation, downloads and a sample PDF. Exclude CSV.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+**Custom requirements**
+
+```text
+Use initialize-verluma to create a fresh copy in ../my-app for an empty database. Leave the source untouched.
+My requirements are [describe users, workflows, formats and exclusions]. Identify required modules, shared dependencies and open questions. Resolve ambiguity before keeping only what is needed.
+Record the upstream baseline in verluma.lock. Build, test and report the installed modules, results and gaps.
+```
+
+Run `pnpm context` in the new project to inspect its domains. To change package names and database roles, use `pnpm rename` before the first database setup. Then follow the quick start above. See the [project guide](https://zheqi.mom/docs/create-project) in Chinese.
 
 <!-- template:end -->
 
@@ -212,7 +268,7 @@ pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-1. If the template had uncommitted changes and its baseline already included the fix, `next` asks you to run `--verify` first. If it passes, skip to acceptance in step 3. When a patch is needed, `patch` prepares and checks it. The apply command in `next` checks the working tree again and preserves staged changes.
+1. If a legacy baseline included uncommitted changes and its baseline already included the fix, `next` asks you to run `--verify` first. If it passes, skip to acceptance in step 3. When a patch is needed, `patch` prepares and checks it. The apply command in `next` checks the working tree again and preserves staged changes.
 2. If edits overlap, compare the base, local, and upstream versions and resolve conflicts with your business logic in mind. Run the listed rebuilds or incremental steps. If interrupted, rerun `patch` in the same working tree.
 3. Run `pnpm verluma patch <fix-id> --verify`. Once the checks pass, use `pnpm verluma patch <fix-id> --accept` to run them again and record the fix in `verluma.lock`. Run `updates` again to see what remains.
 
@@ -247,7 +303,7 @@ Only `fetch` needs a network connection. The diff shows edits made upstream, loc
 
 - The **base version** comes from `verluma.lock`, which records the selected modules, baseline commit, tree hash, and any release tag pointing exactly at that commit. If the baseline is missing, use `--base <ref>` to specify a known fork point.
 - The **target version** defaults to the highest stable version tag in the local template clone, such as `v1.2.3` or `1.2.3`. If the clone has no release tags, specify a target with `--to <ref>`.
-- If a **new project already has local changes**, check `sourceDirty` to see whether the template had pending changes. The generator copies supported uncommitted source files. Both those edits and the generator's own transformations count as local differences.
+- If a **new project already has local changes**, compare initialization edits with the upstream commit in the lockfile. Older projects may also record uncommitted source changes in `sourceDirty`.
 
 ## Development and deployment
 

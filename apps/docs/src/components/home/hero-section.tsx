@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { ArrowRight, Check, Copy, Terminal } from 'lucide-react';
+import { ArrowRight, Check, Copy } from 'lucide-react';
 import { motion } from 'motion/react';
 import { appLogoUrl, githubUrl } from '@/lib/shared';
 import { ContractWorkbench } from './contract-workbench';
@@ -16,12 +16,12 @@ const TECH_STACK = [
   'React 19',
 ] as const;
 
-const TEMPLATE_COMMAND =
-  'git clone https://github.com/zhe-qi/verluma.git && cd verluma && pnpm install --frozen-lockfile && pnpm template create --out ../my-app --tables csv,excelize';
+const INITIALIZATION_PROMPT =
+  '请从 https://github.com/zhe-qi/verluma 获取源仓，按 initialize-verluma 在仓库外的 ../my-app 新建仅含核心的空库项目。不改源仓，记录上游基线到 verluma.lock，构建并验证用户权限，报告结果和未测项。';
 
 export function HeroSection() {
   const { copiedKey, copy } = useCopyFeedback();
-  const isCopied = copiedKey === TEMPLATE_COMMAND;
+  const isCopied = copiedKey === INITIALIZATION_PROMPT;
 
   return (
     <section className="relative overflow-hidden pt-14 pb-3 sm:pt-20 sm:pb-7 lg:pt-24 lg:pb-9">
@@ -77,30 +77,29 @@ export function HeroSection() {
             </a>
           </div>
 
-          {/* 模板生成命令 */}
+          {/* 项目初始化提示词 */}
           <div className="mx-auto mt-6 flex max-w-2xl items-center justify-between gap-3 rounded-xl border border-fd-border/90 bg-fd-card/95 px-3 py-3 text-left shadow-xs sm:px-4">
-            <div className="vl-scroll-thin min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs sm:text-[12.5px]">
-              <div className="inline-flex items-center gap-2">
-                <Terminal aria-hidden="true" className="size-3.5 shrink-0 text-[var(--vl-accent)]" />
-                <span aria-hidden="true" className="select-none text-fd-muted-foreground">$</span>
-                <code className="font-medium text-fd-foreground">{TEMPLATE_COMMAND}</code>
-              </div>
+            <div className="min-w-0 flex-1 text-xs leading-relaxed sm:text-sm">
+              <Link to="/docs/$" params={{ _splat: 'create-project' }} className="font-medium text-[var(--vl-accent)] hover:underline">
+                用 AI 初始化新项目 · 查看更多示例
+              </Link>
+              <p className="mt-1 break-words text-fd-muted-foreground">{INITIALIZATION_PROMPT}</p>
             </div>
 
             <motion.button
               type="button"
               whileTap={{ scale: 0.94 }}
               transition={SPRING_SNAPPY}
-              onClick={() => void copy(TEMPLATE_COMMAND, TEMPLATE_COMMAND)}
+              onClick={() => void copy(INITIALIZATION_PROMPT, INITIALIZATION_PROMPT)}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                 isCopied
                   ? 'border-[var(--vl-accent-border)] bg-[var(--vl-accent-soft)] text-[var(--vl-accent)]'
                   : 'border-fd-border bg-fd-background/90 text-fd-muted-foreground hover:text-fd-foreground'
               }`}
-              aria-label="一键复制克隆与生成命令"
+              aria-label="复制给编程助手的初始化提示词"
             >
               {isCopied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-              <span>{isCopied ? '已复制' : '一键复制'}</span>
+              <span>{isCopied ? '已复制' : '复制提示词'}</span>
             </motion.button>
           </div>
         </div>

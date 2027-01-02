@@ -1,5 +1,5 @@
+import { useDebouncer } from '@tanstack/react-pacer'
 import {
-  useEffectEvent,
   useLayoutEffect,
   useState,
   type ChangeEvent,
@@ -21,20 +21,24 @@ export function useSearchInput(value: string, onChange: (value: string) => void,
     setDraft(null)
   }
 
-  const submitDraft = useEffectEvent((text: string) => {
-    setDraft(null)
-    onChange(text)
-  })
+  const debouncer = useDebouncer(
+    (text: string) => {
+      setDraft(null)
+      onChange(text)
+    },
+    { wait: delay },
+  )
 
   useLayoutEffect(() => {
     if (!draft || draft.base !== value || draft.composing || draft.text === value) {
       return
     }
-    const timer = setTimeout(() => submitDraft(draft.text), delay)
-    return () => clearTimeout(timer)
-  }, [delay, draft, value])
+    debouncer.maybeExecute(draft.text)
+    return debouncer.cancel
+  }, [debouncer, delay, draft, value])
 
   function submit(text: string) {
+    debouncer.cancel()
     setDraft(null)
     if (text !== value) {
       onChange(text)

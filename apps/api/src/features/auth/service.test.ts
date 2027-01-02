@@ -13,6 +13,7 @@ import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
 import { SessionStoreService } from '#infra/session-store'
+import { StorageService } from '#infra/storage.layer'
 import { currentInstant } from '#shared/current-instant'
 import { appError, type AppError } from '#shared/errors'
 import { hashPasswordEffect } from '#shared/password'
@@ -25,10 +26,10 @@ import {
 import { SseHubService } from '#shared/sse-hub'
 import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
-import { auditLayerStub, redisLayerStub } from '#testing/stubs/index'
+import { auditLayerStub, redisLayerStub, storageLayerStub } from '#testing/stubs/index'
 import { ALL_PERMISSIONS, createAuthzEvaluator, loadDefaultAuthzBundle } from '@verluma/authz'
 import { instantToDate } from '@verluma/db/columns'
-import { accounts, users, verifications } from '@verluma/db/schema'
+import { accounts, storageDeleteQueue, users, verifications } from '@verluma/db/schema'
 import { seedDatabase } from '@verluma/db/seed'
 
 import {
@@ -41,6 +42,7 @@ import {
   updateProfile,
 } from './service.ts'
 
+const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
 const MEMBER_USER_ID = '0195b4e2-0000-7000-8000-000000000202'
 const MISSING_USER_ID = '0195b4e2-0000-7000-8000-000000009999'
 
@@ -193,6 +195,72 @@ describe('auth.me 档案读取与缺失主体拦截', () => {
         Effect.provide(harness.dbLayer),
       ),
   )
+
+  it('头像写入仅影响本人，审计只存摘要，更新其他资料不清除头像', async () => {
+    const logs: AuditLogInput[] = []
+    const encoded = 'UklGRiQAAABXRUJQVlA4TBgAAAAv/8A/AAfQ//73v/8BAEX6/58i+p/6338='
+    const avatarWebp = new File([Buffer.from(encoded, 'base64')], 'avatar.webp', {
+      type: 'image/webp',
+    })
+    await Effect.runPromise(
+      harness
+        .runInRollbackTx(() =>
+          Effect.gen(function* () {
+            const db = yield* DbService
+            const saved = yield* updateProfile({ avatarWebp })
+            assert.include(saved.avatarUrl ?? '', '/api/avatars/' + MEMBER_USER_ID + '/')
+            const owners = yield* db.use((d) =>
+              d.select({ id: users.id }).from(users).where(eq(users.image, saved.avatarUrl!)),
+            )
+            assert.deepStrictEqual(owners, [{ id: MEMBER_USER_ID }])
+            assert.strictEqual(
+              (yield* updateProfile({ name: '新名字' })).avatarUrl,
+              saved.avatarUrl,
+            )
+            const malformed = yield* Effect.exit(
+              updateProfile({
+                avatarWebp: new File([avatarWebp.slice(0, -8)], 'bad.webp', { type: 'image/webp' }),
+              }),
+            )
+            assert.strictEqual(extractErrorCode(malformed), 'UNPROCESSABLE_ENTITY')
+            assert.isNull((yield* updateProfile({ avatarWebp: null })).avatarUrl)
+            // 上传完成后账号被停用，资料写入回滚，待回收记录必须保留。
+            yield* db.use((d) =>
+              d.update(users).set({ status: 'disabled' }).where(eq(users.id, MEMBER_USER_ID)),
+            )
+            const rejected = yield* Effect.exit(updateProfile({ avatarWebp }))
+            assert.strictEqual(extractErrorCode(rejected), 'ACCOUNT_DISABLED')
+            const pending = yield* db.use((d) =>
+              d
+                .select()
+                .from(storageDeleteQueue)
+                .where(eq(storageDeleteQueue.reason, 'avatar_pending')),
+            )
+            assert.lengthOf(pending, 1)
+            const storage = yield* StorageService
+            assert.isNotNull(yield* storage.headObject(pending[0]!.objectKey))
+          }),
+        )
+        .pipe(
+          Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
+          Effect.provide(
+            Layer.mergeAll(
+              harness.dbLayer,
+              auditLayerStub(logs),
+              storageLayerStub(),
+              EnvService.layer({ ...defaults, NODE_ENV: 'test' }),
+            ),
+          ),
+        ),
+    )
+    expect(logs).toHaveLength(3)
+    expect(JSON.stringify(logs)).not.toContain(encoded)
+    expect(logs[0]?.afterSnapshot).toMatchObject({ avatarDigest: expect.any(String) })
+    expect(logs[2]?.beforeSnapshot).toEqual(
+      expect.objectContaining({ avatarDigest: expect.any(String) }),
+    )
+    expect(logs[2]?.afterSnapshot).toMatchObject({ avatarDigest: null })
+  })
 
   it('会话主体在数据库中不存在时显式返回 UNAUTHORIZED，禁止静默兜底假数据', async () => {
     const exit = await Effect.runPromiseExit(
@@ -437,7 +505,6 @@ describe('auth 密码重置与改密安全边界', () => {
     ['PASSWORD_CHANGE_REQUIRED', { mustChangePassword: true }],
     ['TWO_FACTOR_REQUIRED', { twoFactorEnabled: false }],
   ] as const)('更新个人资料前账号状态已变为 %s，拒绝写入且不记录成功审计', async (code, patch) => {
-    const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
     const logs: AuditLogInput[] = []
     await Effect.runPromise(
       harness
@@ -465,7 +532,7 @@ describe('auth 密码重置与改密安全边界', () => {
               AUTH_2FA_ROLES: 'member',
             }),
           ),
-          Effect.provide(Layer.merge(harness.dbLayer, auditLayerStub(logs))),
+          Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub(logs), storageLayerStub())),
         ),
     )
   })
@@ -488,7 +555,17 @@ describe('auth 密码重置与改密安全边界', () => {
       )
       .pipe(
         Effect.provideService(CurrentActor, makeActor(MEMBER_USER_ID)),
-        Effect.provide(Layer.mergeAll(harness.dbLayer, auditLayerStub())),
+        Effect.provide(
+          Layer.mergeAll(
+            harness.dbLayer,
+            auditLayerStub(),
+            storageLayerStub(),
+            EnvService.layer({
+              ...defaults,
+              NODE_ENV: 'test',
+            }),
+          ),
+        ),
       ),
   )
 

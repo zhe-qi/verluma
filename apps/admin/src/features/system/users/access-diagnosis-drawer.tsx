@@ -2,12 +2,12 @@ import { DetailDrawerShell } from '@/components/shells/detail-drawer-shell'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import type { DetailDrawerController } from '@/hooks/use-detail-drawer'
 import { DATA_SCOPE_LABELS } from '@/lib/data-scope'
 import { orpc } from '@/lib/orpc'
 import { displayDepartmentName, displayUserDepartment, displayUserName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
@@ -60,7 +60,7 @@ function Diagnosis({ user }: { readonly user: AdminUser }) {
   const [operation, setOperation] = useState<DiagnoseAccessInput['operation']>('read')
   const [search, setSearch] = useState('')
   const [target, setTarget] = useState<{ value: string; label: string }>()
-  const keyword = useDebouncedValue(search.trim(), 250)
+  const [keyword] = useDebouncedValue(search.trim(), { wait: 250 })
   const users = useQuery(
     orpc.users.list.queryOptions({
       input: { page: 1, pageSize: 20, keyword: keyword || undefined },

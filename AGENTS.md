@@ -28,7 +28,8 @@
 
 <!-- template:start -->
 
-- 模板源仓（含 `scripts/template/modules.mjs`）改动可裁剪文件时须保留 `<!-- module:... -->` 与 `<!-- template:start -->` 标记。本地按影响范围验证，装配矩阵交给模板 PR 工作流，排查裁剪问题时再手动运行。`apps/docs` 为独立工作区，不由根 `pnpm run check:ci` 校验。
+- 初始化项目按 [initialize-verluma](.agents/skills/initialize-verluma/SKILL.md) 在仓库外新建副本，仅限空库，记录上游基线。存量工程保留迁移和账本，只追加增量。
+- 源仓模块地图见 `scripts/template/modules.mjs` 和 `scripts/template/modules.gen.mjs`。改动可裁剪文件时须保留 `<!-- module:... -->` 与 `<!-- template:start -->` 标记及对应结束标记。开发脚本测试用 `pnpm run test:tools`。`apps/docs` 为独立工作区，不由根 `pnpm run check:ci` 校验。
 
 <!-- template:end -->
 

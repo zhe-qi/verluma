@@ -142,17 +142,26 @@ export function trimmedConsumer(file: string) {
     return true
   }
   if (
-    /^apps\/api\/src\/(?:features\/(?:ai\/(?:eval|service)|approvals\/adapters|notices\/notices-inbox|system-closed-loop)|http\/plugins\/ai\.plugin)\.test\.ts$/.test(
+    /^apps\/api\/src\/(?:features\/(?:ai\/(?:eval|service)|notices\/notices-inbox|system-closed-loop)|http\/plugins\/ai\.plugin)\.test\.ts$/.test(
       file,
     )
   ) {
     return absent('departments') || absent('exports')
   }
-  if (file === 'apps/api/src/features/crud-query-cost.test.ts') {
+  if (file === 'apps/api/src/contract-consistency.authz.test.ts') {
+    return absent('ai') || absent('departments')
+  }
+  if (file === 'apps/api/src/features/approvals/adapters.exports.test.ts') {
+    return absent('departments') || absent('exports') || !existsSync('libs/csv/package.json')
+  }
+  if (
+    file === 'apps/api/src/features/approvals/adapters.test.ts' ||
+    file === 'apps/api/src/features/crud-query-cost.test.ts'
+  ) {
     return absent('departments')
   }
   return (
-    /^apps\/api\/src\/(?:features\/(?:slices|departments\/user-authz-escalation)|http\/app)\.test\.ts$/.test(
+    /^apps\/api\/src\/(?:features\/(?:slices|departments\/user-authz-escalation\.exports)|http\/app)\.test\.ts$/.test(
       file,
     ) && absent('exports')
   )
@@ -425,24 +434,27 @@ export function selectTests(
     }
   })
   // 合并生成物不能取消契约门禁，也不能仅靠一致性检查给未知源码标记已覆盖。
+  const contractTests = contractPaths.length
+    ? globSync([
+        'libs/contract/src/contracts*.test.ts',
+        'libs/authz/src/authz.test.ts',
+        'apps/api/src/contract-consistency*.test.ts',
+      ])
+        .map((file) => file.replaceAll('\\', '/'))
+        .sort()
+    : []
   for (const path of contractPaths) {
-    for (const file of [
-      'libs/contract/src/contracts.test.ts',
-      'libs/authz/src/authz.test.ts',
-      'apps/api/src/contract-consistency.test.ts',
-    ]) {
-      if (existsSync(file)) {
-        targets.push({
-          path,
-          layer: 'unit',
-          file,
-          reason: '契约与授权一致性',
-          expanded: false,
-          deferred: false,
-          tags: [],
-          lines: [],
-        })
-      }
+    for (const file of contractTests) {
+      targets.push({
+        path,
+        layer: 'unit',
+        file,
+        reason: '契约与授权一致性',
+        expanded: false,
+        deferred: false,
+        tags: [],
+        lines: [],
+      })
     }
   }
   const active = targets.filter((t) => !t.deferred)
@@ -487,7 +499,7 @@ export function selectTests(
       wide.push({
         layer: 'unit',
         paths: scope?.widePaths ?? inputs.map((c) => c.path),
-        reason: '模板作用域回退全部单测',
+        reason: '模块选测回退全部单测',
       })
     }
   } else if (units.length) {

@@ -257,7 +257,7 @@ docker run --rm --pull=never --network=none --read-only --user node --memory=384
 
 主程序、Worker 和 WASM 需同步构建为 v3。公共交付会话请同步根目录第三方材料文档中关于 CSV 零依赖的旧描述，将 `libs/csv/LICENSES.md` 纳入完整模板与发行许可，确认构建环境可获取两个锁定的 Rust 依赖。运行镜像无需 Cargo、Rust 或额外解析引擎。
 
-1. 在 API 工作区声明 `@verluma/csv`，同步 pnpm 锁、模块交付范围和测试影响。只允许专属 infra 适配层导入，按授权处理 lint 边界、版本和第三方声明。完整模板交付 `src/**`、`LICENSES.md`、`package.json`、`scripts/build.mjs`、Rust 源码与两个 Cargo 文件，排除实验、说明、target 与 dist。裁剪导入导出时移除包、依赖、工具链与复制步骤。更新根镜像和管理台镜像、CI、开发启动与派生工程，API 和后台运行层只复制两个同版产物。
+1. 在 API 工作区声明 `@verluma/csv`，同步 pnpm 锁、模块交付范围和测试影响。只允许专属 infra 适配层导入，按授权处理 lint 边界、版本和第三方声明。完整模板交付 `src/**`、`LICENSES.md`、`package.json`、`scripts/build.mjs`、Rust 源码与两个 Cargo 文件，排除实验、说明、target 与 dist。仅在导入导出和上下文引擎都不使用 CSV 时移除包、依赖、工具链与复制步骤。更新根镜像和管理台镜像、CI、开发启动与派生工程，API 和后台运行层只复制两个同版产物。
 2. 通过可选模块 Layer 和 Scope 创建、关闭池。部署校验 `size` 能承接 Hatchet slots、slotCost 和并发组允许的本地文件并发，与 XLSX、常规任务共享 CPU 和内存预算。按任务冻结读写总额、字段和批次策略。读传 `maxInputBytes`，写传 `maxOutputBytes` 作为 `limits.maxBytes`。把实际剩余截止时间传入每次调用，给提交、上传及失败回写预留时间。
 3. 用 acquire/use/release 托管异步迭代，确保每次拉取也能传播中断。源按需打开，先取消阻塞 I/O，再调用迭代器 return，最后等待任务回收。读取完整私有快照并校验长度、摘要、格式和规则版本。序号幂等、连续检查点、执行标识、审批、失败报告和重放归业务层。不要按文件偏移恢复，不接纳无版本任务。报告生成前释放读取名额。
 4. 导出按冻结投影和唯一游标分页。下游暂存有空间才继续拉取，独立计量数据库页、编码块、S3 分段与重试。不要逐页等待分段落盘。完整结束后核验全文件摘要与长度，再登记唯一结果。取消、崩溃或超限必须中止未完成上传并清理未发布对象。

@@ -299,3 +299,90 @@ test.each([
   unsubscribe()
   client.clear()
 })
+
+test('连续审批事件只向每个活跃查询发起一次读取', async () => {
+  vi.useFakeTimers()
+  const { source, client, keys, unsubscribe } = setup()
+  const read = vi.fn<() => Promise<number>>().mockResolvedValue(1)
+  const unwatch = keys
+    .slice(4, approvals.approvalsInstalled ? 8 : 4)
+    .map((queryKey) =>
+      new QueryObserver(client, { queryKey, queryFn: read, staleTime: Infinity }).subscribe(
+        () => {},
+      ),
+    )
+  for (let i = 0; i < 10; i++) {
+    source.dispatchEvent(new Event('approval.changed'))
+  }
+  expect(read).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(75)
+  expect(read).toHaveBeenCalledTimes(approvals.approvalsInstalled ? 4 : 0)
+  for (const stop of unwatch) {
+    stop()
+  }
+  unsubscribe()
+  client.clear()
+})
+
+test('公告和站内信逐条提示，共享未读汇总只刷新一次，任务完成保留用户列表刷新', () => {
+  vi.useFakeTimers()
+  const { source, client, keys, unsubscribe } = setup()
+  using info = vi.spyOn(toast, 'info')
+  using invalidate = vi.spyOn(client, 'invalidateQueries')
+  const send = (type: string, payload: object) =>
+    source.dispatchEvent(new MessageEvent(type, { data: JSON.stringify(payload) }))
+  send('notice.published', {})
+  send('notification.created', { category: 'system', title: '消息' })
+  send('notification.created', { category: 'system', title: '消息二' })
+  expect(info).toHaveBeenCalledTimes(3)
+  const users = orpc.users.list.key()
+  client.setQueryData(users, 0)
+  send('import.completed', { jobId: '1', jobType: 'users' })
+  send('import.completed', { jobId: '2' })
+  send('export.completed', { jobId: '3' })
+  send('export.completed', { jobId: '4' })
+  expect(invalidate).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(75)
+  const expected = [
+    ...keys.slice(0, 4),
+    ...(jobs.exportListKeys().length ? [...keys.slice(-2), users] : []),
+  ]
+  expect(invalidate).toHaveBeenCalledTimes(expected.length)
+  for (const key of expected) {
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true)
+  }
+  unsubscribe()
+  client.clear()
+})
+
+test.each([
+  ['切换用户', () => setUser('second')],
+  ['主动退出', beginSignOut],
+  ['卸载', (stop: () => void) => stop()],
+] as const)('%s后丢弃待刷新批次', (_action, changeSession) => {
+  vi.useFakeTimers()
+  const { source, client, unsubscribe } = setup()
+  using invalidate = vi.spyOn(client, 'invalidateQueries')
+  source.dispatchEvent(new MessageEvent('notice.published', { data: '{}' }))
+  changeSession(unsubscribe)
+  vi.advanceTimersByTime(500)
+  expect(invalidate).not.toHaveBeenCalled()
+  unsubscribe()
+  client.clear()
+})
+
+test('满批立即刷新，撤销会话立即断开并丢弃下一批', () => {
+  vi.useFakeTimers()
+  const { source, client, unsubscribe } = setup()
+  using invalidate = vi.spyOn(client, 'invalidateQueries')
+  for (let i = 0; i < 21; i++) {
+    source.dispatchEvent(new MessageEvent('notification.created', { data: '{}' }))
+  }
+  expect(invalidate).toHaveBeenCalledTimes(2)
+  source.dispatchEvent(new Event('revoked'))
+  expect(source.close).toHaveBeenCalledOnce()
+  expect(client.getQueryCache().getAll()).toHaveLength(0)
+  vi.advanceTimersByTime(500)
+  expect(invalidate).toHaveBeenCalledTimes(2)
+  unsubscribe()
+})

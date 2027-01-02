@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 
 import { expect, it } from 'vitest'
 
-import { planTemplateMatrix } from '../template/modules.mjs'
+import { planTestScopes } from '../template/modules.mjs'
 import { describeScope, selectScopeTests, testsForChanges } from '../template/test-scopes.mjs'
 
 const core = 'apps/api/src/shared/data-scope/sql.test.ts'
@@ -10,17 +10,16 @@ const app = 'apps/api/src/http/app.test.ts'
 const ai = 'apps/api/src/features/ai/service.test.ts'
 const departments = 'apps/api/src/features/departments/service.test.ts'
 const notices = 'apps/api/src/features/notices/notices-inbox.test.ts'
-const integration = 'apps/api/src/contract-consistency.test.ts'
+const integration = 'apps/api/src/contract-consistency.authz.test.ts'
 const files = [core, app, ai, departments, notices, integration]
 
-it('作用域描述可同步加载，装配全量时仍按执行入口的实际单测范围解释', () => {
+it('作用域描述可同步加载，按执行入口的实际单测范围解释', () => {
   const scope = createRequire(import.meta.url)('../template/test-scopes.mjs')
   const changes = [
     { path: 'apps/api/src/features/ai/module.ts', status: 'M' },
     { path: 'apps/api/src/shared/data-scope/sql.ts', status: 'D' },
     { path: 'apps/admin/src/routeTree.gen.ts', status: 'M' },
   ]
-  expect(planTemplateMatrix(changes).mode).toBe('full')
   expect(scope.describeScope(changes)).toEqual({
     all: false,
     modules: ['core', 'ai'],
@@ -85,7 +84,7 @@ it('共享查询和提案随实际消费者选测，受控导出还需覆盖导�
   const external = 'apps/api/src/http/plugins/external.plugin.test.ts'
   const exports = 'apps/api/src/features/exports/service.test.ts'
   const discovered = [core, proposals, health, external, exports]
-  const affected = (...paths) => selectScopeTests(discovered, planTemplateMatrix(paths).testScopes)
+  const affected = (...paths) => selectScopeTests(discovered, planTestScopes(paths))
   for (const path of [
     'apps/api/src/features/proposals/service.ts',
     'apps/api/src/features/dict-health/agent.ts',
@@ -108,15 +107,14 @@ it('追踪导出、数据库错误和缓存消费者均补跑跨域集成用例'
   const cache = 'apps/api/src/features/cache-integration.test.ts'
   const traces = 'apps/api/src/http/plugins/ai.plugin.test.ts'
   const imports = 'apps/api/src/features/imports/service.test.ts'
-  const affected = (path) =>
-    selectScopeTests([cache, traces, imports], planTemplateMatrix([path]).testScopes)
+  const affected = (path) => selectScopeTests([cache, traces, imports], planTestScopes([path]))
   expect(affected('apps/api/src/infra/db.layer.ts')).toContain(imports)
   for (const file of ['otel.layer', 'otel-redaction']) {
     expect(affected('apps/api/src/infra/' + file + '.ts')).toContain(traces)
   }
   for (const domain of ['dicts', 'params', 'notifications', 'notices', 'dashboard']) {
     const path = 'apps/api/src/features/' + domain + '/service.ts'
-    expect(planTemplateMatrix([path]).testScopes.extra).toContain(cache)
+    expect(planTestScopes([path]).extra).toContain(cache)
   }
 })
 
@@ -125,7 +123,7 @@ it('PR 在交付归属之外按业务影响补测，并保留文档零选与未�
   const userCost = 'apps/api/src/features/departments/user-query-cost.test.ts'
   const concurrency = 'apps/api/src/features/departments/user-management-concurrency.test.ts'
   const all = [...files, cost, userCost, concurrency]
-  const selected = (...paths) => selectScopeTests(all, planTemplateMatrix(paths).testScopes)
+  const selected = (...paths) => selectScopeTests(all, planTestScopes(paths))
   const users = 'apps/api/src/features/users/repo.ts'
   const roles = 'apps/api/src/features/roles/service.ts'
   expect(selected(users)).toEqual([core, app, cost, userCost, concurrency])
@@ -133,9 +131,7 @@ it('PR 在交付归属之外按业务影响补测，并保留文档零选与未�
   expect(selected('apps/api/src/features/users/service.ts')).toContain(notices)
   expect(selected('apps/api/src/shared/data-scope/strategy.ts')).toEqual([core, app, ai, userCost])
   const adapters = 'apps/api/src/features/approvals/adapters.test.ts'
-  expect(
-    planTemplateMatrix(['apps/api/src/features/notices/service.ts']).testScopes.extra,
-  ).toContain(adapters)
+  expect(planTestScopes(['apps/api/src/features/notices/service.ts']).extra).toContain(adapters)
   expect(selected(roles)).toEqual([core, app, cost, concurrency])
   expect(selected(roles, users, 'apps/api/src/features/departments/repo.ts')).toEqual([
     core,
@@ -152,7 +148,7 @@ it('PR 在交付归属之外按业务影响补测，并保留文档零选与未�
   expect(selected('unknown')).toEqual(all)
 })
 
-it('界面专项和指引只跑对应检查，混合提交仍保留业务回归和完整装配兜底', () => {
+it('界面专项和指引只跑对应检查，混合提交仍保留业务回归和完整单测兜底', () => {
   const light = [
     'apps/admin/e2e/locale.spec.ts',
     'apps/admin/src/features/auth/step-up-dialog.browser.test.tsx',
@@ -162,21 +158,20 @@ it('界面专项和指引只跑对应检查，混合提交仍保留业务回归�
     '.gitleaksignore',
   ]
   for (const file of light) {
-    const result = planTemplateMatrix([file])
-    expect.soft(result.scenarios.length, file).toBe(0)
-    expect.soft(selectScopeTests(files, result.testScopes), file).toHaveLength(0)
+    const result = planTestScopes([file])
+    expect.soft(selectScopeTests(files, result), file).toHaveLength(0)
   }
   const service = 'apps/api/src/features/users/service.ts'
-  expect(planTemplateMatrix([...light, service])).toEqual(planTemplateMatrix([service]))
-  for (const path of ['scripts/template/create.ts', 'pnpm-lock.yaml', 'unknown']) {
-    expect(planTemplateMatrix([...light, path]).mode).toBe('full')
+  expect(planTestScopes([...light, service])).toEqual(planTestScopes([service]))
+  for (const path of ['pnpm-lock.yaml', 'unknown']) {
+    expect(planTestScopes([...light, path])).toBeNull()
   }
 })
 
 it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按需运行', async () => {
   const { ciChecks, uiChecks } = await import('../verify/ci.mjs')
   const changes = (path) => [{ path, status: 'M' }]
-  const checks = (path) => ciChecks(changes(path), planTemplateMatrix([path]))
+  const checks = (path) => ciChecks(changes(path), planTestScopes([path]))
   const locale = 'apps/admin/e2e/locale.spec.ts'
   const translations = [locale, 'apps/admin/messages/zh-CN.json']
   for (const path of translations) {
@@ -186,7 +181,6 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
       buildNative: false,
       tools: false,
       pdf: false,
-      matrixNative: false,
     })
   }
   for (const steps of await Promise.all(translations.map((path) => uiChecks(changes(path))))) {
@@ -205,26 +199,23 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
     expect.arrayContaining(['test:e2e', 'e2e/locale.spec.ts', 'e2e/smoke.spec.ts']),
   )
   expect(await uiChecks(changes('AGENTS.md'))).toEqual([])
+  expect(checks('apps/docs/content/docs/environment.mdx').tools).toBe(true)
   expect(checks('scripts/mcp/smoke.ts')).toMatchObject({ tools: true, units: false })
   expect(checks('apps/api/src/features/users/service.ts')).toMatchObject({
     units: true,
     native: false,
-    matrixNative: false,
   })
   expect(checks('libs/csv/src/worker.ts')).toMatchObject({
     units: true,
     native: true,
     buildNative: true,
-    matrixNative: true,
   })
   expect(checks('libs/typst/src/assets.ts').pdf).toBe(true)
-  expect(ciChecks(undefined, planTemplateMatrix())).toMatchObject({
+  expect(ciChecks(undefined, planTestScopes())).toMatchObject({
     units: true,
     native: true,
     tools: true,
     pdf: true,
-    full: true,
-    matrixNative: true,
   })
   expect(await uiChecks(undefined)).toHaveLength(2)
   expect(ciChecks(changes(locale), undefined).units).toBe(true)
@@ -233,13 +224,13 @@ it('PR 直接复用本地界面选测，文件引擎、打印和开发工具按�
 it('派生工程按部署变更检查预设，缺失差异时保留完整检查', async () => {
   const { ciChecks } = await import('../verify/ci.mjs')
   const derived = (path) => ciChecks([{ path, status: 'M' }], undefined)
-  expect(derived('scripts/deploy/verify.mjs')).toMatchObject({ full: false, deploy: true })
+  expect(derived('scripts/deploy/verify.mjs')).toMatchObject({ deploy: true })
   expect(derived('scripts/deploy/compose/compose.yml').deploy).toBe(true)
   expect(derived('apps/api/dev/deployment-check.mjs').deploy).toBe(true)
   expect(derived('apps/api/dev/deployment-check/ops.mjs').deploy).toBe(true)
   expect(derived('apps/admin/messages/zh-CN.json').deploy).toBe(false)
   expect(ciChecks(undefined, undefined).deploy).toBe(true)
-  expect(ciChecks(undefined, planTemplateMatrix()).deploy).toBe(true)
+  expect(ciChecks(undefined, planTestScopes()).deploy).toBe(true)
 })
 
 it.each([

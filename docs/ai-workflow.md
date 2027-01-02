@@ -2,6 +2,12 @@
 
 ## 按任务选择入口
 
+<!-- template:start -->
+
+新项目可直接复制 [README 提示词](../README.md#用-ai-初始化新项目)，按 [initialize-verluma](../.agents/skills/initialize-verluma/SKILL.md) 在仓库外新建副本并记录上游基线。仅全新空库可重建初始迁移。已有工程保留迁移与账本，走增量升级。
+
+<!-- template:end -->
+
 假设你接到一个需求，要给用户列表加一个筛选条件。先看这个功能现有的页面、接口和测试，再决定改哪些文件。自己开发和让助手写代码，都可以从同一条命令开始。
 
 ```bash
@@ -42,7 +48,7 @@ pnpm verify apps/api/src/features/users/service.ts --explain --json
 
 例如在模块清单中声明 `registry: { bindings: ['admin:preview', 'contract:document-audit'] }`。绑定实现随声明它的模块文件交付，无需再写入 `files`。缺省实现随核心保留。依赖不齐或模块裁剪后，生成入口只导出缺省实现。彻底移除入口时同步移除声明和两份实现，运行 `pnpm gen` 清理旧产物，再运行 `pnpm gen:check`。
 
-只有共享 Schema、通过独立 HTTP 插件提供服务的切片可声明 `schemaOnly: true`，同时声明非空的 `contributes.httpPlugins`，不提供作用域文件或 `router.ts`。`assetDirectories` 列出切片下的一级资源目录，仍须遵守模板交付白名单。`adminFeature` 指向共用的管理台目录。`provider` 只用于承载 AI 或外部查询聚合入口，每种只能有一个生效提供方。
+只有共享 Schema、通过独立 HTTP 插件提供服务的切片可声明 `schemaOnly: true`，同时声明非空的 `contributes.httpPlugins`，不提供作用域文件或 `router.ts`。`assetDirectories` 列出切片下的一级资源目录，初始化时须核对这些目录的文件归属。`adminFeature` 指向共用的管理台目录。`provider` 只用于承载 AI 或外部查询聚合入口，每种只能有一个生效提供方。
 
 ### 核对状态跃迁
 
@@ -107,7 +113,7 @@ export function jobKey(jobId: string, operation: string) {
 
 讨论、调查和提交已验证的改动不启动业务测试。局部间距、颜色或静态文案微调先复核差异和诊断。会影响焦点、遮挡、响应式或操作流程时，补对应场景。普通改动优先跑定向测试或文件级 lint。
 
-常规 `pnpm verify` 按来源分别选择根单测、组件和页面流程，再合并去重。普通管理台迭代可用 `--quick` 暂缓部分界面检查。加入文档、翻译或直接修改的测试时，各自保留必要检查。语言包仍做编译、翻译键和参数对照及语言切换。指定基线、装配和全局配置按常规计划，删除和直接改动的测试不受快速模式影响。检查 `deferred` 和 `coverageComplete`，本次改动的必要行为在交付前补齐。其余回归确认有 CI 覆盖后可暂缓，报告未验证范围，不把计划或暂缓项计为通过。
+常规 `pnpm verify` 按来源分别选择根单测、组件和页面流程，再合并去重。普通管理台迭代可用 `--quick` 暂缓部分界面检查。加入文档、翻译或直接修改的测试时，各自保留必要检查。语言包仍做编译、翻译键和参数对照及语言切换。指定基线和全局配置按常规计划，删除和直接改动的测试不受快速模式影响。检查 `deferred` 和 `coverageComplete`，本次改动的必要行为在交付前补齐。其余回归确认有 CI 覆盖后可暂缓，报告未验证范围，不把计划或暂缓项计为通过。
 
 影响不明或涉及共享行为时先预览，范围匹配才执行第二条命令。跨文件或跨模块本身不要求扩大。范围过宽时直接跑相关用例，关键交互和涉及的认证、权限、隔离、写入、删除、迁移等风险必须验证。工作区夹有其他任务时，显式传入本次全部文件和生成物。显式删除须在 Git 基线中存在。重命名列出两端，发生歧义时用 `--changed --plan` 复核。默认比较 HEAD 与当前工作树，包括暂存、未暂存和未被 Git 忽略的新文件。仅过滤 `apps/admin/.tanstack/tmp/` 直属、未跟踪且符合已知生成器命名的临时文件。显式指定、已暂存和已跟踪的文件保留。计划只读，实际运行遇到第一项失败就停止。
 
@@ -120,7 +126,7 @@ pnpm verify --changed
 
 ### 定位跨文件架构违规
 
-`pnpm arch` 用 [dependency-cruiser](https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md) 解析 API、管理台和工作区库的生产源码。Oxlint 继续检查直接导入和调用。修改公共模块也可能改变其他切片的依赖，因此定向验证仍分析整张图。CI、全量验证和模板装配共用 `check:static` 中的 `check:arch`。
+`pnpm arch` 用 [dependency-cruiser](https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md) 解析 API、管理台和工作区库的生产源码。Oxlint 继续检查直接导入和调用。修改公共模块也可能改变其他切片的依赖，因此定向验证仍分析整张图。CI 和全量验证共用 `check:static` 中的 `check:arch`。
 
 先看规则名和最短示例路径。例如 `logic.ts → proposal.ts → repo.ts`，如果第一步只想读取权限常量，就把常量放在所属切片的纯逻辑模块，让调用方和执行适配器共用它。仅需类型时用 `import type` 或 `export type`。Node 擦除 `import { type T }` 中的类型后仍会加载目标模块，管理台的 Vite 则会移除整个导入。检查按两种运行方式分别建图，跨工作区的依赖方向由 Oxlint 约束。
 
@@ -160,7 +166,7 @@ pnpm verify apps/api/src/features/users/repo.ts --explain --json
 - 查 `targets` 的来源路径、层级、选择原因和是否扩大。查 `fallbackPaths` 定位缺少定向单测的路径，`scope` 给出模板单测的实际模块及全量回退来源，`wide` 标出大范围执行。普通计划不启动收集，数量不明时用 `--collect` 看页面业务数与登录数。
 - 本地整层回退或超过 10 条业务 E2E 时，先检查任务路径和必要的反例，确实需要才加 `--allow-wide`。不要为避开提醒删除必测项。多代理由主代理合并路径和验收项，共用登录、端口、数据库或生成目录的测试排队运行。
 - 看见额外的用例时，查 `extraTests`。如果预期的用例没有出现，查 `unavailableTests` 里是否有已移除的模块或改过名的文件。`notes` 提醒哪些内容还没验证。
-- 在模板仓里，`delivery` 说明文件随哪些模块交付、测试依赖哪些夹具，以及生成项目时是否改写内容。派生工程里的这个字段为 `null`。
+- 在模板仓里，`delivery` 说明文件随哪些模块交付和测试依赖哪些夹具。派生工程里的这个字段为 `null`。
 
 ### 检查失败后怎么复跑
 
@@ -173,7 +179,7 @@ pnpm verify --changed --json > /tmp/verify.json
 加 `--json` 后，标准输出只写报告，子进程日志仍从标准错误输出。读报告时先看失败位置，再判断哪些测试实际运行过。
 
 1. **找到失败步骤。** `failedStep` 是从零开始的下标，对应 `steps` 中的命令。若连计划都没生成，查看 `phase`。`executions` 按顺序给出退出码、信号和耗时。`cache` 只记录本次静态检查明确报告的缓存情况。
-2. **看失败文件。** 根单测的 `unitResults.failedFiles` 包括加载失败的文件。即使失败断言数为零，文件也可能根本没有加载成功。`unitResults` 为 `null` 表示没有根单测报告。组件看 `browserResults`，Playwright 看 `e2eResults`。业务和登录分开统计，只有登录、全跳过、报告损坏和中断都不能确认业务通过。模板测试另看命令输出。
+2. **看失败文件。** 根单测的 `unitResults.failedFiles` 包括加载失败的文件。即使失败断言数为零，文件也可能根本没有加载成功。`unitResults` 为 `null` 表示没有根单测报告。组件看 `browserResults`，Playwright 看 `e2eResults`。业务和登录分开统计，只有登录、全跳过、报告损坏和中断都不能确认业务通过。开发工具测试另看命令输出。
 3. **核对未执行的用例。** `skipped` 和 `skippedFiles` 记录跳过项，`todo` 和 `todoFiles` 记录尚待实现的用例。`environmentHints` 只列源码里的[测试服务变量](testing.md#可选的真实服务)，具体跳过原因仍需查看日志。
 4. **定向补跑。** `pending` 包含失败及尚未启动的步骤，`rerun` 是可执行的参数数组。用 `pnpm verify --resume <任务标识> [新增路径...]` 重新规划原任务和新影响。加 `--collect` 可预览实际待跑的页面数量。只改无关指引时单独验证指引，不重复已通过的业务用例。复跑后核对 `reused`、`coverageComplete` 及必要的真实服务结果。
 5. **核对有效性。** 普通命令不会自动读取其他任务的结论。带 Git 基线的本地任务在 `.cache/verify/` 按工作树原子保存最近 20 份复跑记录。只有显式续跑才会核对输入摘要并沿用通过项。共享输入、环境或工具变化、执行期间修改代码都可能使记录失效。静态门禁、服务和安全关键的验收保守重验。没有可用记录时用完整任务路径重算。
@@ -194,7 +200,7 @@ pnpm verify --changed --json > /tmp/verify.json
 
 <!-- template:start -->
 
-源仓的 `template/` 负责生成派生工程和验证模块组合。`tests/` 集中存放源仓专用的装配和开发工具测试，使用 `pnpm template:check` 运行。
+源仓的 `scripts/template/modules.mjs` 和 `scripts/template/modules.gen.mjs` 提供模块地图，结合实际使用方复核共享文件和测试前置条件。`scripts/tests/` 中的开发工具测试用 `pnpm run test:tools` 运行。
 
 <!-- template:end -->
 
@@ -226,7 +232,7 @@ pnpm verify apps/api/src/features/users/service.ts --compare-tests --json
 pnpm test --experimental.recordDependencies apps/api/src/features/roles/service.test.ts
 ```
 
-`comparison.planned` 是计划中的根单测文件数。`static` 来自源码引用，`recorded` 来自本机的 Vitest 运行记录。若计划没有根单测，`comparison` 为 `null`。浏览器、端到端和模板检查另见 `steps`。
+`comparison.planned` 是计划中的根单测文件数。`static` 来自源码引用，`recorded` 来自本机的 Vitest 运行记录。若计划没有根单测，`comparison` 为 `null`。浏览器和端到端检查另见 `steps`。
 
 先查 `comparison.direct.imports`，按文件和行号核对哪些测试直接导入了变更文件的值。`outsidePlan` 和 `outsidePrPlan` 分别列出本地和模板 PR 漏选的候选文件。派生工程没有模板规划器，PR 字段为 `null`。遇到 `unparsed` 或 `unresolved` 时，先排查语法和路径。检查不追踪类型导入、动态加载或传递依赖，也不自动扩选。确认断言能捕获回归后，再在 [选测规则](../scripts/verify/test-impact.ts) 中补上关联。
 

@@ -1,12 +1,18 @@
-import { Context, Effect, Option } from 'effect'
+import { Clock, Context, Effect, Option } from 'effect'
 import { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify'
+import { z } from 'zod'
 
+import { readAvatar } from '#features/auth/service'
 import { type AuthServiceShape } from '#infra/auth.layer'
 import { CaptchaService, type CaptchaServiceShape } from '#infra/captcha.layer'
+import { parseSessionExpiry } from '#infra/session-expiry'
+import type { AppRouterServices } from '#shared/module-manifest'
+import { loadPrincipalFromDb } from '#shared/principal-loader'
+import { CurrentActor, CurrentRequestContext } from '#shared/request-context'
 import { wideEventContext, type EffectRuntimeLike, type WideEventCollector } from '@verluma/runtime'
 
 import { toWebHeaders } from '../context.ts'
-import { getReplyTraceId } from '../utils.ts'
+import { getReplyTraceId, sendHttpError } from '../utils.ts'
 
 /** 请求体正常读完也会触发 IncomingMessage.close，认证操作应随未完成响应的断连取消。 */
 function authRequestSignal(reply: FastifyReply): AbortSignal {
@@ -95,6 +101,83 @@ export async function authPlugin(app: FastifyInstance, options: AuthPluginOption
   app.addContentTypeParser('*', { parseAs: 'buffer' }, (_request, body, done) => {
     done(null, body)
   })
+
+  // 私有桶不对外开放。本人或有权查看该用户的登录成员可以读取当前头像，旧 URL 在更换后立即失效。
+  app.get<{ Params: { owner: string; id: string } }>(
+    '/api/avatars/:owner/:id',
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store')
+      if (
+        !baseContext ||
+        !request.headers.cookie ||
+        options.auth.hasCredential?.(request.headers, 'cookie') === false
+      ) {
+        return sendHttpError(reply, { code: 'UNAUTHORIZED' })
+      }
+      const headers = toWebHeaders(request)
+      headers.delete('authorization')
+      const run = Effect.runPromiseWith(
+        Context.makeUnsafe<AppRouterServices>(baseContext.mapUnsafe),
+      )
+      const signal = authRequestSignal(reply)
+      const result = await run(Effect.result(options.auth.getSession(headers)), { signal })
+      if (result._tag === 'Failure') {
+        return sendHttpError(reply, {
+          code: 'SERVICE_UNAVAILABLE',
+          message: '身份校验服务暂不可用',
+        })
+      }
+      const session = result.success
+      const now = Context.get(baseContext, Clock.Clock).currentTimeMillisUnsafe()
+      if (
+        !session ||
+        (parseSessionExpiry(session.expiresAt)?.epochMilliseconds ?? 0) <= now ||
+        (session.deviceGrantExpiresAt ?? Infinity) <= now
+      ) {
+        return sendHttpError(reply, { code: 'UNAUTHORIZED' })
+      }
+      const { owner, id } = request.params
+      if (!z.uuid().safeParse(owner).success || !z.uuid().safeParse(id).success) {
+        return reply.code(404).send()
+      }
+      const body = await run(
+        Effect.result(
+          Effect.gen(function* () {
+            const user = yield* loadPrincipalFromDb(session.userId, true)
+            if (!user || user.isDisabled) {
+              return null
+            }
+            return yield* readAvatar(owner, 'avatars/' + owner + '/' + id).pipe(
+              Effect.provideService(CurrentActor, user),
+              Effect.provideService(CurrentRequestContext, {
+                traceId: getReplyTraceId(reply) || request.id,
+                ipAddress: request.ip,
+                userAgent: request.headers['user-agent'] ?? null,
+                authMode: 'cookie',
+                sessionId: session.sessionId,
+                user,
+              }),
+            )
+          }),
+        ),
+        { signal },
+      )
+      if (body._tag === 'Failure') {
+        if (
+          ['FORBIDDEN', 'DATA_SCOPE_DENIED', 'ACCOUNT_DISABLED', 'UNAUTHORIZED'].includes(
+            body.failure.code,
+          )
+        ) {
+          return reply.code(404).send()
+        }
+        return sendHttpError(reply, { code: 'SERVICE_UNAVAILABLE', message: '头像存储暂不可用' })
+      }
+      if (!body.success) {
+        return reply.code(404).send()
+      }
+      return reply.type('image/webp').send(Buffer.from(body.success))
+    },
+  )
 
   // 前端登录前探测当前人机验证 provider（stub 直接放行，cap 改走 widget 标准 POST 端点）
   app.get(

@@ -131,6 +131,9 @@ export function checkGuideConventions(load: (file: string) => string, ai: boolea
   }
 
   const required: Record<string, string[]> = { ...skillLinks }
+  if (scripts['test:scope']) {
+    required['initialize-verluma'] = [core, modules, verification, migration]
+  }
   if (ai) {
     required['extend-ai-capability'] = [
       core,

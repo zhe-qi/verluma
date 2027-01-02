@@ -1,12 +1,30 @@
 import { sql } from 'drizzle-orm'
-import { check, index, primaryKey, integer, jsonb, pgTable, text, uuid } from 'drizzle-orm/pg-core'
+import {
+  check,
+  index,
+  primaryKey,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  text,
+  uuid,
+} from 'drizzle-orm/pg-core'
 
 import { type ExportStage, type ExportJobType } from '@verluma/contract'
+import {
+  EXPORT_JOB_STATUSES,
+  EXPORT_JOB_SOURCES,
+  EXPORT_FILE_FORMATS,
+} from '@verluma/contract/enums'
 
 import { baseColumns, pgInstant } from '../columns.ts'
 import { users } from './auth.ts'
-import { exportFileFormatEnum, exportJobSourceEnum, exportJobStatusEnum } from './enums.ts'
 import { resources } from './resources.ts'
+
+export const exportJobStatusEnum = pgEnum('export_job_status', EXPORT_JOB_STATUSES)
+export const exportJobSourceEnum = pgEnum('export_job_source', EXPORT_JOB_SOURCES)
+export const exportFileFormatEnum = pgEnum('export_file_format', EXPORT_FILE_FORMATS)
 
 /** 异步数据导出任务表（Hatchet 后台生成表格 -> 私有 S3 -> SSE 通知下载） */
 export const exportJobs = pgTable(

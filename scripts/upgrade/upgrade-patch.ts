@@ -2,16 +2,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { projectTemplateFile } from '../dev/template-project.ts'
 import type { FileRule, ReleasedFix } from './upgrade-catalog.ts'
-import {
-  type FileVersion,
-  fromCommit,
-  fromWorktree,
-  git,
-  normalizeWorktree,
-  same,
-} from './verluma.ts'
+import { fixSources, hasModules } from './upgrade-source.ts'
+import { type FileVersion, fromWorktree, git, normalizeWorktree, same } from './verluma.ts'
 
 type Conflict = {
   path: string
@@ -21,14 +14,6 @@ type Conflict = {
   local: string | null
   upstream: string | null
   sections: string | null
-}
-
-function hasModules(rule: FileRule | null, modules: ReadonlySet<string>) {
-  return (
-    !!rule &&
-    rule.modules.every((id) => modules.has(id)) &&
-    (!rule.anyOf || rule.anyOf.some((id) => modules.has(id)))
-  )
 }
 
 export function fixFiles(fix: ReleasedFix, modules: ReadonlySet<string>) {
@@ -49,23 +34,6 @@ export function fixFiles(fix: ReleasedFix, modules: ReadonlySet<string>) {
     }
   }
   return { paths, generated }
-}
-
-function projected(
-  repo: string,
-  ref: string,
-  path: string,
-  rule: FileRule | null,
-  modules: ReadonlySet<string>,
-) {
-  if (rule?.kind !== 'source' || !hasModules(rule, modules)) {
-    return undefined
-  }
-  const version = fromCommit(repo, ref, path)
-  if (!version) {
-    throw new Error(`发布清单所列文件不存在：${ref}:${path}`)
-  }
-  return { ...version, data: projectTemplateFile(path, version.data, modules) }
 }
 
 function mergeVersions(
@@ -179,12 +147,12 @@ export function preparePatch(
       ) {
         continue
       }
-      for (const { path, before, after } of files) {
+      for (const change of files) {
+        const { path } = change
         if (conflictingPaths.has(path)) {
           continue
         }
-        const base = projected(repo, sha + '^', path, before, modules)
-        const upstream = projected(repo, sha, path, after, modules)
+        const { base, upstream } = fixSources(repo, sha, change, modules)
         if (same(base, upstream)) {
           continue
         }

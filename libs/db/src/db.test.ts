@@ -106,9 +106,16 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
         enumNames.push(value.enumName)
       }
     }
-    // 不含任何可选模块时有 22 张核心表，部门表按实际装配计算。
+    // 核心与可选模块共用测试，私有枚举必须与对应业务表一起出现或移除。
     expect(Object.keys(columnsByTable).length).toBeGreaterThanOrEqual(22 + Number(hasDepartments))
-    expect(enumNames.length).toBeGreaterThanOrEqual(16)
+    expect(enumNames).toContain('record_status')
+    expect(enumNames.filter((name) => name.startsWith('ai_'))).toHaveLength(
+      Object.hasOwn(schema, 'aiRuns') ? 6 : 0,
+    )
+    expect(enumNames.filter((name) => name.startsWith('export_'))).toHaveLength(
+      Object.hasOwn(schema, 'exportJobs') ? 3 : 0,
+    )
+    expect(enumNames.includes('import_job_status')).toBe(Object.hasOwn(schema, 'importJobs'))
     const describedColumns = Object.fromEntries(
       commentDescriptors
         .filter((descriptor) => descriptor.kind === 'table')
@@ -158,6 +165,41 @@ describe('@verluma/db（PGlite 迁移、pgInstant、幂等种子与 Opt-in RLS �
       expect(() => assertMigrationHistory(required, [...rows, ...rows], 'ready')).toThrow(
         '名称重复',
       )
+    })
+
+    it('空库枚举、强制行级安全和更新时间触发器与安装模块一致', async ({ pg }) => {
+      const enums = await pg.query<{ name: string }>(
+        "SELECT typname AS name FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typtype = 'e'",
+      )
+      expect(enums.rows.map(({ name }) => name).sort()).toEqual(
+        commentDescriptors
+          .filter((d) => d.kind === 'enum')
+          .map((d) => d.enumName)
+          .sort(),
+      )
+      const unguarded = await pg.query(`
+        SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
+          AND relkind = 'r' AND (relname = 'rls_opt_in_records' OR starts_with(relname, 'enterprise_'))
+          AND NOT (relrowsecurity AND relforcerowsecurity)
+      `)
+      expect(unguarded.rows).toEqual([])
+      const exempt = Object.hasOwn(schema, 'aiRuns')
+        ? ['ai_conversations', 'ai_tool_executions']
+        : []
+      const missing = await pg.query(
+        `
+        SELECT c.table_name FROM information_schema.columns c
+        WHERE c.table_schema = 'public' AND c.column_name = 'updated_at'
+          AND c.table_name <> ALL($1::text[])
+          AND NOT EXISTS (
+            SELECT 1 FROM pg_trigger t
+            WHERE t.tgrelid = to_regclass(format('public.%I', c.table_name))
+              AND t.tgname = c.table_name || '_set_updated_at' AND t.tgenabled = 'O'
+          )
+      `,
+        [exempt],
+      )
+      expect(missing.rows).toEqual([])
     })
 
     it('实际建表与装配清单一致，用户名必填，AI 快照列可空且无默认值', async ({ pg }) => {

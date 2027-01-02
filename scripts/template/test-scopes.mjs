@@ -4,11 +4,11 @@ import process from 'node:process'
 import { parseArgs } from 'node:util'
 
 import { moduleDependencies } from './modules.gen.mjs'
-import { planTemplateMatrix, testModulesForPath } from './modules.mjs'
+import { planTestScopes, testModulesForPath } from './modules.mjs'
 
-/** 与执行入口共用 testScopes。装配矩阵扩大到 full 时，单测仍可能只需部分模块。 */
+/** 与执行入口共用测试范围。 */
 export function describeScope(changes) {
-  const { testScopes } = planTemplateMatrix(changes)
+  const testScopes = planTestScopes(changes)
   if (testScopes) {
     const modules = testScopes.core ? ['core', ...testScopes.modules] : testScopes.modules
     return { all: false, modules, widePaths: [] }
@@ -17,7 +17,7 @@ export function describeScope(changes) {
   const candidates = []
   let source
   for (const change of changes ?? []) {
-    const scopes = planTemplateMatrix([change]).testScopes
+    const scopes = planTestScopes([change])
     if (!scopes) {
       candidates.push(change)
     } else if (scopes.core || scopes.modules.length) {
@@ -25,7 +25,7 @@ export function describeScope(changes) {
     }
   }
   const widePaths = candidates
-    .filter((change) => !source || !planTemplateMatrix([source, change]).testScopes)
+    .filter((change) => !source || !planTestScopes([source, change]))
     .map((change) => change.path)
   return { all: true, modules: [], widePaths: [...new Set(widePaths)] }
 }
@@ -59,7 +59,7 @@ function resolveTests(discovered, scopes, includes = []) {
 }
 
 export function testsForChanges(discovered, changes, includes) {
-  return resolveTests(discovered, planTemplateMatrix(changes).testScopes, includes)
+  return resolveTests(discovered, planTestScopes(changes), includes)
 }
 
 async function run() {
@@ -90,7 +90,7 @@ async function run() {
     }),
   )
   const discovered = listed.map(({ file }) => relative(root, file).replaceAll('\\', '/'))
-  const { readMatrixChanges } = await import('../verify/ci.mjs')
+  const { readChangesFile } = await import('../verify/ci.mjs')
   const { files, scopes } =
     diff === undefined
       ? resolveTests(
@@ -101,7 +101,7 @@ async function run() {
           },
           values.include,
         )
-      : testsForChanges(discovered, await readMatrixChanges(diff), values.include)
+      : testsForChanges(discovered, await readChangesFile(diff), values.include)
   if (values.plan) {
     console.log(JSON.stringify({ scopes, files }))
     return

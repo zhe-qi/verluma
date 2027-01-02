@@ -2089,6 +2089,7 @@ describe.skipIf(!pgUrl)('PostgreSQL 多连接导入', () => {
       Effect.provide(
         Layer.mergeAll(
           DbService.layerPostgres(pgUrl!, { max: 2 }),
+          CsvService.layer,
           auditLayerStub(),
           hatchetLayerStub(),
           storageLayerStub(),

@@ -1,3 +1,4 @@
+import { avatarKey } from '#shared/avatar'
 import { createRowMapper } from '#shared/row-types'
 import {
   type AuthMeOutput,
@@ -12,6 +13,7 @@ export interface AuthMeProfileSource {
   readonly user: {
     readonly id: string
     readonly email: string | null
+    readonly image?: string | null
     readonly username: string
     readonly name: string
     readonly status: AuthMeOutput['user']['status']
@@ -42,9 +44,11 @@ const mapAuthUserBase = createRowMapper(AuthUserSchema.omit({ avatarUrl: true })
  * 纯函数核心：用户本体读模型 → `AuthUser` 契约 DTO。
  * 统一处理 `avatarUrl` 与 `createdAt` 时间序列化，供 `auth.me` 与资料更新复用。
  */
-export function toAuthUser(user: AuthMeProfileSource['user']): AuthUser {
-  // Why：可信头像转码上线前不写入 `users.image`，头像统一回落到默认头像（null）。
-  return { ...mapAuthUserBase(user), avatarUrl: null }
+export function toAuthUser(user: AuthMeProfileSource['user'], origin?: string): AuthUser {
+  // 不展示历史外链或第三方身份提供方写入的头像。
+  const key = avatarKey(user.id, user.image)
+  const avatarUrl = key && origin ? new URL('/api/' + key, origin).href : null
+  return { ...mapAuthUserBase(user), avatarUrl }
 }
 
 /**
@@ -56,10 +60,11 @@ export function toAuthMe(
   profile: AuthMeProfileSource,
   actor: AuthMeActorSource,
   evaluatedPermissions?: readonly AuthMeOutput['permissions'][number][],
+  origin?: string,
 ): AuthMeOutput {
   return {
     user: {
-      ...toAuthUser(profile.user),
+      ...toAuthUser(profile.user, origin),
       ...(actor.enterpriseManaged && { enterpriseManaged: true }),
     },
     department: profile.department

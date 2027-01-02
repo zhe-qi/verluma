@@ -18,10 +18,11 @@ import { applyServerError, getRequestErrorStatus } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
+import { useDebouncer } from '@tanstack/react-pacer'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, useBlocker } from '@tanstack/react-router'
 import { FlaskConical, Save, Upload } from 'lucide-react'
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -157,18 +158,21 @@ function DraftActions({
     }
   }
 
-  const saveAfterEdit = useEffectEvent(() => {
-    if (autoSave) {
-      saveNow()
-    }
-  })
+  const saveAfterEdit = useDebouncer(
+    () => {
+      if (autoSave) {
+        saveNow()
+      }
+    },
+    { wait: AUTOSAVE_DELAY_MS },
+  )
   useEffect(() => {
     if (!autoSave) {
       return
     }
-    const timer = window.setTimeout(saveAfterEdit, AUTOSAVE_DELAY_MS)
-    return () => window.clearTimeout(timer)
-  }, [autoSave, graph, name])
+    saveAfterEdit.maybeExecute()
+    return saveAfterEdit.cancel
+  }, [autoSave, graph, name, saveAfterEdit])
 
   return (
     <div className="space-y-2">

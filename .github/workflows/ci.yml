@@ -117,6 +117,11 @@ jobs:
         if: steps.plan.outputs.tools != 'false'
       - run: node scripts/verify/agent-check.ts --guides-only
         if: steps.plan.outputs.tools == 'false'
+      # module:template
+      - name: 验证开发工具、升级兼容和初始化结果检查
+        if: steps.plan.outputs.units != 'false' || steps.plan.outputs.tools != 'false'
+        run: pnpm test:tools
+      # endmodule
       - name: 核对四种生产预设与拆分角色的有效配置
         if: steps.plan.outputs.deploy != 'false'
         run: |

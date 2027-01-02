@@ -6,16 +6,20 @@ import process from 'node:process'
 
 import { expect, it } from 'vitest'
 
+// module:imports
 import { exportJobSourcesFor } from '../../apps/api/src/features/exports/logic.ts'
 import { importJobSourcesFor } from '../../apps/api/src/features/imports/logic.ts'
+// endmodule
 import { evaluateNoticeTransition } from '../../apps/api/src/features/notices/logic.ts'
 import {
   canConfirmResourceUpload,
   resourceUploadSourcesFor,
 } from '../../apps/api/src/features/resources/logic.ts'
 import {
+  // module:imports
   ExportJobStatusSchema,
   ImportJobStatusSchema,
+  // endmodule
   NoticeStatusSchema,
   ResourceUploadStatusSchema,
 } from '../../libs/contract/src/enums.ts'
@@ -46,6 +50,7 @@ it('文档、结构化上下文与真实判定函数逐对一致，含终态和�
       ResourceUploadStatusSchema.options,
       (from, to) => resourceUploadSourcesFor(to).includes(from),
     ],
+    // module:imports
     [
       'imports',
       ImportJobStatusSchema.options,
@@ -56,6 +61,7 @@ it('文档、结构化上下文与真实判定函数逐对一致，含终态和�
       ExportJobStatusSchema.options,
       (from, to) => exportJobSourcesFor(to).includes(from),
     ],
+    // endmodule
   ]
   for (const [domain, states, allows] of cases) {
     const group = groups.find((g) => g.domain === domain)
@@ -76,9 +82,11 @@ it('文档、结构化上下文与真实判定函数逐对一致，含终态和�
       )
     }
   }
+  // module:imports
   expect(groups.find((g) => g.domain === 'imports').writes).toMatchObject([
     { repo: { symbol: 'claimImportJobAtomicRepo' }, from: ['pending'], to: 'running' },
   ])
+  // endmodule
   const resources = groups.find((g) => g.domain === 'resources')
   expect(resources.writes[0].from).toEqual(
     ResourceUploadStatusSchema.options.filter(canConfirmResourceUpload),
@@ -168,15 +176,31 @@ it('导入领取展开的任一分支可能覆盖状态时不推断 SQL 写入',
   const cwd = mkdtempSync(join(tmpdir(), 'verluma-import-transition-'))
   const backend = 'apps/api/src/features/imports'
   try {
-    for (const file of [
-      'libs/contract/src/enums.ts',
-      backend + '/logic.ts',
-      backend + '/repo.ts',
-    ]) {
-      mkdirSync(join(cwd, dirname(file)), { recursive: true })
-      copyFileSync(join(root, file), join(cwd, file))
-    }
+    const enums = 'libs/contract/src/enums.ts'
+    mkdirSync(join(cwd, dirname(enums)), { recursive: true })
+    copyFileSync(join(root, enums), join(cwd, enums))
+    mkdirSync(join(cwd, backend), { recursive: true })
+    // 用静态夹具核对语法分析，不依赖安装导入中心。
+    writeFileSync(
+      join(cwd, backend, 'logic.ts'),
+      `const IMPORT_JOB_TRANSITIONS = {
+        pending: ['running', 'partial_failed', 'failed'],
+        running: ['pending', 'succeeded', 'partial_failed', 'failed'],
+        succeeded: [], partial_failed: [], failed: [],
+      } as const`,
+    )
     const repo = join(cwd, backend, 'repo.ts')
+    writeFileSync(
+      repo,
+      `export const claimImportJobAtomicRepo = (stage) =>
+        db.update(importJobs)
+          .set({ status: 'running', ...(stage === 'preflight' ? { totalRows: 0 } : {}) })
+          .where(and(inArray(importJobs.status, [...importJobSourcesFor('running')])))`,
+    )
+    expect(await readTransitions({ domain: 'imports', backend }, cwd)).toMatchObject({
+      status: 'resolved',
+      writes: [{ repo: { symbol: 'claimImportJobAtomicRepo' }, from: ['pending'], to: 'running' }],
+    })
     writeFileSync(
       repo,
       readFileSync(repo, 'utf8').replace(

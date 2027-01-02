@@ -4,7 +4,7 @@
 
 讨论、调查和提交已验证的改动不启动业务测试。局部间距、颜色或静态文案微调先复核差异和诊断。会影响焦点、遮挡、响应式或操作流程时，补对应场景。普通改动优先跑定向测试或文件级 lint。
 
-常规 `pnpm verify` 按来源分别选择根单测、组件和页面流程，再合并去重。普通管理台迭代可用 `--quick` 暂缓部分界面检查。加入文档、翻译或直接修改的测试时，各自保留必要检查。语言包仍做编译、翻译键和参数对照及语言切换。指定基线、装配和全局配置按常规计划，删除和直接改动的测试不受快速模式影响。检查 `deferred` 和 `coverageComplete`，本次改动的必要行为在交付前补齐。其余回归确认有 CI 覆盖后可暂缓，报告未验证范围，不把计划或暂缓项计为通过。
+常规 `pnpm verify` 按来源分别选择根单测、组件和页面流程，再合并去重。普通管理台迭代可用 `--quick` 暂缓部分界面检查。加入文档、翻译或直接修改的测试时，各自保留必要检查。语言包仍做编译、翻译键和参数对照及语言切换。指定基线和全局配置按常规计划，删除和直接改动的测试不受快速模式影响。检查 `deferred` 和 `coverageComplete`，本次改动的必要行为在交付前补齐。其余回归确认有 CI 覆盖后可暂缓，报告未验证范围，不把计划或暂缓项计为通过。
 
 影响不明或涉及共享行为时先预览，范围匹配才执行第二条命令。跨文件或跨模块本身不要求扩大。范围过宽时直接跑相关用例，关键交互和涉及的认证、权限、隔离、写入、删除、迁移等风险必须验证。
 
@@ -55,7 +55,7 @@ pnpm verify apps/admin/src/features/context-engine/reader-catalog.tsx
 
 模板仓和新工程的空库基线按 `init`、`custom`、`comment` 依次创建结构、执行自定义 SQL、写入已安装模块的全部中文注释。已有工程保留原迁移和账本，只追加增量。
 
-仅在创建空库基线时运行 `pnpm --filter @verluma/db db:baseline`。迁移目录必须不存在或为空。命令先检查注册表，再在隔离目录生成快照和 SQL，使用 PGlite 重放并核对结构与注释，通过后才写入 `libs/db/migrations`。注册表过期时先运行 `pnpm gen`。模板装配使用同一命令。
+仅在创建空库基线时运行 `pnpm --filter @verluma/db db:baseline`。迁移目录必须不存在或为空。命令先检查注册表，再在隔离目录生成快照和 SQL，使用 PGlite 重放并核对结构与注释，通过后才写入 `libs/db/migrations`。注册表过期时先运行 `pnpm gen`。
 
 - `init` 使用 Drizzle Schema。启用上下文引擎时，先执行模块内的 `sql/prerequisites.sql`，供列类型和检查约束引用。
 - `custom` 先启用 `pg_trgm` 并创建用户搜索索引，再执行 [通用守卫](../libs/db/src/sql/initial-guards.sql) 和已安装模块的约束、函数、触发器及权限收回逻辑。
@@ -75,32 +75,19 @@ CI 运行 `pnpm --filter @verluma/db db:check-migrations`，用 Drizzle Kit 的 
 
 <!-- template:start -->
 
-### 维护模板和派生工程
+### 维护源仓和派生工程
 
-改动跃迁表或状态谓词后，用 `pnpm template:check scripts/tests/state-transitions.test.mjs scripts/tests/operation-context.test.mjs` 对照真实判定函数和操作证据。修改开发指引时，技能保留任务步骤，通用规则链接到根指引的对应章节。`pnpm agent:check` 会检查约定、命令和章节引用，`pnpm template:check scripts/tests/agent-check.test.mjs` 另测规则漂移和裁剪场景。
+改动跃迁表或状态谓词后，用 `pnpm run test:tools scripts/tests/state-transitions.test.mjs scripts/tests/operation-context.test.mjs` 对照真实判定函数和操作证据。修改开发指引时，技能保留任务步骤，通用规则链接到根指引的对应章节。`pnpm agent:check` 会检查约定、命令和章节引用，`pnpm run test:tools scripts/tests/agent-check.test.mjs` 另测规则漂移和裁剪场景。
 
-模板仓可以按模块选测。下面第三条命令只列出计划里的测试文件。
+初始化新项目按 [initialize-verluma](../.agents/skills/initialize-verluma/SKILL.md) 在仓库外的新副本执行，保留上游基线。按技能说明使用只读检查 `scripts/verify/initialization.mjs` 核对需求与交付结果，再实测权限、模块缺省行为和业务路径。只读检查不能代替行为验证。
 
-```bash
-pnpm test:scope core
-pnpm test:scope ai
-pnpm test:scope notices departments --plan
-```
-
-模板仓的 PR 按变更文件选测。管理台同时计算原有 UI 范围和本地候选，记录差集，合并文件后每层执行一次。PR 保留原有目录归属、整文件覆盖与生成文件本身的影响。损坏或缺失的差异清单回退完整检查。仅改翻译时运行语言切换用例，仅改浏览器测试时执行对应测试，这两种情况都跳过根单测与装配矩阵。开发工具或相关依赖变更才在 PR 中运行完整 `agent:check`，其余 PR 和派生工程只检查指引、清单与引用。涉及多个模块时，合并清单并去重。跨模块用例可以使用其他模块的测试数据。主分支推送、发布标签和手动触发的主 CI 仍跑全量单测。
+模板仓的 PR 按变更文件选测。管理台同时计算原有 UI 范围和本地候选，记录差集，合并文件后每层执行一次。PR 保留原有目录归属、整文件覆盖与生成文件本身的影响。损坏或缺失的差异清单回退完整检查。仅改翻译时运行语言切换用例，仅改浏览器测试时执行对应测试，这两种情况都跳过根单测。开发工具或相关依赖变更才在 PR 中运行完整 `agent:check`，其余 PR 和派生工程只检查指引、清单与引用。涉及多个模块时，合并清单并去重。跨模块用例可以使用其他模块的测试数据。主分支推送、发布标签和手动触发的主 CI 仍跑全量单测。
 
 每周主 CI 运行全量根单测、管理台组件和端到端测试。用本轮 Vitest 导入记录抽查最近一次修改的一个 API 逻辑或服务文件，分别核对本地和 PR 的选测范围。差异只提示复核，不自动缩减测试。抽查不代表所有变更都已覆盖。
 
-本地 `pnpm check:ci` 最后会执行 `pnpm template:check`。日常开发使用 `pnpm verify`，装配矩阵交给 PR。需要复现裁剪问题或交付前手动验收时，用下面两条命令查看和执行完整装配矩阵。过程会生成临时项目、安装依赖并构建前后端。
+日常开发使用 `pnpm verify`。开发终端相关 PR 在 Linux、macOS、Windows 各测一个平台，每周、手动触发和终端发布时测全部六个平台。
 
-```bash
-node scripts/template/verify-matrix.ts --plan
-node scripts/template/verify-matrix.ts
-```
-
-每周、发布标签和手动触发模板工作流时，运行完整预设与装配矩阵。开发终端相关 PR 在 Linux、macOS、Windows 各测一个平台，每周、手动触发和终端发布时测全部六个平台。
-
-PR 的装配检查按改动缩小范围。改核心功能时验证最小工程，改可选模块时一起装上它依赖的模块，改共享装配逻辑或无法确定影响范围时验证完整矩阵。文件引擎的原生单测和 PDF 样例验收由主 CI 按影响范围执行。派生工程独立构建并验证引擎能实际读写或打印。每个工程都检查迁移、注册表、权限、类型、模块入口和构建，并运行一组业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保普通用户只能看本人数据，不能授予部门范围。
+新副本须检查迁移、注册表、权限、类型、模块入口和构建，并运行相关业务用例。没有部门模块时，额外验证迁移与种子、用户和角色服务、主体缓存及历史范围计划，确保非全量授权仅可见本人数据，不能授予部门范围。保留文件引擎或打印时，验证对应原生资产能实际读写或打印。
 
 ### 历史实验留下的检查项
 

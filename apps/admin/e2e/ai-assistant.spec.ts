@@ -1335,6 +1335,21 @@ test('窄屏单模型也能在输入框底部选择思考深度并随消息发�
   await expect(toolbar.getByRole('button', { name: '会话上下文已用 0%' })).toBeVisible()
 })
 
+test('快捷指令仅在 AI Agent 页面隐藏打开助手入口，保留自由提问', async ({ page }) => {
+  await installAiApi(page, ['ai:use'])
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/ai-agent$/)
+  const dialog = await openCommands(page)
+  await expect(dialog.getByRole('option', { name: '打开 AI 助手', exact: true })).toHaveCount(0)
+  await dialog.getByRole('combobox').fill('查询用户')
+  await expect(dialog.getByRole('option', { name: /向 AI 助手提问/ })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.getByRole('link', { name: '概览看板', exact: true }).click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await openAssistant(page)
+})
+
 test('无 AI 使用权限时命令面板隐藏助手及自由提问', async ({ page }) => {
   await installAiApi(page, ['ai:mutate', 'user:write'])
   await page.addInitScript(() => localStorage.setItem('layout_table_ai', 'true'))

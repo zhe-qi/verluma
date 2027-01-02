@@ -7,10 +7,10 @@ import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { ORPCError } from '@orpc/client'
+import { createStore, useSelector } from '@tanstack/react-store'
 import { ArrowLeft } from 'lucide-react'
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from 'sonner'
-import { create } from 'zustand'
 
 import {
   ContextAssessmentSchema,
@@ -47,26 +47,26 @@ function expired(result: ContextAssessment) {
 }
 
 // 只在本标签页内按账号记中断次数。问题、外发授权、费用和正文都不跨页面保留。
-const useUnconfirmed = create<ReadonlyMap<string, number>>(() => new Map())
+const unconfirmed = createStore<ReadonlyMap<string, number>>(new Map())
 let removeToast: (() => void) | undefined
 
 function clearReminder(owner: string) {
-  const next = new Map(useUnconfirmed.getState())
+  const next = new Map(unconfirmed.get())
   next.delete(owner)
-  useUnconfirmed.setState(next, true)
+  unconfirmed.setState(() => next)
 }
 
 function SettlementToast({ owner }: { owner: string }) {
   // Sonner 在下一帧才移除通知。切换账号的同一次渲染就要隐藏原账号的提示。
   const current = useAuthStore((state) => state.auth.user?.id)
-  const pending = useUnconfirmed((state) => state.has(owner))
+  const pending = useSelector(unconfirmed, (state) => state.has(owner))
   return current === owner && pending ? m.context_engine_assess_settlement_unknown() : null
 }
 
 function remind(owner: string, leaving = false) {
-  const next = new Map(useUnconfirmed.getState())
+  const next = new Map(unconfirmed.get())
   next.set(owner, (next.get(owner) ?? 0) + 1)
-  useUnconfirmed.setState(next, true)
+  unconfirmed.setState(() => next)
   if (!leaving || owner !== useAuthStore.getState().auth.user?.id) {
     return
   }
@@ -98,7 +98,7 @@ function remind(owner: string, leaving = false) {
 
 export function SettlementReminder() {
   const owner = useAuthStore((state) => state.auth.user?.id)
-  const count = useUnconfirmed((pending) => owner && pending.get(owner))
+  const count = useSelector(unconfirmed, (pending) => owner && pending.get(owner))
   const warning = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (count) {

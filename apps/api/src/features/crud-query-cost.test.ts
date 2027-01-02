@@ -1,3 +1,6 @@
+import { readFile } from 'node:fs/promises'
+import { parseEnv as parseDotEnv } from 'node:util'
+
 import { assert, it } from '@effect/vitest'
 import { inArray } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
@@ -14,11 +17,15 @@ import { getUserById, listUsers } from '#features/users/service'
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
 import { DbService } from '#infra/db.layer'
+import { EnvService } from '#infra/env'
 import { CurrentActor, type AuthenticatedUser } from '#shared/request-context'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import { storageLayerStub } from '#testing/stubs/index'
 import { auditLogs, loginLogs } from '@verluma/db/schema'
 import { SEED_IDS, seedDatabase } from '@verluma/db/seed'
 
+const defaults = parseDotEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
 const actor: AuthenticatedUser = {
   id: SEED_IDS.userSuperAdmin,
   name: '测试管理员',
@@ -184,6 +191,11 @@ it.effect('管理操作的数据查询次数含审计写入，排除事务控制
       Effect.provide(
         Layer.mergeAll(
           harness.dbLayer,
+          storageLayerStub(),
+          EnvService.layer({
+            ...defaults,
+            NODE_ENV: 'test',
+          }),
           AuthzService.layer,
           AuditService.layerLive.pipe(Layer.provide(harness.dbLayer)),
         ),

@@ -14,9 +14,9 @@ import { formatDateTime } from '@/lib/format-date'
 import type { AdminColumnDef } from '@/lib/table'
 import { m } from '@/paraglide/messages.js'
 import { authAccessKey, useAuthStore } from '@/stores/auth-store'
+import { createStore, useSelector } from '@tanstack/react-store'
 import { History, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { create } from 'zustand'
 
 const kinds = {
   search: m.context_engine_workspace_search,
@@ -35,9 +35,9 @@ export type RunSummary = {
 export type RecordedRun = RunSummary & { at: string }
 
 // 各页面离开即卸载，跨页只保留当前账号的运行摘要。
-const useRuns = create<RecordedRun[]>(() => [])
+const runsStore = createStore<RecordedRun[]>([])
 function clearRuns() {
-  useRuns.setState([], true)
+  runsStore.setState(() => [])
 }
 const unsubscribe = useAuthStore.subscribe(({ auth }, previous) => {
   if (authAccessKey(auth.user) !== authAccessKey(previous.auth.user)) {
@@ -50,15 +50,15 @@ if (import.meta.hot) {
 
 export function recordRun({ runId, kind, count, elapsedMs }: RunSummary) {
   const at = new Date().toISOString()
-  useRuns.setState(
-    (previous) => [{ runId, kind, count, elapsedMs, at }, ...previous.slice(0, 29)],
-    true,
-  )
+  runsStore.setState((previous) => [
+    { runId, kind, count, elapsedMs, at },
+    ...previous.slice(0, 29),
+  ])
 }
 
 export function HistoryButton({ historyLink }: { historyLink?: () => void }) {
   const [open, setOpen] = useState(false)
-  const runs = useRuns()
+  const runs = useSelector(runsStore)
   return (
     <>
       <Button

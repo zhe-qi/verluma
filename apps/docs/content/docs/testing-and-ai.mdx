@@ -113,12 +113,12 @@ PLAYWRIGHT_CHANNEL=chromium pnpm --filter @verluma/admin test:e2e
 
 ```bash
 pnpm check      # 先执行静态检查任务图，再跑全量单测
-pnpm check:ci   # 追加 agent:check、DDL 和 Cedar 校验，模板仓还会运行 template:check
+pnpm check:ci   # 追加 agent:check、DDL 和 Cedar 校验
 ```
 
-模板仓的 PR 按变更文件选择单测和装配场景。例如 `pnpm test:scope notices departments --plan` 可预览这两个模块会运行的测试文件。该命令仅随模板仓提供，派生项目用 `pnpm test` 或 `pnpm test <文件路径>`。
+源仓用 `pnpm run test:tools` 验证开发脚本。业务用例可用 `pnpm test` 或 `pnpm test <文件路径>` 执行。
 
-主 CI 提供 PostgreSQL 18 与 Valkey。普通 PR 扫描新增提交中的密钥，并运行 `pnpm verify` 选中的浏览器和 E2E 测试。每周及发布时扫描完整历史并验收完整模板矩阵。本地 `pnpm check:ci` 不包含浏览器、E2E、变异测试或真实模型评估。
+主 CI 提供 PostgreSQL 18 与 Valkey。普通 PR 扫描新增提交中的密钥，并运行 `pnpm verify` 选中的浏览器和 E2E 测试。每周及发布时扫描完整历史。本地 `pnpm check:ci` 不包含浏览器、E2E、变异测试或真实模型评估。
 
 ## 单独运行一项检查
 
@@ -182,7 +182,8 @@ pnpm logs --min-duration 500 --json            # 慢请求，输出机读 JSON
 | 技能                 | 何时使用                                                       |
 | :------------------- | :------------------------------------------------------------- |
 | `extend-existing-feature` | 修改已有字段、筛选或批量操作 |
-| `add-optional-module` | 接入可裁剪模块，验证保留与移除两种装配 |
+| `initialize-verluma` | 从源仓[初始化新副本](/docs/create-project)，仅限全新空库 |
+| `add-optional-module` | 接入可选模块，验证安装和缺省行为 |
 | `debug-runtime` | 定位请求或任务失败的首个异常环节 |
 | `write-service-test` | 补充事务、权限与并发测试 |
 | `optimize-query` | 核对 SQL 次数与执行计划 |

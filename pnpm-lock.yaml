@@ -351,6 +351,9 @@ catalogs:
     '@tanstack/react-hotkeys':
       specifier: ^1.1.0
       version: 1.1.0
+    '@tanstack/react-pacer':
+      specifier: ^0.25.0
+      version: 0.25.0
     '@tanstack/react-query':
       specifier: ^5.109.0
       version: 5.109.0
@@ -360,6 +363,9 @@ catalogs:
     '@tanstack/react-router-devtools':
       specifier: ^1.167.7
       version: 1.167.7
+    '@tanstack/react-store':
+      specifier: ^0.11.4
+      version: 0.11.4
     '@tanstack/react-table':
       specifier: ^9.3.8
       version: 9.3.8
@@ -543,9 +549,6 @@ catalogs:
     zod:
       specifier: 4.6.7
       version: 4.6.7
-    zustand:
-      specifier: ^5.1.1
-      version: 5.1.1
 
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.5000
@@ -635,6 +638,9 @@ importers:
       '@json-render/react':
         specifier: 'catalog:'
         version: 0.24.0(react@19.3.1)(zod@4.6.7)
+      '@jsquash/webp':
+        specifier: 2.1.0
+        version: 2.1.0
       '@modelcontextprotocol/ext-apps':
         specifier: 'catalog:'
         version: 2.2.0(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/core@2.6.0)(@modelcontextprotocol/server@2.6.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7)
@@ -659,12 +665,18 @@ importers:
       '@tanstack/react-hotkeys':
         specifier: 'catalog:'
         version: 1.1.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@tanstack/react-pacer':
+        specifier: 'catalog:'
+        version: 0.25.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-query':
         specifier: 'catalog:'
         version: 5.109.0(@types/react@19.3.4)(react@19.3.1)
       '@tanstack/react-router':
         specifier: 'catalog:'
         version: 1.172.1(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@tanstack/react-store':
+        specifier: 'catalog:'
+        version: 0.11.4(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-table':
         specifier: 'catalog:'
         version: 9.3.8(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -749,9 +761,6 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 4.6.7
-      zustand:
-        specifier: 'catalog:'
-        version: 5.1.1(@types/react@19.3.4)(immer@11.2.10)(react@19.3.1)(use-sync-external-store@1.7.0(react@19.3.1))
     devDependencies:
       '@inlang/paraglide-js':
         specifier: 'catalog:'
@@ -2115,6 +2124,10 @@ packages:
     resolution: {integrity: sha512-xDz/yA3Uyw1d+dZXRWpXOT84+xBt7qF6DiNZtFVGk5sCXiPElfgaq1ixv260G1/kD3duGupctr4hs+tLpOA1RQ==}
     peerDependencies:
       react: ^18.0.0 || ^19.0.0
+
+  '@jsquash/webp@2.1.0':
+    resolution: {integrity: sha512-mlt1U6XOF3m1szcs2f70ZuwRZxqC5un52uMVYazJyEq+TERi/hQPQKHSZbBSr2TbfIB2eJxTgpTh8G8brcfiaw==}
+    engines: {node: '>=20'}
 
   '@levischuck/tiny-cbor@0.2.11':
     resolution: {integrity: sha512-llBRm4dT4Z89aRsm6u2oEZ8tfwL/2l6BwpZ7JcyieouniDECM5AqNgr/y08zalEIvW3RSK4upYyybDcmjXqAow==}
@@ -3598,6 +3611,10 @@ packages:
     resolution: {integrity: sha512-y/xtNPNt/YeyoVxE/JCx+T7yjEzpezmbb+toK8DDD1P4m7Kzs5YR956+7OKexG3f8aXgC3rLZl7b1V+yNUSy5w==}
     engines: {node: '>=18'}
 
+  '@tanstack/pacer@0.23.2':
+    resolution: {integrity: sha512-phrgvcYtcrc9EQ01mL1paTrkchte0tra2tbJm1clSrvmedkUm6stM8kU5CRowvzw+q7aJxnPQ6KSsYPX9MX3jQ==}
+    engines: {node: '>=20'}
+
   '@tanstack/query-core@5.109.0':
     resolution: {integrity: sha512-D4HU6uqb2+PQfew0sr2nPJNrN3r10DNohrrlRoqaPXu8UznIt0VlIpfVRAlihfnmt3J0clIc/inD5qja5c2Weg==}
 
@@ -3616,6 +3633,13 @@ packages:
     peerDependencies:
       react: '>=18.0.0'
       react-dom: '>=18.0.0'
+
+  '@tanstack/react-pacer@0.25.0':
+    resolution: {integrity: sha512-5s+UAr3nHQYhKuCUB+25wyR3dFSKq0XSsRc9SOqk6o89xmZWt/fZG/idZosisnEYqlqlNLZ+g8gdECI5mQL9ug==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      react: '>=16.8'
+      react-dom: '>=16.8'
 
   '@tanstack/react-query@5.109.0':
     resolution: {integrity: sha512-qjyRLMe2kAm2yfoKdj+epKcQ/OcFggVDvDAr1MHxrOnoRKTx9oHqdynnVXjuIG8NsP861td1QvwD4OTesUSdwg==}
@@ -8322,6 +8346,8 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
+  '@jsquash/webp@2.1.0': {}
+
   '@levischuck/tiny-cbor@0.2.11': {}
 
   '@lix-js/sdk@0.20.1':
@@ -9549,6 +9575,11 @@ snapshots:
 
   '@tanstack/pacer-lite@0.1.1': {}
 
+  '@tanstack/pacer@0.23.2':
+    dependencies:
+      '@tanstack/devtools-event-client': 0.5.1
+      '@tanstack/store': 0.11.3
+
   '@tanstack/query-core@5.109.0': {}
 
   '@tanstack/react-form@1.33.6(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
@@ -9565,6 +9596,15 @@ snapshots:
       '@tanstack/hotkeys': 1.1.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+
+  '@tanstack/react-pacer@0.25.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+    dependencies:
+      '@tanstack/pacer': 0.23.2
+      '@tanstack/react-store': 0.11.4(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - '@types/react'
 
   '@tanstack/react-query@5.109.0(@types/react@19.3.4)(react@19.3.1)':
     dependencies:

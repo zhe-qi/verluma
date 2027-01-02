@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS_SECTION, type SettingsSectionId } from '@/features/settings/sections'
-import { create } from 'zustand'
+import { createObjectStore } from '@/stores/object-store'
 
 interface SettingsModalState {
   readonly open: boolean
@@ -21,7 +21,7 @@ const INITIAL_STATE: Pick<SettingsModalState, 'open' | 'section' | 'history' | '
   historyIndex: 0,
 }
 
-export const useSettingsModalStore = create<SettingsModalState>()((set) => ({
+export const useSettingsModalStore = createObjectStore<SettingsModalState>((set) => ({
   ...INITIAL_STATE,
   openSettings: (targetSection) =>
     set((state) => {

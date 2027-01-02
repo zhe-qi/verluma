@@ -30,12 +30,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { CodeBlockCopyButton } from '@/components/ui/code-block'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useDetailDrawer } from '@/hooks/use-detail-drawer'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -62,6 +62,7 @@ import { type AdminColumnDef } from '@/lib/table'
 import { type DisplayPreferences } from '@/lib/table-display'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Crown,
@@ -206,7 +207,9 @@ function UsersList({ userId }: { readonly userId: string }) {
   const { status } = filters
   const departmentId = departmentsInstalled ? filters.departmentId : undefined
   const [departmentFilterSearch, setDepartmentFilterSearch] = useState('')
-  const debouncedDepartmentFilterSearch = useDebouncedValue(departmentFilterSearch.trim(), 250)
+  const [debouncedDepartmentFilterSearch] = useDebouncedValue(departmentFilterSearch.trim(), {
+    wait: 250,
+  })
   const [departmentFilterLoaded, setDepartmentFilterLoaded] = useState(false)
   const [departmentFilterFallback, setDepartmentFilterFallback] = useState(
     departmentId === defaultView?.departmentId ? (defaultView?.departmentLabel ?? '') : '',
@@ -438,46 +441,57 @@ function UsersList({ userId }: { readonly userId: string }) {
         header: m.users_col_identity(),
         meta: { className: 'min-w-56' },
         cell: ({ row }) => (
-          <div className="space-y-0.5">
-            <div className="flex flex-wrap items-center gap-1.5 font-medium">
-              <span className="max-w-56 truncate" title={displayUserName(row.original)}>
-                {displayUserName(row.original)}
-              </span>
-              {row.original.isSuperAdmin && (
-                <Badge variant="secondary">
-                  <Crown aria-hidden="true" />
-                  {m.users_badge_super_admin()}
-                </Badge>
+          <div className="flex items-center gap-2">
+            <Avatar aria-hidden="true">
+              {row.original.avatarUrl && (
+                <AvatarImage src={row.original.avatarUrl} alt="" loading="lazy" />
               )}
-              {row.original.twoFactorEnabled && (
-                <Badge variant="outline">{m.users_badge_2fa()}</Badge>
-              )}
-              {row.original.mustChangePassword && (
-                <StatusBadge tone="warning">{m.users_badge_must_change()}</StatusBadge>
-              )}
-            </div>
-            <div className="text-muted-foreground flex max-w-44 items-center gap-x-1.5 font-mono text-xs sm:max-w-80">
-              <span
-                className="max-w-24 shrink-0 truncate sm:max-w-36"
-                title={row.original.username}
-              >
-                {row.original.username
-                  ? m.users_account({ username: row.original.username })
-                  : m.users_no_username()}
-              </span>
-              {row.original.username && (
-                <CodeBlockCopyButton
-                  key={row.original.username}
-                  value={row.original.username}
-                  aria-label={m.list_copy_field({ field: m.users_field_username() })}
-                  className="text-muted-foreground -my-1 -ms-1 group-hover/data-table-row:opacity-100 focus-visible:opacity-100 data-copied:opacity-100 [@media(hover:hover)]:opacity-0"
-                />
-              )}
-              {row.original.email && (
-                <span className="border-border truncate border-s ps-1.5" title={row.original.email}>
-                  {row.original.email}
+              <AvatarFallback>{Array.from(displayUserName(row.original))[0]}</AvatarFallback>
+            </Avatar>
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                <span className="max-w-56 truncate" title={displayUserName(row.original)}>
+                  {displayUserName(row.original)}
                 </span>
-              )}
+                {row.original.isSuperAdmin && (
+                  <Badge variant="secondary">
+                    <Crown aria-hidden="true" />
+                    {m.users_badge_super_admin()}
+                  </Badge>
+                )}
+                {row.original.twoFactorEnabled && (
+                  <Badge variant="outline">{m.users_badge_2fa()}</Badge>
+                )}
+                {row.original.mustChangePassword && (
+                  <StatusBadge tone="warning">{m.users_badge_must_change()}</StatusBadge>
+                )}
+              </div>
+              <div className="text-muted-foreground flex max-w-44 items-center gap-x-1.5 font-mono text-xs sm:max-w-80">
+                <span
+                  className="max-w-24 shrink-0 truncate sm:max-w-36"
+                  title={row.original.username}
+                >
+                  {row.original.username
+                    ? m.users_account({ username: row.original.username })
+                    : m.users_no_username()}
+                </span>
+                {row.original.username && (
+                  <CodeBlockCopyButton
+                    key={row.original.username}
+                    value={row.original.username}
+                    aria-label={m.list_copy_field({ field: m.users_field_username() })}
+                    className="text-muted-foreground -my-1 -ms-1 group-hover/data-table-row:opacity-100 focus-visible:opacity-100 data-copied:opacity-100 [@media(hover:hover)]:opacity-0"
+                  />
+                )}
+                {row.original.email && (
+                  <span
+                    className="border-border truncate border-s ps-1.5"
+                    title={row.original.email}
+                  >
+                    {row.original.email}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
         ),

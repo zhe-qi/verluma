@@ -136,10 +136,10 @@ function collectFiles(dir: string, acc: string[] = []) {
 await runScript(
   Effect.gen(function* () {
     const root = resolve(process.cwd())
-    // 升级时投影的是上游原始清单，筛选可选依赖仍需使用上游包名。
+    // 升级时读取上游原始清单，筛选可选依赖仍需使用上游包名。
     const tools = new Set([
       join(root, 'scripts/codegen/rename.ts'),
-      join(root, 'scripts/dev/template-project.ts'),
+      join(root, 'scripts/upgrade/upgrade-source.ts'),
     ])
     const files = yield* trySync(() => {
       // 只纳入仓库技能入口，保留其他本地代理配置和链接目标。

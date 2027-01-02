@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
+import { describeTemplateFile } from '../template/delivery.ts'
 import { changedPaths } from '../upgrade/upgrade-catalog.ts'
 import { templateBaseline } from '../upgrade/verluma.ts'
 
@@ -404,4 +405,144 @@ it('有未提交改动的模板已包含修复时先验证行为，验证失败�
   const plan = invoke(retry.json.next).json
   expect(plan.status).toBe('ready')
   expect(readFileSync(plan.patchPath, 'utf8')).toContain('b-fixed')
+})
+
+it('AI 初始化的工程只合入锁内模块和共享源码，生成物按类别交给本地重建', () => {
+  const shared = 'apps/api/src/shared/context-needs.ts'
+  const query = 'apps/api/src/shared/agent-query.ts'
+  const ai = 'apps/api/src/features/ai/module.ts'
+  const guards = 'libs/db/src/sql/initial-guards.sql'
+  const workspace = 'pnpm-workspace.yaml'
+  const messages = 'apps/admin/messages/en.json'
+  const runtime = 'apps/api/config/runtime.example.json'
+  const workflow = '.github/workflows/ci.yml'
+  const guide = 'docs/ai-workflow.md'
+  const generated = [
+    'libs/db/src/sql/initial-guards.gen.sql',
+    'apps/admin/src/routeTree.gen.ts',
+    'libs/authz/cedar.schema.json',
+    'libs/db/migrations/initial/migration.sql',
+    'pnpm-lock.yaml',
+  ]
+  const json = (data) => JSON.stringify(data, null, 2) + '\n'
+  const files = {
+    [shared]:
+      'core-old\n// module:ai\nai-old\n// endmodule\n// module:context-engine\ncontext-old\n// endmodule\n',
+    [query]: 'query-old\n',
+    [ai]: 'ai-old\n',
+    [guards]: 'guard-old\n-- module:enterprise-identity\nidentity-old\n-- endmodule\n',
+    [workspace]:
+      '# module:ai\ntrustPolicyExclude: [old]\n# endmodule\ncatalog:\n  ai: old\n  saxes: old\n',
+    [messages]: json({ context_engine_label: 'old', printing_label: 'old', oauth_name: 'old' }),
+    [runtime]: json({ core: 'old', transfers: 'old' }),
+    [workflow]: 'run: old\n  # module:template\n  run: pnpm test:tools\n  # endmodule\n',
+    [guide]:
+      '<!-- module:notices -->\nnotice-old\n<!-- endmodule -->\n<!-- module:ai -->\nai-old\n<!-- endmodule -->\n',
+  }
+  for (const [file, text] of Object.entries(files)) {
+    put(upstream, file, text)
+  }
+  for (const file of generated) {
+    put(upstream, file, 'full-old')
+    put(project, file, 'local')
+  }
+  const base = commit(upstream, 'clean AI initialization baseline')
+  const baseline = templateBaseline(upstream, ['context-engine'])
+  expect(baseline).toMatchObject({ baselineCommit: base, sourceDirty: false })
+  put(project, 'verluma.lock', json(baseline))
+  put(project, shared, 'core-old\ncontext-old\n')
+  put(project, guards, 'guard-old\n')
+  put(project, workspace, 'catalog:\n  saxes: old\n')
+  put(project, messages, json({ context_engine_label: 'old' }))
+  put(project, runtime, json({ core: 'old' }))
+  put(project, workflow, 'run: old\n')
+  put(project, guide, 'notice-old\n')
+
+  for (const [file, text] of Object.entries(files)) {
+    put(upstream, file, text.replaceAll('old', 'fixed'))
+  }
+  for (const file of generated) {
+    put(upstream, file, 'full-fixed')
+  }
+  const sourceOnly = [
+    '.agents/skills/initialize-verluma/SKILL.md',
+    'scripts/verify/initialization.mjs',
+  ]
+  for (const file of sourceOnly) {
+    put(upstream, file, 'upstream only')
+  }
+  const sha = commit(upstream, 'mixed fix')
+  const changes = changedPaths(upstream, sha).map((path) => {
+    const rule = describeTemplateFile(path)
+    expect(rule === null).toBe(sourceOnly.includes(path))
+    return { path, before: rule, after: rule }
+  })
+  const mixed = fix('mixed', sha, changes, ['a-old'])
+  mixed.manual = ['dependencies', 'migration'].map((kind) => ({
+    kind,
+    instruction: '核对本地差异',
+  }))
+  catalog.fixes.push(mixed)
+  publish()
+  const plan = run('patch', mixed.id).json
+  expect(plan.status).toBe('ready')
+  expect(plan.paths.sort()).toEqual(
+    [shared, guards, workspace, messages, runtime, workflow, guide].sort(),
+  )
+  expect(plan.rebuild.map(({ args }) => args.at(-1))).toEqual([
+    'gen',
+    'authz:sync',
+    'routes:generate',
+  ])
+  expect(plan.manual).toEqual(mixed.manual)
+  expect(invoke(plan.next).json.reason).toBe('patch_applied')
+  expect(read(shared)).toBe('core-fixed\ncontext-fixed\n')
+  expect(read(guards)).toBe('guard-fixed\n')
+  expect(read(workspace)).toBe('catalog:\n  saxes: fixed\n')
+  expect(JSON.parse(read(messages))).toEqual({ context_engine_label: 'fixed' })
+  expect(JSON.parse(read(runtime))).toEqual({ core: 'fixed' })
+  expect(read(workflow)).toBe('run: fixed\n')
+  expect(read(guide)).toBe('notice-fixed\n')
+  for (const file of [...sourceOnly, ai, query]) {
+    expect(existsSync(join(project, file))).toBe(false)
+  }
+  for (const file of generated) {
+    expect(read(file)).toBe('local')
+  }
+  expect(JSON.parse(read('verluma.lock'))).toEqual(baseline)
+})
+
+it('拒绝有未闭合条件段的修复，不写入部分补丁', () => {
+  put(upstream, 'README.md', '# App\n\n<!-- module:ai -->\nprivate\n')
+  const sha = commit(upstream, 'unpaired section')
+  catalog.fixes.push(fix('unpaired', sha, describe(sha), ['a-old']))
+  publish()
+  expect(run('patch', 'unpaired')).toMatchObject({
+    code: 1,
+    json: { reason: 'command_failed', detail: expect.stringContaining('条件标记不配对') },
+  })
+  expect(read('README.md')).toBe('# App\n\nfirst line\n')
+})
+
+it('从旧版切换到新版开发工具检查时，派生工程只采纳通用 CI 修改', () => {
+  const file = 'package.json'
+  const pkg = JSON.parse(readFileSync(join(upstream, file), 'utf8'))
+  delete pkg.scripts.template
+  delete pkg.scripts['template:check']
+  pkg.scripts['test:tools'] = 'vp test run --config scripts/tests/vitest.config.mjs'
+  pkg.scripts['check:ci'] = 'check && verify && audit && pnpm test:tools'
+  put(upstream, file, JSON.stringify(pkg, null, 2) + '\n')
+  const sha = commit(upstream, 'replace legacy tool checks')
+  catalog.fixes.push(fix('tool-checks', sha, describe(sha), ['a-old']))
+  publish()
+  const local = JSON.parse(read(file))
+  local.scripts['check:ci'] = 'check && verify'
+  put(project, file, JSON.stringify(local, null, 2) + '\n')
+  expect(run('patch', 'tool-checks', '--apply', patch('tool-checks')).json.reason).toBe(
+    'patch_applied',
+  )
+  expect(JSON.parse(read(file))).toEqual({
+    ...local,
+    scripts: { ...local.scripts, 'check:ci': 'check && verify && audit' },
+  })
 })

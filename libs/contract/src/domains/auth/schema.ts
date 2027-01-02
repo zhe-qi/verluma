@@ -11,14 +11,17 @@ import {
   UsernameSchema,
   UuidSchema,
   hasProvidedField,
+  nullablePatchField,
   patchField,
 } from '#core/primitives'
 import { RecordStatusSchema } from '#enums'
 import { PermissionSchema } from '#permissions'
 
-/** 头像允许的最大字节数（5 MiB），直传与回写共用同一上限 */
+/** 旧版头像直传参数上限（5 MiB） */
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024
 
+// 预留 multipart 封装空间，头像只传压缩后的二进制文件。
+export const PROFILE_AVATAR_MAX_BYTES = 960 * 1024
 const AVATAR_MIME_PATTERN = /^image\/(?:png|jpeg|webp|gif|avif)$/
 
 /** 头像图片 MIME 类型（拒绝 SVG 等可执行脚本的图片格式） */
@@ -117,12 +120,20 @@ export type AvatarPresignUploadOutput = z.infer<typeof AvatarPresignUploadOutput
 /**
  * 个人资料 PATCH 可更新字段白名单（唯一真理源）：契约的“至少一个有效字段”校验与 repo 的局部更新载荷共用。
  */
-export const AUTH_PROFILE_PATCH_FIELDS = ['name', 'email'] as const
+export const AUTH_PROFILE_PATCH_FIELDS = ['name', 'email', 'avatarWebp'] as const
 
 export const UpdateProfileInputSchema = z
   .object({
     name: patchField(AuthUserSchema.shape.name),
     email: patchField(AuthUserSchema.shape.email),
+    avatarWebp: nullablePatchField(
+      z
+        .file()
+        .mime('image/webp')
+        .min(25)
+        .max(PROFILE_AVATAR_MAX_BYTES)
+        .meta({ description: '边长为 256、512 或 1024 像素的静态 WebP 文件，null 恢复默认头像' }),
+    ),
   })
   .refine((data) => hasProvidedField(data, AUTH_PROFILE_PATCH_FIELDS), {
     message: '更新请求至少需要提供一个有效字段',

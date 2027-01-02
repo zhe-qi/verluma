@@ -39,6 +39,11 @@ export const AdminUserSchema = z.object({
   name: userFields.name,
   email: userFields.email,
   username: userFields.username,
+  avatarUrl: z
+    .string()
+    .startsWith('/api/avatars/')
+    .optional()
+    .meta({ description: '当前头像的站内地址，未设置时省略' }),
   departmentId: nullableField(userFields.departmentId),
   departmentIds: z.array(UuidSchema).meta({ description: '可见的有效任职部门 ID' }),
   memberships: z

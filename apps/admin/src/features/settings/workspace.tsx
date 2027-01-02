@@ -36,6 +36,7 @@ interface SettingItem {
 interface SettingsAccountSummary {
   readonly name: string
   readonly subtitle: string
+  readonly editAvatar: () => void
   readonly avatarUrl: string
   readonly initial: string | null
 }
@@ -178,31 +179,40 @@ export function SettingsWorkspace({
           </div>
 
           {/* 账号概览入口（点击直接进入个人资料，不再在下方菜单重复列出） */}
-          <button
-            type="button"
-            aria-current={!searching && section === 'profile' ? 'page' : undefined}
-            data-active={!searching && section === 'profile' ? 'true' : undefined}
-            onClick={() => handleSelectSection('profile')}
-            className={cn(
-              'lg-nav-item focus-visible:ring-ring flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-start outline-none focus-visible:ring-2',
-              isShadcn && 'rounded-lg',
-            )}
-          >
-            <Avatar className="size-9 shrink-0 ring-1 ring-white/25">
-              <AvatarImage src={account.avatarUrl} alt="" />
-              <AvatarFallback className="text-xs font-semibold">
-                {account.initial ?? <UserRound className="size-4" />}
-              </AvatarFallback>
-            </Avatar>
-            <div className="min-w-0 flex-1">
-              <p className="text-foreground truncate text-sm leading-tight font-medium">
-                {account.name}
-              </p>
-              <p className="text-muted-foreground mt-0.5 truncate text-[0.6875rem] leading-tight">
-                {account.subtitle}
-              </p>
-            </div>
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label={m.avatar_edit()}
+              onClick={account.editAvatar}
+              className="focus-visible:ring-ring shrink-0 rounded-full focus-visible:ring-2"
+            >
+              <Avatar className="size-9 shrink-0 ring-1 ring-white/25">
+                <AvatarImage src={account.avatarUrl} alt="" />
+                <AvatarFallback className="text-xs font-semibold">
+                  {account.initial ?? <UserRound className="size-4" />}
+                </AvatarFallback>
+              </Avatar>
+            </button>
+            <button
+              type="button"
+              aria-current={!searching && section === 'profile' ? 'page' : undefined}
+              data-active={!searching && section === 'profile' ? 'true' : undefined}
+              onClick={() => handleSelectSection('profile')}
+              className={cn(
+                'lg-nav-item focus-visible:ring-ring flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-2 text-start outline-none focus-visible:ring-2',
+                isShadcn && 'rounded-lg',
+              )}
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-foreground truncate text-sm leading-tight font-medium">
+                  {account.name}
+                </p>
+                <p className="text-muted-foreground mt-0.5 truncate text-[0.6875rem] leading-tight">
+                  {account.subtitle}
+                </p>
+              </div>
+            </button>
+          </div>
         </div>
 
         {/* 分类导航列表 */}

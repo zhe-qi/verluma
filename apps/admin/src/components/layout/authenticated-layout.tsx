@@ -80,7 +80,7 @@ function CachedRouteOutlet() {
     activeOnly,
   ])
 
-  // 首帧导航尚未写入 Zustand 时同步补入渲染列表，避免切换路由出现一帧闪烁；
+  // 首帧导航尚未写入标签页状态 时同步补入渲染列表，避免切换路由出现一帧闪烁；
   // 即使过渡期 currentRouteId 暂为空，也保持已缓存的 <Activity> 树不卸载
   const hasCurrent = !currentRouteId || tabs.some((item) => item.key === currentKey)
   const effectiveTabs = hasCurrent

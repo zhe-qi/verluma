@@ -5,7 +5,7 @@ description: 在 Verluma 修改导入导出中心、CSV 或 XLSX 格式能力、
 
 # 数据导入导出
 
-用 `pnpm context imports --json` 或 `pnpm context exports --json` 定位服务、任务和测试。先核对[安全不变量](../../../docs/security.md#业务数据助手与文件)，模板组件选择见[可裁剪模块](../add-optional-module/SKILL.md)。
+用 `pnpm context imports --json` 或 `pnpm context exports --json` 定位服务、任务和测试。先核对[安全不变量](../../../docs/security.md#业务数据助手与文件)，表格引擎依赖见[可裁剪模块](../add-optional-module/SKILL.md)。
 
 ## 格式与文件
 

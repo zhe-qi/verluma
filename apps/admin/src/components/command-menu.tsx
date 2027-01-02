@@ -178,14 +178,16 @@ export function CommandMenu({ pageCommands }: { readonly pageCommands: PageComma
                     <span className="truncate font-medium">{m.ai_ask({ search: question })}</span>
                   </CommandItem>
                 )}
-                <CommandItem
-                  value="ai:open"
-                  keywords={[m.ai_open()]}
-                  onSelect={() => runAiCommand()}
-                >
-                  <Sparkles />
-                  <span>{m.ai_open()}</span>
-                </CommandItem>
+                {pathname !== '/ai-agent' && (
+                  <CommandItem
+                    value="ai:open"
+                    keywords={[m.ai_open()]}
+                    onSelect={() => runAiCommand()}
+                  >
+                    <Sparkles />
+                    <span>{m.ai_open()}</span>
+                  </CommandItem>
+                )}
                 {featuredCommands.map(renderAiCommand)}
               </CommandGroup>
             </div>

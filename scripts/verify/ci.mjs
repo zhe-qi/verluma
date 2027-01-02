@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 
 /** 使用 git diff --no-renames --name-status -z，重命名两端均参与归属判断。 */
-export async function readMatrixChanges(path) {
+export async function readChangesFile(path) {
   if (!path) {
     return undefined
   }
@@ -38,22 +38,13 @@ export async function readMatrixChanges(path) {
 }
 
 // 只把开关交给工作流，文件名始终经参数数组传递。
-export function ciChecks(changes, matrix) {
+export function ciChecks(changes, scopes) {
   const paths = changes?.map(({ path }) => path) ?? []
   const has = (pattern) => paths.some((path) => pattern.test(path))
-  const scopes = matrix?.testScopes
   const units = !scopes || scopes.core || scopes.modules.length > 0 || !!scopes.extra?.length
-  const full = matrix?.mode === 'full'
-  const matrixNative =
-    full ||
-    !!matrix?.scenarios.some(
-      ({ selected }) => selected.includes('csv') || selected.includes('excelize'),
-    )
   return {
-    full,
-    // 派生工程没有装配矩阵，部署预设仍按实际变更验证。
     deploy:
-      full ||
+      scopes === null ||
       !changes ||
       has(
         /^(?:apps\/api\/dev\/deployment-check(?:\.mjs$|\/)|scripts\/(?:deploy\/|verify\/ci\.mjs$)|\.github\/workflows\/ci\.yml$|(?:apps\/admin\/)?Dockerfile$|\.env\.example$)/,
@@ -62,18 +53,17 @@ export function ciChecks(changes, matrix) {
     tools:
       !changes ||
       has(
-        /^(?:scripts\/(?:mcp|dev|verify|upgrade|codegen|template|tests)\/|libs\/registry-plugin\/|(?:pnpm-|package\.json)|\.github\/workflows\/ci\.yml)/,
+        /^(?:scripts\/(?:mcp|dev|verify|upgrade|codegen|template|tests)\/|libs\/registry-plugin\/|apps\/docs\/content\/docs\/environment\.mdx$|(?:pnpm-|package\.json)|\.github\/workflows\/ci\.yml)/,
       ),
-    // 源仓知识库单测覆盖两种表格，即便派生装配只验证不带表格的知识库。
+    // 知识库和传输单测会调用已安装的表格组件。
     buildNative:
       !scopes ||
       scopes.core ||
       scopes.modules.includes('context-engine') ||
-      matrixNative ||
+      scopes.modules.some((id) => ['csv', 'excelize', 'exports', 'imports'].includes(id)) ||
       !!scopes.extra?.length,
     native: !scopes || has(/^libs\/(?:excelize|csv)\//),
     pdf: !scopes || scopes.modules.includes('printing') || has(/^libs\/contract\/src\/core\//),
-    matrixNative,
   }
 }
 
@@ -161,7 +151,7 @@ if (import.meta.main) {
   if (file === '--audit-impact') {
     await auditImpact()
   } else if (mode === '--ui' || file === '--all-ui') {
-    const steps = await uiChecks(file === '--all-ui' ? undefined : await readMatrixChanges(file))
+    const steps = await uiChecks(file === '--all-ui' ? undefined : await readChangesFile(file))
     if (steps.length) {
       const pnpm = (...args) => execFileSync('pnpm', args, { stdio: 'inherit' })
       pnpm('--filter', '@verluma/admin', 'exec', 'playwright', 'install', '--with-deps', 'chromium')
@@ -187,12 +177,12 @@ if (import.meta.main) {
       }
     }
     await writeFile(file, diff)
-    const changes = await readMatrixChanges(file)
-    // 派生工程不带模板工具，沿用完整根单测。
-    const matrix = existsSync('scripts/template/modules.mjs')
-      ? (await import('../template/modules.mjs')).planTemplateMatrix(changes)
+    const changes = await readChangesFile(file)
+    // 缺少模块地图时沿用完整根单测。
+    const scopes = existsSync('scripts/template/modules.mjs')
+      ? (await import('../template/modules.mjs')).planTestScopes(changes)
       : undefined
-    for (const [key, value] of Object.entries(ciChecks(changes, matrix))) {
+    for (const [key, value] of Object.entries(ciChecks(changes, scopes))) {
       console.log(key + '=' + value)
     }
   }

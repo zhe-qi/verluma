@@ -60,7 +60,7 @@
 
 新建草稿传 `expectedRevision: 0`，更新、发布、启停和删除都要带最新修订号。修订号过期返回 409。达到 `2147483647` 后需新建流程，从未发布过的草稿仍可按原修订号删除。
 
-在模板仓库运行 `pnpm test:scope approvals`，在派生工程运行 `pnpm test apps/api/src/features/approvals`。使用独立 PostgreSQL 测试库时先应用项目迁移。
+运行 `pnpm test apps/api/src/features/approvals`。使用独立 PostgreSQL 测试库时先应用项目迁移。
 
 - [修订号测试](revision.test.ts)默认用 PGlite。配置 `VERLUMA_TEST_POSTGRES_URL` 后，还会在 PostgreSQL 上验证并回滚。
 - [执行器集成测试](engine.integration.test.ts)同时需要专用库 `VERLUMA_TEST_APPROVAL_DATABASE_URL` 和客户端令牌 `VERLUMA_TEST_APPROVAL_HATCHET_TOKEN`，缺少任一项会跳过。测试进程沿用 Worker 的 Hatchet 连接配置，包括 `HATCHET_CLIENT_TLS_STRATEGY`。测试自行启动和重启 Worker，每次使用独立的 Hatchet 命名空间，实例和投票记录会保留在专用库中。

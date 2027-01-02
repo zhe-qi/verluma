@@ -1,10 +1,10 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
@@ -18,7 +18,7 @@ function Choices({ value, select }: { value: string; select: (choice: Choice) =>
   const [query, setQuery] = useState('')
   const [pages, setPages] = useState<string[]>([])
   const [result, setResult] = useState<{ options: Choice[]; next?: string } | null>()
-  const keyword = useDebouncedValue(query.trim())
+  const [keyword] = useDebouncedValue(query.trim(), { wait: 250 })
   const waiting = keyword !== query.trim()
   useEffect(() => {
     if (waiting) {

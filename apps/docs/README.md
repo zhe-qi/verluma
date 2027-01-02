@@ -2,7 +2,7 @@
 
 要改[在线文档](https://zheqi.mom/docs)中的一页，先在 `content/docs/` 下按网址找同名的 `.mdx` 文件。例如 `/docs/quickstart` 对应 [quickstart.mdx](content/docs/quickstart.mdx)，`/docs` 对应 [index.mdx](content/docs/index.mdx)。技术专栏放在 `content/blog/`。
 
-本站使用 TanStack Start 和 Fumadocs。它有独立的 `pnpm-workspace.yaml` 和锁文件，在仓库根目录装过依赖也要在这里单独安装。生成派生工程时不会复制本站。
+本站使用 TanStack Start 和 Fumadocs。它有独立的 `pnpm-workspace.yaml` 和锁文件，在仓库根目录装过依赖也要在这里单独安装。初始化新工程时，本站仅供源仓查阅。
 
 ## 本地开发
 

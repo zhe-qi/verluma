@@ -21,7 +21,6 @@ type Plan = ReturnType<typeof plan>
 type Summary = ReturnType<typeof readUnitSummary>
 
 function scriptProject(file: string) {
-  // verify-database 是投放至派生工程 libs/db 执行的输入，不能在原目录解析。
   writeFileSync(
     file,
     JSON.stringify({
@@ -32,7 +31,6 @@ function scriptProject(file: string) {
         typeRoots: [resolve('node_modules/@types')],
       },
       include: [resolve('scripts/**/*.ts')],
-      exclude: [resolve('scripts/template/verify-database.ts')],
     }),
   )
 }

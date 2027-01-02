@@ -1,15 +1,5 @@
 import {
-  AiApprovalStatusSchema,
-  AiConversationStatusSchema,
-  AiMessageFinishReasonSchema,
-  AiMessageRoleSchema,
-  AiToolExecutionStatusSchema,
-  AiToolRiskTierSchema,
   DataScopeTypeSchema,
-  ExportFileFormatSchema,
-  ExportJobSourceSchema,
-  ExportJobStatusSchema,
-  ImportJobStatusSchema,
   LoginLogEventSchema,
   LoginLogStatusSchema,
   NoticeStatusSchema,
@@ -25,18 +15,8 @@ import {
 import { describeEnum, extractSchemaComment } from '@verluma/db-comments'
 
 import {
-  aiApprovalStatusEnum,
-  aiConversationStatusEnum,
-  aiMessageFinishReasonEnum,
-  aiMessageRoleEnum,
-  aiToolExecutionStatusEnum,
-  aiToolRiskTierEnum,
   dataScopeTypeEnum,
-  exportFileFormatEnum,
-  exportJobSourceEnum,
-  exportJobStatusEnum,
   idempotencyStatusEnum,
-  importJobStatusEnum,
   loginLogEventEnum,
   loginLogStatusEnum,
   noticeStatusEnum,
@@ -51,12 +31,6 @@ import {
 } from './enums.ts'
 
 export const enumComments = [
-  describeEnum(aiConversationStatusEnum, extractSchemaComment(AiConversationStatusSchema)),
-  describeEnum(aiMessageRoleEnum, extractSchemaComment(AiMessageRoleSchema)),
-  describeEnum(aiMessageFinishReasonEnum, extractSchemaComment(AiMessageFinishReasonSchema)),
-  describeEnum(aiToolRiskTierEnum, extractSchemaComment(AiToolRiskTierSchema)),
-  describeEnum(aiApprovalStatusEnum, extractSchemaComment(AiApprovalStatusSchema)),
-  describeEnum(aiToolExecutionStatusEnum, extractSchemaComment(AiToolExecutionStatusSchema)),
   describeEnum(recordStatusEnum, extractSchemaComment(RecordStatusSchema)),
   describeEnum(paramValueTypeEnum, extractSchemaComment(ParamValueTypeSchema)),
   describeEnum(dataScopeTypeEnum, extractSchemaComment(DataScopeTypeSchema)),
@@ -64,10 +38,6 @@ export const enumComments = [
   describeEnum(resourceUploadStatusEnum, extractSchemaComment(ResourceUploadStatusSchema)),
   describeEnum(webhookEventStatusEnum, extractSchemaComment(WebhookEventStatusSchema)),
   describeEnum(idempotencyStatusEnum, '写操作幂等键三态枚举（in_flight / succeeded / failed）'),
-  describeEnum(exportJobStatusEnum, extractSchemaComment(ExportJobStatusSchema)),
-  describeEnum(exportJobSourceEnum, extractSchemaComment(ExportJobSourceSchema)),
-  describeEnum(exportFileFormatEnum, extractSchemaComment(ExportFileFormatSchema)),
-  describeEnum(importJobStatusEnum, extractSchemaComment(ImportJobStatusSchema)),
   describeEnum(loginLogEventEnum, extractSchemaComment(LoginLogEventSchema)),
   describeEnum(loginLogStatusEnum, extractSchemaComment(LoginLogStatusSchema)),
   describeEnum(noticeTypeEnum, extractSchemaComment(NoticeTypeSchema)),

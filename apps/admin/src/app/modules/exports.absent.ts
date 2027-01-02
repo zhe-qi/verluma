@@ -1,5 +1,5 @@
 import type { UserTransferDialogsProps } from '@/features/system/users/transfer-types'
-import type { QueryClient } from '@tanstack/react-query'
+import type { QueryClient, QueryKey } from '@tanstack/react-query'
 
 import type { Permission } from '@verluma/contract/permissions'
 
@@ -28,7 +28,7 @@ export function batchImportAction(_onClick: () => void, _disabledReason?: string
 
 export function subscribeJobEvents(
   _source: EventTarget,
-  _client: QueryClient,
+  _refresh: (...keys: QueryKey[]) => void,
   _showToast?: (kind: 'import' | 'export') => boolean,
 ) {
   return () => {}

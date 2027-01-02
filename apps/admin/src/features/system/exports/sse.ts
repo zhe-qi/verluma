@@ -1,7 +1,7 @@
 import { parseEventData } from '@/app/events/sse-payload'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { m } from '@/paraglide/messages.js'
-import type { QueryClient } from '@tanstack/react-query'
+import type { QueryKey } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { z } from 'zod'
 const ExportCompletedPayload = z.object({
@@ -21,7 +21,7 @@ const ImportFailedPayload = ImportCompletedPayload.pick({ jobType: true })
 
 export function subscribeJobEvents(
   source: EventSource,
-  queryClient: QueryClient,
+  refresh: (...keys: QueryKey[]) => void,
   showToast: (kind: 'import' | 'export') => boolean = () => true,
 ) {
   const onExportCompleted = (event: MessageEvent<string>) => {
@@ -29,7 +29,7 @@ export function subscribeJobEvents(
     if (!payload) {
       return
     }
-    void queryClient.invalidateQueries({ queryKey: orpc.exports.key() })
+    refresh(orpc.exports.key())
     if (!showToast('export')) {
       return
     }
@@ -55,15 +55,12 @@ export function subscribeJobEvents(
   }
 
   const onExportFailed = () => {
-    void queryClient.invalidateQueries({ queryKey: orpc.exports.key() })
+    refresh(orpc.exports.key())
     toast.error(m.export_async_failed())
   }
 
   const invalidateImportQueries = (jobType?: string) => {
-    void queryClient.invalidateQueries({ queryKey: orpc.imports.key() })
-    if (jobType === 'users') {
-      void queryClient.invalidateQueries({ queryKey: orpc.users.list.key() })
-    }
+    refresh(orpc.imports.key(), ...(jobType === 'users' ? [orpc.users.list.key()] : []))
   }
 
   const onImportCompleted = (event: MessageEvent<string>) => {

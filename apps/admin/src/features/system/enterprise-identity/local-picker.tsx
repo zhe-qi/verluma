@@ -1,10 +1,10 @@
 import { useDepartmentOptions } from '@/app/modules/departments.gen'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { orpc } from '@/lib/orpc'
 import { displayDepartmentName, displayRoleName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQuery } from '@tanstack/react-query'
 import { X } from 'lucide-react'
 import { useId, useState } from 'react'
@@ -34,7 +34,8 @@ export function LocalPicker({
   const [open, setOpen] = useState(false)
   const [selection, setSelection] = useState<{ value: string; label: string }>()
   const [search, setSearch] = useState('')
-  const keyword = useDebouncedValue(search.trim()) || undefined
+  const [debounced] = useDebouncedValue(search.trim(), { wait: 250 })
+  const keyword = debounced || undefined
   const input = { page: 1, pageSize: 50, keyword, status: 'active' as const }
   const departments = useDepartmentOptions(keyword, open && kind === 'department', 50)
   const roles = useQuery({

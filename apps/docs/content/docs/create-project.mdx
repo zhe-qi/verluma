@@ -1,43 +1,88 @@
 ---
-title: 创建与定制项目
-description: 生成独立工程、选择要保留的模块、改名，并在日后按需采纳上游修复。
+title: 用 AI 初始化新项目
+description: 复制一段业务需求，让编程助手在新副本中初始化工程，核对交付结果并保留上游升级能力。
 icon: FolderGit2
 ---
 
-假设模板放在 `verluma/`，你想在旁边创建 `my-app/`。生成命令在模板目录运行，安装、改名和启动则在新目录里完成。新项目有自己的配置和数据库迁移，之后可以单独维护。
+在 Verluma 源仓打开能读写文件和运行命令的编程助手，复制下面任意一段。把 `../my-app` 换成仓库外尚不存在的目录。助手按 [initialize-verluma](https://github.com/zhe-qi/verluma/blob/main/.agents/skills/initialize-verluma/SKILL.md) 操作，不需要启用产品内置 AI。
 
-## 选择模板预设
+**只适用于新副本和全新空库。** 已有数据或迁移记录的工程保留原迁移与账本，按增量迁移升级。
 
-在已克隆的 Verluma 仓库根目录先预览一次。
+## 复制给编程助手
 
-```bash
-pnpm install --frozen-lockfile
-pnpm template create --out ../my-app --tables csv,excelize --dry-run
+**仅核心**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+只保留核心，验证用户、角色、字典和系统参数，检查无部门时的数据范围。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
 ```
 
-终端会列出预设、排除的模块和目标路径。此时还没有创建工程。目标必须位于模板仓库之外，可以是空目录，也可以尚不存在。如果提示「目标目录非空」，换一个输出路径，原目录里的文件会保留。
+**部门与审批**
 
-下面**选一条**执行。两个预设都保留账号、权限、文件上传下载和审计。
-
-**需要批量导入或导出报表**，用默认的 `full`。它保留导入导出的接口、任务、页面和演示数据。
-
-```bash
-pnpm template create --out ../my-app --tables csv,excelize
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要部门和审批，验证主管审批公告、撤权及无权限时的入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
 ```
 
-导入导出中心至少需要一种表格组件。仅需 CSV 时用 `--tables csv`，仅需 XLSX 时用 `--tables excelize`。知识库也只开放所选组件通过自检的格式。升级旧工程前，可在新模板根目录运行 `pnpm verluma tables --project ../my-app --tables csv,excelize --json`，对照原清单和本机资产查看变化。命令不会修改工程。
+**内置 AI 与上下文引擎**
 
-**需要普通文件上传下载或字典 PDF，不需要表格任务**，用 `without-import-export`。新工程不会包含业务导入导出功能，也不提供字典 CSV 的 A2A 接口，无法为历史导出文件重新签名。
-
-```bash
-pnpm template create --out ../my-app --preset without-import-export
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要内置 AI 和上下文引擎，保留知识库和共享提案，不接外部助手和表格引擎。用模拟模型验证权限和检索，不调用付费服务。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
 ```
 
-省略 `--tables` 时不安装表格组件，未配置 Docling 的知识库只接收 TXT、Markdown。仍需知识库表格时可单独指定 `--tables`。此预设保留 `printing`。如果也不需要 PDF，可追加 `--without printing`。如果还想移除部门、审批或 AI，先看[按需裁剪模块](#按需裁剪模块)，可以把 `--without` 和预设用在同一条命令里。
+**导入导出只用 CSV**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要导入导出中心，只用 Rust CSV。验证导入校验、导出下载和 XLSX 不可用，检查没有多余的提案表和入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**企业通讯录与运维**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要部门、企业身份和运维。用测试数据验证通讯录同步、运维入口和回调管理权限，不连接真实企业目录。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**仅接入外部助手**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只接入外部助手，保留共享提案和公开 MCP。验证越权请求被拒绝、写操作需要确认，检查没有内置助手入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**Excel 导入导出与 PDF 打印**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要导入导出中心和 Typst PDF 打印。表格只用 Go Excelize，验证 XLSX 校验、下载和样例 PDF，检查不含 CSV 引擎。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**自定义需求**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+业务需求是【填写用户、业务流程、文件格式和排除项】。先列必要模块、共享依赖和待确认问题，范围明确后只保留所需能力。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+## 核对交付结果
+
+- 对照需求、`pnpm context`、管理台入口、API 路由和数据库表。检查未安装模块的缺省行为，单独验证已安装但无权限的账号。
+- 确认 `verluma.lock` 记录可追溯的上游提交、树哈希与所选模块。核对注册表、Cedar Schema、路由树和空库迁移，使用自己的配置和密钥。
+- 要求助手列出构建、测试和启动探测的实际结果。轻量模式不能证明审批或文件任务完成，模拟模型也不能验证真实模型服务。
 
 ## 更换项目名
 
-`--out` 只决定目录名。要让包名从 `@verluma/api` 变成 `@my-app/api`，还要在新目录运行 `pnpm rename <name>`。**最好在第一次建库前完成改名。**
+目录名与包名相互独立。要让包名从 `@verluma/api` 变成 `@my-app/api`，还要在新目录运行 `pnpm rename <name>`。**最好在第一次建库前完成改名。**
 
 ```bash
 cd ../my-app
@@ -61,35 +106,23 @@ pnpm format:check
 
 接下来可直接在新工程运行 `pnpm dev:lite`，或从[初始化本地基础设施](/docs/quickstart#初始化本地基础设施)开始配置完整环境。
 
-## 按需裁剪模块
+## 模块依赖
 
-在 `--without` 后用逗号分隔模块 ID。例如，`pnpm template create --out ../my-app --without exports,imports` 和精简预设等效。以下命令预览最小组合，确认输出后去掉 `--dry-run` 再执行。
+在需求里描述要完成的业务流程和文件格式。导入导出中心共用页面，须同时保留或移除导入与导出。保留中心至少需要 Rust CSV 或 Go Excelize（XLSX）之一，也可同时使用。知识库可独立使用表格组件，实际格式以自检结果为准。没有表格组件和文档解析服务时，只接收 TXT 和 Markdown。
 
-```bash
-pnpm template create --out ../my-app --without ai,external,approvals,departments,enterprise-identity,exports,imports,ops,printing --dry-run
-```
-
-| 排除项 | 生成结果 |
+| 不需要的模块 | 对新项目的影响 |
 | --- | --- |
 | `ai` | 移除内置助手、模型适配器、AI 审计和 `pnpm ai:eval`。开发助手仍可用 `pnpm context` 和 `pnpm verify` |
+| `context-engine` | 移除知识库及相关检索能力。保留时可独立运行，无需内置 AI |
 | `external` | 移除外部助手的管理端 MCP。公开 MCP 保留。与 `ai` 都移除时不再交付共享提案模块 |
 | `approvals` | 移除流程设计器、审批中心和业务流程引擎。保留的助手写提案仍需用户确认 |
 | `departments` | 移除部门树和组织负责人指派，企业身份入口、同步和登录不可用。超管或显式全量角色保留全量范围，其他范围收窄为本人 |
 | `enterprise-identity` | 移除[企业通讯录同步、企业登录与事件接收](/docs/enterprise-identity)。保留 `departments` 时仍可维护本地多部门任职和授权 |
-| `exports,imports` | 共用任务页面，必须一起排除。选择 `--preset without-import-export` 等效 |
+| `exports,imports` | 移除共享任务页面，知识库仍可独立使用表格组件 |
 | `printing` | 移除字典 PDF 预览、打印接口、模板、Typst 和中文字体。保留打印时，安装依赖后运行 `pnpm build:printing`，无需安装导入导出 |
 | `ops` | 移除运维工作台与 Webhook 管理、重放入口。HTTP 健康探针和回调接收基础设施保留 |
 
 需要[业务审批](/docs/files-and-async#业务审批与通知)时，保留 `approvals` 并启动真实 Hatchet Worker。公告发布、全量用户导出要分别启用对应流程，后者还需保留导出模块。去掉部门后，仍能按人员或角色指派审批人。参见[适配器示例](https://github.com/zhe-qi/verluma/blob/main/apps/api/src/features/approvals/README.md)。
-
-### 哪些文件会跟着生成
-
-新工程包含独立的注册表、Cedar Schema、路由树和按所选模块重建的第一条数据库迁移。`node_modules`、文档站和模板生成器不会复制过去。新项目从 `.env.example` 初始化自己的配置。
-
-如果你改过模板，再生成时要留意两件事。
-
-- 生成器按 Git 文件清单读取当前工作树，也收录源码目录中新建的 TypeScript 文件和管理台组件样式。新增的配置、迁移和资源应先纳入版本管理。
-- `ModuleManifest.files` 决定各模块要带走哪些文件。生成器还会检查共享实现和集成测试依赖。给清单中的文件改名后，打开或重新打开对应 `module.ts`，查看 Oxc 对精确路径的诊断。修正声明后运行 `pnpm gen` 和 `pnpm gen:check`，后者用相同的 glob 规则检查。
 
 ## 配置环境变量
 
@@ -99,7 +132,7 @@ pnpm template create --out ../my-app --without ai,external,approvals,departments
 
 ## 选择性采纳上游修复
 
-生成后将源码和 `verluma.lock` 纳入 Git。锁文件保存模板基线提交、树哈希和已装模块。模板有未提交改动时，`sourceDirty` 会标记这次生成，复制的改动计入本地差异。
+初始化后将源码和 `verluma.lock` 纳入 Git。锁文件保存模板基线提交、树哈希和已装模块。旧基线中的 `sourceDirty` 表示当时包含未提交改动。
 
 1. 在派生工程的 Git 根目录运行 `pnpm verluma updates --json`。如已有完整模板克隆，可设 `VERLUMA_UPSTREAM=../verluma` 并先抓取正式标签。旧项目缺少命令时，按[正式发布说明](https://github.com/zhe-qi/verluma/releases)启动对应版本的 CLI。
 2. 从 `available` 项选择修复，按 `next` 处理前置依赖和修复。如果 `sourceDirty` 为真且基线已包含修复，先执行 `--verify`，通过后直接到第 4 步。需要补丁时，运行 `pnpm verluma patch <修复 ID> --json` 生成并预检补丁，再执行返回的应用命令。

@@ -1,10 +1,7 @@
 import { assert, describe, it } from '@effect/vitest'
 import { eq, sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/pglite'
 import { Cause, Clock, Effect, Exit, Layer } from 'effect'
-import { beforeAll } from 'vitest'
 
-import { createExportJob } from '#features/exports/service'
 import {
   assignRoleMembers,
   createRole,
@@ -35,9 +32,15 @@ import {
   CurrentActor,
   CurrentRequestContext,
   type AuthenticatedUser,
-  type RequestContext,
 } from '#shared/request-context'
-import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
+import {
+  ACCOUNT_ROLE_ID,
+  DEPT_ENGINEERING_ID,
+  MEMBER_ID,
+  TEST_DEPT_ADMIN_ROLE_ID,
+  extractErrorCode,
+  useDepartmentAuthzFixture,
+} from '#testing/department-authz-fixture'
 import { auditLayerStub, hatchetLayerStub } from '#testing/stubs/index'
 import { insertTestUsers } from '#testing/user-membership'
 import { AdminUserSchema } from '@verluma/contract'
@@ -51,24 +54,13 @@ import {
   users,
   verifications,
 } from '@verluma/db/schema'
-import { seedDatabase } from '@verluma/db/seed'
 
 import { createDepartment, listDepartments, removeDepartment, updateDepartment } from './service.ts'
 
 const SUPER_ADMIN_ID = '0195b4e2-0000-7000-8000-000000000201'
-const MEMBER_ID = '0195b4e2-0000-7000-8000-000000000202'
-const DEPT_ENGINEERING_ID = '0195b4e2-0000-7000-8000-000000000002'
 const DEPT_OTHER_ID = '0195b4e2-0000-7000-8000-000000000001'
 const ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000101'
 const DEPT_MANAGER_ROLE_ID = '0195b4e2-0000-7000-8000-000000000102'
-const TEST_DEPT_ADMIN_ROLE_ID = '0195b4e2-0000-7000-8000-000000000198'
-const ACCOUNT_ROLE_ID = '0195b4e2-0000-7000-8000-000000000197'
-const DEPT_ADMIN_PERMISSIONS = [
-  'user:read',
-  'user:write',
-  'department:read',
-  'department:write',
-] as const
 const HIGHER_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000298'
 const JUNIOR_PEER_USER_ID = '0195b4e2-0000-7000-8000-000000000299'
 const SUPER_SESSION_ID = '0195b4e2-0000-7000-8000-000000000901'
@@ -85,46 +77,8 @@ const CUSTOM_BLOCK_DEPT_ID = '0195b4e2-0000-7000-8000-000000000218'
 const SOFT_DELETED_USER_ID = '0195b4e2-0000-7000-8000-000000000219'
 
 describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => {
-  let harness: PgliteTestHarness
-
-  beforeAll(async () => {
-    harness = await createPgliteTestHarness()
-    return () => harness.close()
-  })
-  beforeAll(async () => {
-    await seedDatabase(drizzle({ client: harness.pg }))
-  })
-
-  function makeDeptAdminActor(): AuthenticatedUser {
-    return {
-      id: MEMBER_ID,
-      email: 'member@verluma.dev',
-      name: '部门管理员',
-      departmentId: DEPT_ENGINEERING_ID,
-      departmentIds: [DEPT_ENGINEERING_ID],
-      isSuperAdmin: false,
-      isDisabled: false,
-      roles: [
-        {
-          id: TEST_DEPT_ADMIN_ROLE_ID,
-          code: 'dept_admin',
-          permissions: DEPT_ADMIN_PERMISSIONS,
-          departmentId: DEPT_ENGINEERING_ID,
-          dataScope: 'DEPT_ONLY',
-          scopeOverrides: [],
-          customDepartmentIds: [],
-        },
-        {
-          id: ACCOUNT_ROLE_ID,
-          code: 'role_admin',
-          dataScope: 'CUSTOM',
-          permissions: ['role:read', 'role:write'],
-          customDepartmentIds: [DEPT_ENGINEERING_ID],
-          scopeOverrides: [],
-        },
-      ],
-    }
-  }
+  const fixture = useDepartmentAuthzFixture()
+  const { makeContext, makeDeptAdminActor, runAs, runAsDeptAdmin } = fixture
 
   function makeSuperAdminActor(): AuthenticatedUser {
     return {
@@ -162,95 +116,6 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     }
   }
 
-  function makeContext(actor: AuthenticatedUser): RequestContext {
-    return {
-      traceId: 'trace-test-escalation',
-      ipAddress: '127.0.0.1',
-      userAgent: 'vitest',
-      authMode: 'cookie',
-      sessionId: 'sess-dept-admin',
-      user: actor,
-    }
-  }
-
-  function runAs<A>(
-    actor: AuthenticatedUser,
-    effect: Effect.Effect<
-      A,
-      AppError,
-      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
-    >,
-  ) {
-    const testLayer = Layer.mergeAll(
-      harness.dbLayer,
-      AuthzService.layer,
-      auditLayerStub(),
-      hatchetLayerStub(),
-      SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
-    )
-    return Effect.exit(
-      harness
-        .runInRollbackTx(() =>
-          Effect.gen(function* () {
-            // 角色与部门范围断言使用真实数据库主体，测试授权只在当前回滚事务生效。
-            if (actor.id === MEMBER_ID) {
-              const db = yield* DbService
-              yield* db.use((d) => d.delete(userRoles).where(eq(userRoles.userId, MEMBER_ID)))
-              yield* db.use((d) =>
-                d.insert(roles).values({
-                  id: TEST_DEPT_ADMIN_ROLE_ID,
-                  code: 'dept_admin',
-                  name: '测试部门管理员',
-                  dataScope: actor.roles[0]!.dataScope,
-                  permissions: [...DEPT_ADMIN_PERMISSIONS],
-                }),
-              )
-              yield* db.use((d) =>
-                d.insert(roles).values({
-                  id: ACCOUNT_ROLE_ID,
-                  code: 'role_admin',
-                  name: '角色管理',
-                  dataScope: 'CUSTOM',
-                  permissions: ['role:read', 'role:write'],
-                }),
-              )
-              yield* db.use((d) =>
-                d
-                  .insert(roleDepartments)
-                  .values({ roleId: ACCOUNT_ROLE_ID, departmentId: DEPT_ENGINEERING_ID }),
-              )
-              yield* db.use((d) =>
-                d.insert(userRoles).values([
-                  {
-                    userId: MEMBER_ID,
-                    roleId: TEST_DEPT_ADMIN_ROLE_ID,
-                    departmentId: DEPT_ENGINEERING_ID,
-                  },
-                  { userId: MEMBER_ID, roleId: ACCOUNT_ROLE_ID },
-                ]),
-              )
-            }
-            return yield* effect
-          }),
-        )
-        .pipe(
-          Effect.provideService(CurrentRequestContext, makeContext(actor)),
-          Effect.provideService(CurrentActor, actor),
-          Effect.provide(testLayer),
-        ),
-    )
-  }
-
-  function runAsDeptAdmin<A>(
-    effect: Effect.Effect<
-      A,
-      AppError,
-      DbService | AuthzService | AuditService | HatchetService | SessionStoreService | CurrentActor
-    >,
-  ) {
-    return runAs(makeDeptAdminActor(), effect)
-  }
-
   function runAsSuperAdmin<A>(
     effect: Effect.Effect<
       A,
@@ -269,14 +134,6 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     >,
   ) {
     return runAs(makeDeptTreeAdminActor(), effect)
-  }
-
-  function extractErrorCode<A>(exit: Exit.Exit<A, unknown>): string | null {
-    if (Exit.isSuccess(exit)) {
-      return null
-    }
-    const failure = Cause.squash(exit.cause) as AppError
-    return failure.code
   }
 
   it.effect('解除兼职时审计保留停用角色的各来源和状态，用户响应仍只展示生效授权', () =>
@@ -1196,7 +1053,7 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
     }),
   )
 
-  it.effect('禁止禁用自己、禁止删除超自身范围自定义角色、禁止缺读权限发起越权导出', () =>
+  it.effect('禁止禁用自己、禁止删除超自身范围自定义角色', () =>
     Effect.gen(function* () {
       const exit = yield* runAsDeptAdmin(
         Effect.gen(function* () {
@@ -1218,15 +1075,10 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
             updateUser({ id: MEMBER_ID, status: 'disabled' }),
           )
           const deleteHigherRoleExit = yield* Effect.exit(removeRole(higherRoleId))
-          // 部门管理员仅持有 user/role 权限，不含 param:read，发起 params 导出必须被拒
-          const exportParamsExit = yield* Effect.exit(
-            createExportJob({ jobType: 'params', format: 'csv' }),
-          )
 
           return {
             selfDisableCode: extractErrorCode(selfDisableExit),
             deleteHigherRoleCode: extractErrorCode(deleteHigherRoleExit),
-            exportParamsCode: extractErrorCode(exportParamsExit),
           }
         }),
       )
@@ -1235,7 +1087,6 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       assert.deepStrictEqual(value, {
         selfDisableCode: 'FORBIDDEN',
         deleteHigherRoleCode: 'FORBIDDEN',
-        exportParamsCode: 'FORBIDDEN',
       })
     }),
   )
@@ -1608,16 +1459,16 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
       const SESS_DA1_TREE_ID = '0195b4e2-0000-7000-8000-000000000833'
 
       const testLayer = Layer.mergeAll(
-        harness.dbLayer,
+        fixture.harness.dbLayer,
         AuthzService.layer,
         auditLayerStub(),
         hatchetLayerStub(),
-        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+        SessionStoreService.layer.pipe(Layer.provide(fixture.harness.dbLayer)),
       )
 
       return Effect.gen(function* () {
         const exit = yield* Effect.exit(
-          harness
+          fixture.harness
             .runInRollbackTx(() =>
               Effect.gen(function* () {
                 const db = yield* DbService
@@ -2107,16 +1958,16 @@ describe('用户与角色管理防提权守卫（PGlite + Cedar WASM）', () => 
 
       const auditLogs: AuditLogInput[] = []
       const testLayer = Layer.mergeAll(
-        harness.dbLayer,
+        fixture.harness.dbLayer,
         AuthzService.layer,
         auditLayerStub(auditLogs),
         hatchetLayerStub(),
-        SessionStoreService.layer.pipe(Layer.provide(harness.dbLayer)),
+        SessionStoreService.layer.pipe(Layer.provide(fixture.harness.dbLayer)),
       )
 
       return Effect.gen(function* () {
         const exit = yield* Effect.exit(
-          harness
+          fixture.harness
             .runInRollbackTx(() =>
               Effect.gen(function* () {
                 const db = yield* DbService

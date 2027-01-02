@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 
 import { base32 } from '@better-auth/utils/base32'
 import { createOTP } from '@better-auth/utils/otp'
@@ -9,12 +9,19 @@ import { match } from 'ts-pattern'
 
 import { AuditService } from '#infra/audit.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { validateAvatar } from '#infra/avatar'
 import { DbService } from '#infra/db.layer'
 import { EnvService } from '#infra/env'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
+import { StorageService } from '#infra/storage.layer'
+import { avatarKey } from '#shared/avatar'
 import { currentInstant } from '#shared/current-instant'
-import { toAuthzPrincipalSlice } from '#shared/data-scope/access'
+import {
+  authorizeAction,
+  assertDataScopeAccess,
+  toAuthzPrincipalSlice,
+} from '#shared/data-scope/access'
 import { appError } from '#shared/errors'
 import { hashNewPassword, verifyPasswordEffect } from '#shared/password'
 import { loadAccountAccessState } from '#shared/principal-loader'
@@ -28,6 +35,7 @@ import {
 } from '#shared/two-factor-policy'
 import { ALL_PERMISSIONS, GLOBAL_RESOURCE } from '@verluma/authz'
 import {
+  PROFILE_AVATAR_MAX_BYTES,
   AUTH_PROFILE_PATCH_FIELDS,
   pickProvidedPatch,
   type AvatarPresignUploadInput,
@@ -38,6 +46,9 @@ import {
 
 import { toAuthMe, toAuthUser, toOnlineSession } from './logic.ts'
 import {
+  queueAvatarDeleteRepo,
+  bindAvatarRepo,
+  currentAvatarRepo,
   findAuthProfileRepo,
   lockProfileSnapshotRepo,
   advancePasskeyRepo,
@@ -50,8 +61,7 @@ import {
   updateUserMustChangePasswordRepo,
 } from './repo.ts'
 
-const AVATAR_UPLOAD_DISABLED_REASON =
-  '可信头像服务端转码能力上线前暂不支持自定义直传头像，当前统一使用默认头像'
+const AVATAR_UPLOAD_DISABLED_REASON = '不支持头像直传，请在个人资料中保存裁剪后的头像'
 
 /**
  * 获取当前登录主体档案（部门、数据范围、由 Cedar 统一求值的最终生效权限集合），供 `admin/client` `auth.me` 调用。
@@ -77,7 +87,7 @@ export const getAuthMe = Effect.fn('auth.me')(function* () {
     : []
   const policy = Option.getOrUndefined(yield* Effect.serviceOption(EnvService))
   return {
-    ...toAuthMe(found, actor, permissions),
+    ...toAuthMe(found, actor, permissions, policy?.ADMIN_ORIGIN),
     ...(twoFactorAvailable(actor, policy) && { twoFactorAvailable: true }),
     ...(requiresTwoFactor(actor, policy) && { twoFactorRequired: true }),
   }
@@ -90,14 +100,62 @@ export const presignAvatarUpload = Effect.fn('auth.presignAvatarUpload')(functio
   return yield* appError('UNPROCESSABLE_ENTITY', { reason: AVATAR_UPLOAD_DISABLED_REASON })
 })
 
-/** 更新当前登录用户基础资料（姓名 / 邮箱），提交后失效权限缓存并回写最新档案 */
+export const readAvatar = Effect.fn('auth.readAvatar')(function* (
+  userId: string,
+  objectKey: string,
+) {
+  const actor = yield* CurrentActor
+  if (actor.id !== userId) {
+    if (
+      actor.mustChangePassword ||
+      (!actor.twoFactorEnabled && requiresTwoFactor(actor, yield* EnvService))
+    ) {
+      return null
+    }
+    yield* authorizeAction('user:read')
+  }
+  const target = yield* currentAvatarRepo(userId)
+  if (!target || avatarKey(userId, target.image) !== objectKey) {
+    return null
+  }
+  if (actor.id !== userId) {
+    yield* assertDataScopeAccess(actor, 'user:read', {
+      resourceLabel: '用户',
+      departmentIds: target.departmentIds,
+      ownerId: userId,
+    })
+  }
+  const storage = yield* StorageService
+  return yield* storage.getObject(objectKey, { maxBytes: PROFILE_AVATAR_MAX_BYTES })
+})
+
+const uploadAvatar = Effect.fnUntraced(function* (userId: string, file: File) {
+  const bytes = yield* Effect.promise(() => validateAvatar(file))
+  if (!bytes) {
+    return yield* appError('UNPROCESSABLE_ENTITY', { reason: '请提供有效的静态 WebP 头像' })
+  }
+  const storage = yield* StorageService
+  const env = yield* EnvService
+  const objectKey = 'avatars/' + userId + '/' + randomUUID()
+  const expiresAt = yield* queueAvatarDeleteRepo(objectKey, true)
+  yield* storage.putObject({ objectKey, mimeType: 'image/webp', body: bytes })
+  return { objectKey, expiresAt, url: new URL('/api/' + objectKey, env.ADMIN_ORIGIN).href }
+})
+
+/** 更新当前登录用户基础资料（姓名 / 邮箱 / 头像），提交后失效权限缓存并回写最新档案 */
 export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: UpdateProfileInput) {
   const actor = yield* CurrentActor
   const db = yield* DbService
   const audit = yield* AuditService
   const maybeAuthz = yield* Effect.serviceOption(AuthzService)
 
-  const patch = pickProvidedPatch(input, AUTH_PROFILE_PATCH_FIELDS)
+  const { avatarWebp, ...patch } = pickProvidedPatch(input, AUTH_PROFILE_PATCH_FIELDS)
+  const pending = avatarWebp ? yield* uploadAvatar(actor.id, avatarWebp) : undefined
+  const image = avatarWebp === null ? null : pending?.url
+  const avatarAudit = (value: string | null) =>
+    image === undefined
+      ? {}
+      : { avatarDigest: value ? createHash('sha256').update(value).digest('hex') : null }
 
   const after = yield* db.withTransaction(
     Effect.gen(function* () {
@@ -125,16 +183,27 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
           return yield* appError('TWO_FACTOR_REQUIRED')
         }
       }
+      if (pending && !(yield* bindAvatarRepo(pending.objectKey, pending.expiresAt))) {
+        return yield* appError('UNPROCESSABLE_ENTITY', { reason: '头像上传已过期，请重试' })
+      }
+      const oldKey = avatarKey(actor.id, before.image)
+      if (image !== undefined && oldKey) {
+        yield* queueAvatarDeleteRepo(oldKey)
+      }
       const updatedAt = yield* currentInstant
-      const updated = yield* updateAuthProfileRepo(actor.id, patch, updatedAt)
+      const updated = yield* updateAuthProfileRepo(
+        actor.id,
+        { ...patch, ...(image !== undefined && { image }) },
+        updatedAt,
+      )
       if (!updated) {
         return yield* appError('UNAUTHORIZED')
       }
       yield* audit.record('user', {
         action: 'auth:update-profile',
         resourceId: actor.id,
-        beforeSnapshot: before.snapshot,
-        afterSnapshot: { name: updated.name, email: updated.email },
+        beforeSnapshot: { ...before.snapshot, ...avatarAudit(before.image) },
+        afterSnapshot: { name: updated.name, email: updated.email, ...avatarAudit(updated.image) },
       })
       if (Option.isSome(maybeAuthz)) {
         yield* db.onAfterCommit(maybeAuthz.value.invalidateUserCache(actor.id))
@@ -143,7 +212,7 @@ export const updateProfile = Effect.fn('auth.updateProfile')(function* (input: U
     }),
   )
 
-  return toAuthUser(after)
+  return toAuthUser(after, (yield* EnvService).ADMIN_ORIGIN)
 })
 
 /** 修改当前登录用户密码，并按需强制下线其他会话与解除首次登录改密限制 */

@@ -5,6 +5,7 @@ import {
   index,
   integer,
   jsonb,
+  pgEnum,
   pgTable,
   primaryKey,
   text,
@@ -19,18 +20,31 @@ import {
   type AiScopeSnapshot,
   type AiWriteProposal,
 } from '@verluma/contract'
+import {
+  AI_CONVERSATION_STATUSES,
+  AI_MESSAGE_ROLES,
+  AI_MESSAGE_FINISH_REASONS,
+  AI_TOOL_RISK_TIERS,
+  AI_APPROVAL_STATUSES,
+  AI_TOOL_EXECUTION_STATUSES,
+} from '@verluma/contract/enums'
 
 import { baseColumns, pgInstant, pgInstantNow, softDeleteColumns } from '../columns.ts'
 import { auditLogs } from './audit-logs.ts'
 import { users } from './auth.ts'
-import {
-  aiApprovalStatusEnum,
-  aiConversationStatusEnum,
-  aiMessageFinishReasonEnum,
-  aiMessageRoleEnum,
-  aiToolExecutionStatusEnum,
-  aiToolRiskTierEnum,
-} from './enums.ts'
+
+export const aiConversationStatusEnum = pgEnum('ai_conversation_status', AI_CONVERSATION_STATUSES)
+export const aiMessageRoleEnum = pgEnum('ai_message_role', AI_MESSAGE_ROLES)
+export const aiMessageFinishReasonEnum = pgEnum(
+  'ai_message_finish_reason',
+  AI_MESSAGE_FINISH_REASONS,
+)
+export const aiToolRiskTierEnum = pgEnum('ai_tool_risk_tier', AI_TOOL_RISK_TIERS)
+export const aiApprovalStatusEnum = pgEnum('ai_approval_status', AI_APPROVAL_STATUSES)
+export const aiToolExecutionStatusEnum = pgEnum(
+  'ai_tool_execution_status',
+  AI_TOOL_EXECUTION_STATUSES,
+)
 
 /** 页面任务独立留存，不创建占位会话，也不随会话删除。 */
 export const aiRuns = pgTable(

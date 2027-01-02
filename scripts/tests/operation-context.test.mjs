@@ -19,7 +19,7 @@ import { expect, it } from 'vitest'
 import { syncRegistries } from '@verluma/registry-plugin'
 
 import { readOperation } from '../context/operation-context.ts'
-import { selectTemplateFiles } from '../template/modules.mjs'
+import { anyOfModules, generatedFileKind, requiredModules } from '../template/modules.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const cli = join(root, 'scripts/context/context.ts')
@@ -324,7 +324,7 @@ it('清单稳定复用领域、操作、权限和状态契约，线索不含源�
   }
 })
 
-it('按真实模板规则投影最小核心，清单只加载派生工程的契约，服务源码不执行', async () => {
+it('用核心模块夹具验证清单，清单只加载派生工程的契约，服务源码不执行', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'verluma-manifest-'))
   try {
     const sources = globSync(
@@ -342,7 +342,10 @@ it('按真实模板规则投影最小核心，清单只加载派生工程的契�
       ],
       { cwd: root },
     ).map((p) => p.replaceAll('\\', '/'))
-    for (const file of selectTemplateFiles(sources, new Set())) {
+    for (const file of sources) {
+      if (generatedFileKind(file) || requiredModules(file).length || anyOfModules(file).length) {
+        continue
+      }
       mkdirSync(dirname(join(cwd, file)), { recursive: true })
       copyFileSync(join(root, file), join(cwd, file))
     }

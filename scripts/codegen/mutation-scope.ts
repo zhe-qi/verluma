@@ -23,7 +23,7 @@ export function mutationTargets(cwd = process.cwd()) {
       `${features}/**/{logic,ai.logic,*.test}.ts`,
       `${scope}/{plan,*.test}.ts`,
       `${contract}/**/*.ts`,
-      'libs/contract/src/contracts.test.ts',
+      'libs/contract/src/contracts*.test.ts',
     ],
     { cwd },
   )

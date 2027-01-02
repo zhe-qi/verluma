@@ -1,13 +1,28 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
 import { expect, it } from 'vitest'
 
-import { projectTemplateFile } from '../dev/template-project.ts'
 import {
   checkGuideConventions,
   checkGuideExamples,
   checkOperationSpans,
 } from '../verify/agent-check.ts'
+
+// 派生工程没有可选技能文件，显式构造安装场景的最小指引。
+function readGuide(file) {
+  if (
+    file === '.agents/skills/extend-ai-capability/SKILL.md' &&
+    !existsSync('apps/api/src/features/ai/module.ts')
+  ) {
+    return [
+      '[工程约定](../../../AGENTS.md#核心工程约定)',
+      '[模块边界](../../../AGENTS.md#模块边界)',
+      '[验证约定](../../../AGENTS.md#验证)',
+      '[权限](../../../docs/security.md#业务数据助手与文件)',
+    ].join('\n')
+  }
+  return readFileSync(file, 'utf8')
+}
 
 it('按真实 API 和管理台类型检查独立示例，将多个错误定位到原文行列', () => {
   const source = [
@@ -73,28 +88,11 @@ it('管理台支持 TSX 完整示例和依赖页面上下文的片段', () => {
   })
 })
 
-it('裁剪 AI 后移除订单片段，核心示例仍通过类型检查', () => {
-  const guides = [
-    'docs/ai-workflow.md',
-    '.agents/skills/new-vertical-slice/SKILL.md',
-    '.agents/skills/admin-crud-page/SKILL.md',
-  ]
-  const documents = guides.map((file) => ({
-    file,
-    source: projectTemplateFile(file, readFileSync(file), new Set()).toString('utf8'),
-  }))
-  expect(checkGuideExamples(documents)).toEqual({ api: 2, admin: 1, fragment: 0, pseudo: 0 })
-})
-
-it.each([true, false])('模板投影后仅检查已安装的技能，AI 安装状态为 %s', (ai) => {
-  const selected = new Set(ai ? ['ai'] : [])
+it.each([true, false])('仅检查已安装的技能，AI 安装状态为 %s', (ai) => {
   const loaded = new Set()
   const load = (file) => {
     loaded.add(file)
-    return projectTemplateFile(file, readFileSync(file), selected)
-      .toString('utf8')
-      .replaceAll('[验证约定]', '[本次检查范围]')
-      .replaceAll('\n', '\r\n')
+    return readGuide(file).replaceAll('[验证约定]', '[本次检查范围]').replaceAll('\n', '\r\n')
   }
   const names = checkGuideConventions(load, ai)
   expect(loaded.has('.agents/skills/extend-ai-capability/SKILL.md')).toBe(ai)
@@ -144,7 +142,7 @@ it.each([
 ])('%s 拒绝将 %s 改为 %s', (name, from, to, error) => {
   const target = name.includes('.') ? name : '.agents/skills/' + name + '/SKILL.md'
   const load = (file) => {
-    const source = readFileSync(file, 'utf8')
+    const source = readGuide(file)
     return file === target ? source.replaceAll(from, to) : source
   }
   expect(() => checkGuideConventions(load, true)).toThrow(error)
@@ -152,7 +150,7 @@ it.each([
 
 it('示例与注释中的链接不能代替任务正文的验证入口', () => {
   const load = (file) => {
-    const source = readFileSync(file, 'utf8')
+    const source = readGuide(file)
     if (!file.includes('/debug-runtime/')) {
       return source
     }
@@ -168,7 +166,7 @@ it.each(['运行 `authz:sync`', '运行 `pnpm check:ci`', '```bash\n  pnpm run c
   '已有正确章节链接时仍拒绝冲突步骤 %s',
   (step) => {
     const load = (file) =>
-      readFileSync(file, 'utf8') + (file.includes('/new-vertical-slice/') ? '\n' + step : '')
+      readGuide(file) + (file.includes('/new-vertical-slice/') ? '\n' + step : '')
     expect(() => checkGuideConventions(load, true)).toThrow(
       /new-vertical-slice.*(?:authz:sync|check:ci)/,
     )

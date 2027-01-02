@@ -6,7 +6,6 @@ import { Combobox } from '@/components/ui/combobox'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { MultiCombobox } from '@/components/ui/multi-combobox'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { LocalizedPasswordSchema, LocalizedUsernameSchema } from '@/lib/form-validation'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayUserDepartment, displayDepartmentName } from '@/lib/preset-labels'
@@ -14,6 +13,7 @@ import { EMPTY_ARRAY } from '@/lib/stable-empty'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm, useStore } from '@tanstack/react-form'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -114,7 +114,7 @@ export function UserFormDialog({
     editingUser?.memberships.filter(({ id }) => id !== editingUser.departmentId) ?? []
   const hiddenPrimary = !editingUser?.departmentId && secondary.length > 0
   const [departmentSearch, setDepartmentSearch] = useState('')
-  const debouncedDepartmentSearch = useDebouncedValue(departmentSearch.trim(), 250)
+  const [debouncedDepartmentSearch] = useDebouncedValue(departmentSearch.trim(), { wait: 250 })
   const [departmentFallback, setDepartmentFallback] = useState(() =>
     editingUser ? (displayUserDepartment(editingUser) ?? '') : (profile?.departmentName ?? ''),
   )

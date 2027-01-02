@@ -121,7 +121,7 @@ export function plan(
     template &&
     (paths.some((path) => /(?:\/|\.)module\.ts$/.test(path) && !manifest.test(path)) ||
       has(
-        /^(?:scripts\/(?:(?:template|tests)\/|dev\/template-project\.ts)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/app\/modules\/)/,
+        /^(?:scripts\/(?:(?:template|tests)\/|verify\/initialization\.mjs)|libs\/registry-plugin\/|apps\/api\/src\/(?:composition\/|shared\/module-manifest\.ts)|apps\/admin\/src\/app\/modules\/)/,
       ))
   const code = changes
     .filter((c) => /\.[cm]?[jt]sx?$/.test(c.path) && c.status !== 'D')
@@ -229,10 +229,7 @@ export function plan(
   }
   steps.push(...selection.steps)
   if (assembly) {
-    steps.push(['template:check', '--tagsFilter', '!preset'])
-    notes.push(
-      '装配矩阵由模板 PR 工作流执行，本地可按需运行 node scripts/template/verify-matrix.ts',
-    )
+    steps.push(['test:tools'])
   } else if (template) {
     const tests: string[] = []
     if (
@@ -276,10 +273,10 @@ export function plan(
     if (has(/^scripts\/verify\/(?:debt|verify)\.ts$/)) {
       tests.push('scripts/tests/debt.test.mjs')
     }
-    if (has(/^scripts\/upgrade\/(?:upgrade(?:-catalog|-patch)?|verluma)\.ts$/)) {
+    if (has(/^scripts\/upgrade\/(?:upgrade(?:-catalog|-patch|-source)?|verluma)\.ts$/)) {
       tests.push('scripts/tests/upgrade.test.mjs')
     }
-    if (has(/^scripts\/(?:codegen\/rename|upgrade\/(?:tables|verluma))\.ts$/)) {
+    if (has(/^scripts\/(?:codegen\/rename|upgrade\/(?:upgrade-source|verluma))\.ts$/)) {
       tests.push('scripts/tests/verluma.test.mjs')
     }
     if (has(/^scripts\/verify\/(?:(?:test-impact|verify)\.ts|ci\.mjs)$/)) {
@@ -289,11 +286,11 @@ export function plan(
       tests.push('scripts/tests/splinter.test.mjs')
     }
     if (tests.length) {
-      steps.push(['template:check', ...tests])
+      steps.push(['test:tools', ...tests])
     }
   }
   if (!template && has(/^scripts\/(?:codegen\/rename|upgrade\/(?:upgrade[^/]*|verluma))\.ts$/)) {
-    notes.push('派生工程未携带模板专测，请在模板仓复核升级和改名')
+    notes.push('派生工程未携带工具专项测试，请在模板仓复核升级和改名')
   }
   if (!steps.length) {
     steps.push(['check:static'])
@@ -464,7 +461,7 @@ const cli = {
       }
       if (result.scope) {
         console.log(
-          '模板单测范围 ' +
+          '模块单测范围 ' +
             (result.scope.all ? '全部' : result.scope.modules.join('、') || '仅显式补选'),
         )
       }

@@ -898,3 +898,18 @@ test('多个原件锚点各自展示页框、置信度、人工复核和表格�
   expect(calls).toEqual([])
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth)
 })
+
+test('集合搜索连续输入只请求最终关键词，去掉首尾空格', async () => {
+  const { calls } = mount(['context:write'], () => catalog)
+  await libraryButton('导入资料').click()
+  await actionButton('所属集合').click()
+  const picker = page.getByRole('dialog', { name: '选择集合' })
+  const choice = picker.getByRole('button', { name: '说明材料', exact: true })
+  await expect.element(choice).toBeVisible()
+  const before = calls.length
+  const input = picker.getByRole('searchbox')
+  await input.fill('说')
+  await input.fill('  说明  ')
+  await expect.element(choice).toBeVisible()
+  expect(calls.slice(before).map(({ input }) => input.keyword)).toEqual(['说明'])
+})

@@ -7,13 +7,13 @@ import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form'
 import { Textarea } from '@/components/ui/textarea'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { applyServerError } from '@/lib/error-handler'
 import { orpc, orpcClient } from '@/lib/orpc'
 import { displayDepartmentName, displayRoleName } from '@/lib/preset-labels'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { useForm } from '@tanstack/react-form'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -42,7 +42,8 @@ const names: Record<Level, () => string> = {
 function TargetPicker({ mode, add }: { mode: 'roles' | 'departments'; add: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const [keyword, setKeyword] = useState('')
-  const search = useDebouncedValue(keyword.trim()) || undefined
+  const [debounced] = useDebouncedValue(keyword.trim(), { wait: 250 })
+  const search = debounced || undefined
   const user = useAuthStore((s) => s.auth.user)
   const roles = mode === 'roles' && evaluateUserPermission(user, 'role:read')
   const departments =

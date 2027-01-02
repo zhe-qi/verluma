@@ -1,7 +1,25 @@
 const features = 'apps/api/src/features/'
 
-// 按源码路径登记跨目录调用。夹具依赖和文件是否随模块交付由模板装配独立决定。
+// 按源码路径登记跨目录调用。夹具依赖和文件是否随模块交付由模块地图独立描述。
 const consumers = new Map([
+  [
+    'apps/api/src/testing/approval-adapters-fixture.ts',
+    [features + 'approvals/adapters.test.ts', features + 'approvals/adapters.exports.test.ts'],
+  ],
+  [
+    'apps/api/src/testing/department-authz-fixture.ts',
+    [
+      features + 'departments/user-authz-escalation.test.ts',
+      features + 'departments/user-authz-escalation.exports.test.ts',
+    ],
+  ],
+  [
+    'apps/api/src/testing/contract-consistency-fixture.ts',
+    [
+      'apps/api/src/contract-consistency.test.ts',
+      'apps/api/src/contract-consistency.authz.test.ts',
+    ],
+  ],
   // 助手服务、传输和页面回执在不同目录，模拟页面不能替代真实服务层断言。
   [
     features + 'ai/ai.service.ts',
@@ -62,6 +80,13 @@ const consumers = new Map([
   [
     features + 'proposals/service.ts',
     ['apps/api/src/http/plugins/external.plugin.test.ts', features + 'exports/ai.test.ts'],
+  ],
+  [
+    features + 'exports/service.ts',
+    [
+      features + 'approvals/adapters.exports.test.ts',
+      features + 'departments/user-authz-escalation.exports.test.ts',
+    ],
   ],
   [
     features + 'notices/service.ts',
@@ -161,6 +186,7 @@ export function impactedTests(paths: string[]) {
     if (domain && ['users', 'roles', 'departments'].includes(domain)) {
       extra.add(features + 'departments/user-management-concurrency.test.ts')
       extra.add(features + 'departments/user-authz-escalation.test.ts')
+      extra.add(features + 'departments/user-authz-escalation.exports.test.ts')
       if (domain !== 'roles') {
         extra.add(features + 'departments/user-query-cost.test.ts')
       }

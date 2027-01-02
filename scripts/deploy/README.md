@@ -17,7 +17,7 @@ node scripts/deploy/manage.mjs init /srv/verluma/site --interactive
 node scripts/deploy/manage.mjs plan /srv/verluma/site
 ```
 
-父目录须已存在，配置、备份和交付目录必须位于工程外，不能复用已有目录。`init` 在现场生成随机项目名、独立数据库密码、认证与存储密钥。向导可使用下列参数直接选定，`pnpm template create --out <新目录> --tables csv,excelize` 也接受同一组预设并将非敏感选项保存到 `scripts/deploy/preset.json`。
+父目录须已存在，配置、备份和交付目录必须位于工程外，不能复用已有目录。`init` 在现场生成随机项目名、独立数据库密码、认证与存储密钥。可用下列参数直接指定部署选项。
 
 | 选择                  | init 或 pack 附加参数                  | 附加卷或外部依赖                    |
 | --------------------- | -------------------------------------- | ----------------------------------- |

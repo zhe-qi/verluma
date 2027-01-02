@@ -8,7 +8,7 @@ import { beforeAll, expect, it, onTestFinished } from 'vitest'
 
 import { readDomainIndex } from '@verluma/registry-plugin'
 
-import { readMatrixChanges, uiChecks } from '../verify/ci.mjs'
+import { readChangesFile, uiChecks } from '../verify/ci.mjs'
 import { workload } from '../verify/execution.ts'
 import { plan } from '../verify/verify.ts'
 
@@ -210,7 +210,7 @@ it('PR 保留旧目录的所有界面目标，同时加入跨层补选，损坏�
   for (const data of ['', 'M\0file', 'X\0file\0', 'D\0../file\0', 'R\0old\0new\0']) {
     writeFileSync(join(dir, 'changes'), data)
     // oxlint-disable-next-line no-await-in-loop -- 逐次覆盖同一个输入，核对每种损坏方式。
-    expect(await readMatrixChanges(join(dir, 'changes'))).toBeUndefined()
+    expect(await readChangesFile(join(dir, 'changes'))).toBeUndefined()
   }
   expect(await uiChecks(undefined)).toEqual(
     ['test:browser', 'test:e2e'].map((task) => ['--filter', '@verluma/admin', task]),

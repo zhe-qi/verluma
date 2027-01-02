@@ -1,10 +1,17 @@
 import { ImportJobSchema } from '@verluma/contract'
-import { describeTable, extractSchemaComments } from '@verluma/db-comments'
+import { ImportJobStatusSchema } from '@verluma/contract/enums'
+import {
+  describeEnum,
+  extractSchemaComment,
+  describeTable,
+  extractSchemaComments,
+} from '@verluma/db-comments'
 
 import { baseColumnComments } from '../columns.ts'
-import { importJobs, importRecords, importAttempts } from './imports.ts'
+import { importJobStatusEnum, importJobs, importRecords, importAttempts } from './imports.ts'
 
 export const importsComments = [
+  describeEnum(importJobStatusEnum, extractSchemaComment(ImportJobStatusSchema)),
   describeTable(importJobs, {
     table: '异步数据导入任务表',
     columns: {

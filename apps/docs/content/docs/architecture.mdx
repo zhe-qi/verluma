@@ -149,7 +149,7 @@ Schema 描述传输的数据。数据库适配层可以使用 `Temporal.Instant`
 
 `@verluma/registry-plugin` 按目录、文件名和导出约定发现契约、路由、任务与 AI 能力。生成产物包括 `domains.gen.ts`、`routers.gen.ts`、`tasks.gen.ts` 与 `ai-capabilities.gen.ts`。
 
-可选切片在 `features/<领域>/module.ts` 导出 `moduleManifest`。用 `id`、`deps` 和 `contributes` 说明依赖及扩展，例如部门范围策略、审批业务适配器和文件下载处理器。模板根据文件归属和依赖交付源码。后端 `composition/modules.gen.ts` 与管理台 `src/app/modules/*.gen.ts` 反映实际装配。
+可选切片在 `features/<领域>/module.ts` 导出 `moduleManifest`。用 `id`、`deps` 和 `contributes` 说明依赖及扩展，例如部门范围策略、审批业务适配器和文件下载处理器。编程助手在新副本中按文件归属、依赖和共享使用方核对源码。后端 `composition/modules.gen.ts` 与管理台 `src/app/modules/*.gen.ts` 反映实际装配。
 
 添加切片后执行 `pnpm gen` 刷新，再用 `pnpm gen:check` 检查生成文件是否过期、目录是否符合约定。开发态 `pnpm dev:api` 中的 Vite 插件也会自动刷新。聚合由生成器维护，新增切片时按约定导出即可，无需手写用于汇总的 `index.ts`。
 

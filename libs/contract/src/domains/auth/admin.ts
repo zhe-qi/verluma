@@ -54,7 +54,7 @@ export const contract = {
         contractRoute({
           method: 'PATCH',
           path: '/auth/profile',
-          summary: '更新当前登录用户的基础资料（姓名与邮箱）',
+          summary: '更新当前登录用户的基础资料（姓名、邮箱与头像）',
           tags: ['认证'],
         }),
       )

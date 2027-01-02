@@ -116,16 +116,16 @@ export async function compareTests(
   try {
     const all = files(await vitest.globTestSpecifications())
     const scopes = new URL('../template/test-scopes.mjs', import.meta.url)
-    const matrix = existsSync(scopes) ? await import(scopes.href) : null
+    const selector = existsSync(scopes) ? await import(scopes.href) : null
     // PR 使用原始差异。本地会合并随源码更新的生成物，且可能显式补选测试。
-    const pr = matrix ? new Set<string>(matrix.testsForChanges([...all], changes).files) : null
+    const pr = selector ? new Set<string>(selector.testsForChanges([...all], changes).files) : null
     let planned: Set<string>
     if (step[0] === 'test:scope') {
-      if (!matrix) {
-        throw new Error('无法对照 test:scope，当前工程缺少模板选测工具')
+      if (!selector) {
+        throw new Error('无法对照 test:scope，当前工程缺少模块选测工具')
       }
       const includes = step.filter((_, i) => step[i - 1] === '--include')
-      planned = new Set(matrix.testsForChanges([...all], localChanges, includes).files)
+      planned = new Set(selector.testsForChanges([...all], localChanges, includes).files)
     } else {
       planned = files(await vitest.globTestSpecifications(step.slice(1)))
     }

@@ -39,7 +39,8 @@ TypeScript monorepo for Node 26 (Active LTS), PostgreSQL 18, Effect v4, oRPC, Ce
 <!-- endmodule -->
 <!-- template:start -->
 
-- The [documentation site](./apps/docs/README.md) has its own workspace and lockfile. Read the local [technical FAQ](./apps/docs/content/docs/faq.mdx) and [architecture guide](./apps/docs/content/docs/architecture.mdx) for full stack and design rationale. Template-only commands include `pnpm test:scope core` and `pnpm template:check`.
+- The [documentation site](./apps/docs/README.md) has its own workspace and lockfile. Read the local [technical FAQ](./apps/docs/content/docs/faq.mdx) and [architecture guide](./apps/docs/content/docs/architecture.mdx) for full stack and design rationale. Run `pnpm run test:tools` for tooling tests.
+- For a new project, follow [initialize-verluma](./.agents/skills/initialize-verluma/SKILL.md) and the [example prompts](./README.en.md#initialize-a-new-project-with-ai). Work in a fresh copy outside the source repository, record the upstream baseline in `verluma.lock` and use an empty database only. Preserve existing migration histories and use incremental migrations for upgrades.
 
 <!-- template:end -->
 

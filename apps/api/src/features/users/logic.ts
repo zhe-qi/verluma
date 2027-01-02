@@ -1,5 +1,6 @@
 import { match } from 'ts-pattern'
 
+import { avatarKey } from '#shared/avatar'
 import { createRowMapper } from '#shared/row-types'
 import {
   AdminUserSchema,
@@ -15,6 +16,7 @@ import {
  */
 const mapAdminUserBase = createRowMapper(
   AdminUserSchema.omit({
+    avatarUrl: true,
     departmentCode: true,
     departmentName: true,
     roleIds: true,
@@ -35,7 +37,7 @@ export type UserRoleBinding = Omit<AdminUser['roleBindings'][number], 'createdAt
  * 该接口是函数核心对外声明的「入站端口」，刻意不依赖 Drizzle 行类型与 Effect，保证可纯单测。
  */
 export interface AdminUserSource {
-  readonly user: Parameters<typeof mapAdminUserBase>[0]
+  readonly user: Parameters<typeof mapAdminUserBase>[0] & { readonly image?: string | null }
   readonly departmentCode: AdminUser['departmentCode']
   readonly departmentName: AdminUser['departmentName']
   readonly roleBindings: readonly UserRoleBinding[]
@@ -52,8 +54,10 @@ export function summarizeRoles(bindings: AdminUser['roleBindings']) {
  * 时间列统一在此转 ISO 8601 字符串，壳层不再重复手写映射。
  */
 export function toAdminUser(source: AdminUserSource): AdminUser {
+  const key = source.user.status === 'active' && avatarKey(source.user.id, source.user.image)
   return {
     ...mapAdminUserBase(source.user),
+    ...(key && { avatarUrl: '/api/' + key }),
     departmentCode: source.departmentCode,
     departmentName: source.departmentName,
     ...summarizeRoles(

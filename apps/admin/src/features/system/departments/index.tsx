@@ -14,7 +14,6 @@ import { FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/comp
 import { Input } from '@/components/ui/input'
 import { MultiCombobox } from '@/components/ui/multi-combobox'
 import { Separator } from '@/components/ui/separator'
-import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useEditorDialog } from '@/hooks/use-editor-dialog'
 import { useRouteKeywordPagination } from '@/hooks/use-list-pagination'
 import { useListTable } from '@/hooks/use-list-table'
@@ -30,6 +29,7 @@ import { cn } from '@/lib/utils'
 import { m } from '@/paraglide/messages.js'
 import { useAuthStore } from '@/stores/auth-store'
 import { revalidateLogic, useForm } from '@tanstack/react-form'
+import { useDebouncedValue } from '@tanstack/react-pacer'
 import {
   keepPreviousData,
   useInfiniteQuery,
@@ -139,10 +139,10 @@ export function DepartmentsPage() {
   const [deletingDept, setDeletingDept] = useState<Department | null>(null)
   const [userSearch, setUserSearch] = useState('')
   // 负责人与上级部门都采用服务端搜索：对输入做防抖，避免每次按键都查询。
-  const debouncedUserSearch = useDebouncedValue(userSearch.trim(), 250)
+  const [debouncedUserSearch] = useDebouncedValue(userSearch.trim(), { wait: 250 })
   const [leaderLabels, setLeaderLabels] = useState<Partial<Record<string, string>>>({})
   const [parentSearch, setParentSearch] = useState('')
-  const debouncedParentSearch = useDebouncedValue(parentSearch.trim(), 250)
+  const [debouncedParentSearch] = useDebouncedValue(parentSearch.trim(), { wait: 250 })
   const [parentFallback, setParentFallback] = useState('')
 
   const rootsQuery = useQuery({

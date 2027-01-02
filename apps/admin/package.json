@@ -25,6 +25,7 @@
     "@date-fns/tz": "catalog:",
     "@json-render/core": "catalog:",
     "@json-render/react": "catalog:",
+    "@jsquash/webp": "2.1.0",
     "@modelcontextprotocol/ext-apps": "catalog:",
     "@orpc/client": "catalog:",
     "@orpc/contract": "catalog:",
@@ -33,8 +34,10 @@
     "@tailwindcss/vite": "catalog:",
     "@tanstack/react-form": "catalog:",
     "@tanstack/react-hotkeys": "catalog:",
+    "@tanstack/react-pacer": "catalog:",
     "@tanstack/react-query": "catalog:",
     "@tanstack/react-router": "catalog:",
+    "@tanstack/react-store": "catalog:",
     "@tanstack/react-table": "catalog:",
     "@tanstack/react-virtual": "catalog:",
     "@tiptap/core": "catalog:",
@@ -62,8 +65,7 @@
     "tailwindcss": "catalog:",
     "tw-animate-css": "catalog:",
     "watermark-js-plus": "catalog:",
-    "zod": "catalog:",
-    "zustand": "catalog:"
+    "zod": "catalog:"
   },
   "devDependencies": {
     "@inlang/paraglide-js": "catalog:",

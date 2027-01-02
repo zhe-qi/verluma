@@ -1,5 +1,5 @@
 import type { NavLink } from '@/components/layout/types'
-import type { QueryClient } from '@tanstack/react-query'
+import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import type { ElementType } from 'react'
 
 export function getApprovalTabRoute(_pathname: string):
@@ -32,7 +32,10 @@ export function useApprovalCounts(_enabled: boolean): {
   return {}
 }
 
-export function subscribeApprovalEvents(_source: EventTarget, _client: QueryClient) {
+export function subscribeApprovalEvents(
+  _source: EventTarget,
+  _refresh: (...keys: QueryKey[]) => void,
+) {
   return () => {}
 }
 

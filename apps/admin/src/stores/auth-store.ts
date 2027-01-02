@@ -1,6 +1,6 @@
 import { clearStepUp } from '@/lib/step-up'
 import { useAiAssistantStore } from '@/stores/ai-assistant-store'
-import { create } from 'zustand'
+import { createObjectStore } from '@/stores/object-store'
 
 import { type AuthMeOutput, type Permission } from '@verluma/contract'
 
@@ -87,7 +87,7 @@ export function isSigningOut(): boolean {
   return signingOut
 }
 
-export const useAuthStore = create<AuthState>()((set, get) => ({
+export const useAuthStore = createObjectStore<AuthState>((set, get) => ({
   auth: {
     user: null,
     setProfile: (profile) => {

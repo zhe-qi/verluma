@@ -36,7 +36,7 @@ React 19 · Fastify 5 · Effect 4 · PostgreSQL 18 · oRPC · Drizzle · Cedar �
 
 <!-- template:start -->
 
-可选模块包括部门管理、审批、导入导出、Typst PDF 打印、运维、AI 助手和外部助手接入。默认单租户，需要租户隔离时请先阅读[多租户指南](https://zheqi.mom/docs/multi-tenant)。
+[用 AI 初始化新项目](#用-ai-初始化新项目)时，可直接复制适合你的业务示例。可选模块包括部门管理、审批、导入导出、Typst PDF 打印、运维、AI 助手和外部助手接入。默认单租户，需要租户隔离时请先阅读[多租户指南](https://zheqi.mom/docs/multi-tenant)。
 
 <!-- template:end -->
 
@@ -81,7 +81,7 @@ Verluma 按业务领域组织代码，在领域内部区分纯业务逻辑、服
 
 - **依赖方向**　除服务层的 SQL 限制外，`no-io-in-logic` 限制纯逻辑层引入 Effect、数据库 Schema 和 Node 内置模块。管理台的[导入规则](.oxlintrc.json)限制前端直接依赖后端运行时与数据库包。
 - **契约一致性**　Zod 定义接口输入与输出，oRPC 调用类型和 OpenAPI 文档共用这份定义。接口变更后，TypeScript 编译器可定位类型不兼容的调用方。
-- **模块装配**　核心通过生成的注册表接入可选模块。`pnpm gen:check` 检查注册表是否同步，模板测试生成临时工程，覆盖模块裁剪后的组合。
+- **模块装配**　核心通过生成的注册表接入可选模块。`pnpm gen:check` 检查注册表是否同步。初始化后在新副本核对模块、路由和表集。
 
 <!-- template:start -->
 
@@ -183,27 +183,83 @@ pnpm deployment plan ../erp-config
 
 <!-- template:start -->
 
-### 从模板创建项目
+### 用 AI 初始化新项目
 
-在模板仓库根目录运行下面的命令。目标必须是仓库外的新目录或空目录。
+在 Verluma 源仓打开能读写文件和运行命令的编程助手，复制下面任意一段。把 `../my-app` 换成仓库外尚不存在的目录。助手按 [initialize-verluma](.agents/skills/initialize-verluma/SKILL.md) 操作，不需要启用产品内置 AI。
 
-```bash
-pnpm install --frozen-lockfile
-pnpm template create --out ../my-app --tables csv,excelize
-cd ../my-app
-pnpm install --frozen-lockfile
-pnpm context
+**只适用于新副本和全新空库。** 已有数据或迁移记录的工程保留原迁移与账本，按增量迁移升级。
+
+**仅核心**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+只保留核心，验证用户、角色、字典和系统参数，检查无部门时的数据范围。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
 ```
 
-最后一条命令列出新工程的业务领域。示例同时选择 Rust CSV 和 Go Excelize。保留导入导出中心时须用 `--tables` 指定 `csv`、`excelize` 或两者。移除中心后仍可单独为知识库选择组件，省略 `--tables` 且未配置文档服务时只接收 TXT 和 Markdown。要先看将生成哪些内容，可在 `template create` 命令后加 `--dry-run`。只想保留核心功能时加 `--without ai,external,approvals,departments,exports,imports,ops,printing`，也可以只列出要移除的几项。导入和导出共用页面，必须同时保留或移除。
+**部门与审批**
 
-生成器会根据所选模块重建注册表、路由树、Cedar Schema 和初始迁移。`my-app` 是目录名。要一起更换包名和数据库角色名，建议在首次初始化数据库前按[模板定制指南](https://zheqi.mom/docs/create-project)运行 `pnpm rename`。随后按上文启动新工程。
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要部门和审批，验证主管审批公告、撤权及无权限时的入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**内置 AI 与上下文引擎**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要内置 AI 和上下文引擎，保留知识库和共享提案，不接外部助手和表格引擎。用模拟模型验证权限和检索，不调用付费服务。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**导入导出只用 CSV**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要导入导出中心，只用 Rust CSV。验证导入校验、导出下载和 XLSX 不可用，检查没有多余的提案表和入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**企业通讯录与运维**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要部门、企业身份和运维。用测试数据验证通讯录同步、运维入口和回调管理权限，不连接真实企业目录。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**仅接入外部助手**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只接入外部助手，保留共享提案和公开 MCP。验证越权请求被拒绝、写操作需要确认，检查没有内置助手入口。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**Excel 导入导出与 PDF 打印**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+核心之外只要导入导出中心和 Typst PDF 打印。表格只用 Go Excelize，验证 XLSX 校验、下载和样例 PDF，检查不含 CSV 引擎。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+**自定义需求**
+
+```text
+请用 initialize-verluma 在仓库外的 ../my-app 新建副本，仅用于空库，不改源仓。
+业务需求是【填写用户、业务流程、文件格式和排除项】。先列必要模块、共享依赖和待确认问题，范围明确后只保留所需能力。
+将上游基线写入 verluma.lock，完成构建和测试，列出实际保留模块、验证结果和未覆盖项。
+```
+
+在新工程运行 `pnpm context` 核对业务领域。需要更换包名或数据库角色名时，在首次建库前按[项目指南](https://zheqi.mom/docs/create-project)改名，再按上文启动。
 
 <!-- template:end -->
 
 ## 维护派生工程
 
-把生成的 `verluma.lock` 和源码一起提交。以后可以按需采纳某一项上游修复，也可以先只看一个文件改了什么。
+把初始化时写入的 `verluma.lock` 和源码一起提交。以后可以按需采纳某一项上游修复，也可以先只看一个文件改了什么。
 
 ### 选择性采纳上游修复
 
@@ -214,7 +270,7 @@ pnpm verluma updates --json
 pnpm verluma patch rename-upstream-links --json
 ```
 
-1. 如果模板生成时有未提交改动且基线已包含修复，`next` 会先要求 `--verify`。验证通过可直接到第 3 步采纳。需要补丁时，`patch` 会生成并预检补丁。按 `next` 应用前，工具会重新检查工作树并保留已有暂存内容。
+1. 如果旧基线记录了未提交改动且基线已包含修复，`next` 会先要求 `--verify`。验证通过可直接到第 3 步采纳。需要补丁时，`patch` 会生成并预检补丁。按 `next` 应用前，工具会重新检查工作树并保留已有暂存内容。
 2. 遇到冲突时，对照基线、本地和上游三份内容，保留本地业务改动。完成输出列出的重建或增量步骤。中断后可在同一工作树重跑 `patch`。
 3. 运行 `pnpm verluma patch <修复 ID> --verify`。检查通过后，再用 `pnpm verluma patch <修复 ID> --accept` 复验并写入 `verluma.lock`。重跑 `updates` 查看剩余修复。
 
@@ -249,7 +305,7 @@ pnpm verluma diff apps/api/src/shared/data-scope/sql.ts --to origin/main
 
 - **比较起点**来自 `verluma.lock`。它记录所选模块、基线提交、树哈希，以及恰好指向该提交的发布标签（可能为空）。找不到基线时可用 `--base <ref>` 指定已知分叉点。
 - **比较终点**默认取本地模板克隆中版本号最高的稳定标签，例如 `v1.2.3` 或 `1.2.3`。没有标签时用 `--to <ref>` 指定版本。
-- **刚生成就有本地差异**时，先看 `sourceDirty`。生成器会复制受支持的未提交源码。复制进来的改动和生成器本身对文件的改写，都算本地差异。
+- **初始化后就有本地差异**时，对照锁文件记录的上游提交与副本变更。旧工程的 `sourceDirty` 还可能标记当时的未提交改动。
 
 ## 开发与部署
 

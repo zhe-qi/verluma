@@ -28,6 +28,7 @@ import {
 } from 'lucide-react'
 import { useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
+import { registerTabDrag } from './tab-drag'
 import { TabOutline } from './tab-outline'
 
 interface ScrollState {
@@ -90,11 +91,25 @@ export function TabBar() {
     return () => observer.disconnect()
   }, [])
 
+  const dragged = useRef(false)
+  useLayoutEffect(() => {
+    if (listRef.current && !isMobile) {
+      return registerTabDrag(listRef.current, (key, target) => {
+        dragged.current = true
+        useTabsStore.getState().moveTab(key, target)
+      })
+    }
+  }, [tabs, isMobile])
+
   // 新建、切换或重排标签（固定/取消固定会改变顺序）时把当前标签滚入可视区，
   // 并预留与边缘渐隐等宽的留白，避免激活标签压在渐隐层下看起来「没有滚动」。
   useLayoutEffect(() => {
     syncScrollState()
-    revealActiveTab(activeKey)
+    // 拖动非活动标签后保留落点所在的滚动位置。
+    if (!dragged.current) {
+      revealActiveTab(activeKey)
+    }
+    dragged.current = false
     if (closingKey.current && !tabs.some((tab) => tab.key === closingKey.current)) {
       closingKey.current = null
       listRef.current
@@ -223,7 +238,7 @@ export function TabBar() {
         !isMobile && tabBarBackground === 'tinted' && 'tab-bar-tinted',
       )}
     >
-      <div className="flex h-full min-w-0 flex-1 items-center gap-1">
+      <div data-tab-track="" className="flex h-full min-w-0 flex-1 items-center gap-1">
         {!isMobile && scrollState.hasOverflow && (
           <Button
             type="button"
@@ -286,6 +301,7 @@ export function TabBar() {
               return (
                 <div
                   key={tab.key}
+                  data-pinned={tab.pinned}
                   data-tab-key={tab.key}
                   data-active={isActive}
                   onClick={() => handleSelectTab(tab.href)}
@@ -297,6 +313,7 @@ export function TabBar() {
                   }}
                   className={cn(
                     'group relative flex shrink-0 cursor-pointer items-center text-[0.8125rem] transition-colors select-none',
+                    'data-[dragging]:z-5 data-[dragging]:bg-background data-[dragging]:shadow-md',
                     isMobile
                       ? 'text-muted-foreground gap-1.5 px-1.5 data-[active=true]:text-foreground data-[active=true]:font-semibold data-[active=true]:after:absolute data-[active=true]:after:inset-x-1 data-[active=true]:after:bottom-0 data-[active=true]:after:h-0.5 data-[active=true]:after:rounded-full data-[active=true]:after:bg-primary'
                       : isFused
@@ -323,6 +340,17 @@ export function TabBar() {
                     className="focus-visible:outline-ring inline-flex items-center gap-1.5 rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1"
                     onKeyDown={(event) => {
                       if (event.altKey || event.metaKey || event.ctrlKey) {
+                        return
+                      }
+                      if (
+                        event.shiftKey &&
+                        (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+                      ) {
+                        event.preventDefault()
+                        const to = index + (event.key === 'ArrowLeft' ? -1 : 1)
+                        if (to > 0 && to < tabs.length) {
+                          useTabsStore.getState().moveTab(tab.key, tabs[to].key)
+                        }
                         return
                       }
                       if (event.key === 'Delete' && !tab.pinned) {

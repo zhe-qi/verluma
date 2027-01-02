@@ -18,7 +18,7 @@ import { useTabsStore } from '@/stores/tabs-store'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { useCustomHotkeys, type AppHotkeyId } from '@tanstack/react-hotkeys'
 import { Copy, KeyRound, Pencil, Smartphone, UserRound } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 
 import { ActiveSessionsSettings } from './active-sessions-settings'
@@ -38,6 +38,8 @@ import { useLayoutSettings } from './use-layout-settings'
 import { useTableSettings } from './use-table-settings'
 import { useWindowGeometry, type ResizeEdge } from './use-window-geometry'
 import { SettingsWorkspace } from './workspace'
+
+const AvatarDialog = lazy(() => import('./avatar/dialog'))
 
 const RESIZE_HANDLES: readonly { readonly edge: ResizeEdge; readonly className: string }[] = [
   { edge: 'n', className: 'inset-x-3 top-0 h-1.5 cursor-ns-resize' },
@@ -74,6 +76,7 @@ export function SettingsModal() {
     popupRef,
   )
   const [peeking, setPeeking] = useState(false)
+  const [avatarOpen, setAvatarOpen] = useState(false)
   const [profileDialogOpen, setProfileDialogOpen] = useState(false)
   const [passwordDialogOpen, setPasswordDialogOpen] = useState(false)
   const [twoFactorEnableOpen, setTwoFactorEnableOpen] = useState(false)
@@ -83,6 +86,7 @@ export function SettingsModal() {
   useEffect(() => {
     if (!open) {
       setPeeking(false)
+      setAvatarOpen(false)
       setProfileDialogOpen(false)
       setPasswordDialogOpen(false)
       setTwoFactorEnableOpen(false)
@@ -200,6 +204,7 @@ export function SettingsModal() {
               onDragStart={startDrag}
               onResetGeometry={resetGeometry}
               account={{
+                editAvatar: () => setAvatarOpen(true),
                 name: displayName,
                 subtitle: user?.username ? `@${user.username}` : m.settings_account_subtitle(),
                 avatarUrl: user?.avatarUrl || '/images/avatar.jpg',
@@ -244,12 +249,21 @@ export function SettingsModal() {
                   {
                     title: m.settings_avatar(),
                     control: (
-                      <Avatar className="size-10 ring-1 ring-white/25">
-                        <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt="" />
-                        <AvatarFallback>
-                          {initial ?? <UserRound className="size-4" />}
-                        </AvatarFallback>
-                      </Avatar>
+                      <Button
+                        variant="ghost"
+                        size="icon-lg"
+                        className="size-10 rounded-full"
+                        aria-label={m.avatar_edit()}
+                        disabled={!user}
+                        onClick={() => setAvatarOpen(true)}
+                      >
+                        <Avatar className="size-10 ring-1 ring-white/25">
+                          <AvatarImage src={user?.avatarUrl || '/images/avatar.jpg'} alt="" />
+                          <AvatarFallback>
+                            {initial ?? <UserRound className="size-4" />}
+                          </AvatarFallback>
+                        </Avatar>
+                      </Button>
                     ),
                   },
                   {
@@ -444,6 +458,11 @@ export function SettingsModal() {
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
 
+      {open && avatarOpen && user && (
+        <Suspense fallback={null}>
+          <AvatarDialog key={user.id} profile={user} close={() => setAvatarOpen(false)} />
+        </Suspense>
+      )}
       {user ? (
         <ProfileDialog
           open={profileDialogOpen}

@@ -72,35 +72,12 @@ beforeEach(() => {
 
 afterEach(() => rmSync(temp, { recursive: true, force: true }))
 
-it('升级只读对照旧清单、实际资产与显式表格选择，不把旧解析器视作已安装组件', () => {
-  const read = (...args) =>
-    JSON.parse(
-      execFileSync(process.execPath, [cli, 'tables', '--project', adopter, '--json', ...args], {
-        encoding: 'utf8',
-      }),
-    )
-  const previous = JSON.stringify({
-    ...baseline,
-    modules: ['context-engine', 'exports', 'imports'],
-  })
-  put(adopter, previous, 'verluma.lock')
-  mkdirSync(join(adopter, 'libs/csv/dist'), { recursive: true })
-  put(adopter, '{}', 'libs/csv/package.json')
-  put(adopter, 'asset', 'libs/csv/dist/csv.wasm')
-  expect(read()).toMatchObject({ legacy: true, previous: ['csv'], proposed: null })
-  const plan = read('--tables', 'excelize')
-  expect(plan.assets[0].missing).toEqual(['libs/csv/dist/csv-worker.mjs'])
-  expect(plan).toMatchObject({ added: ['excelize'], removed: ['csv'] })
-  expect(plan.warnings.join(' ')).toContain('CONTEXT_PARSER')
-  expect(readFileSync(join(adopter, 'verluma.lock'), 'utf8')).toBe(previous)
-  put(adopter, JSON.stringify({ ...baseline, modules: ['context-engine'] }), 'verluma.lock')
-  expect(read().previous).toEqual([])
-  put(adopter, JSON.stringify({ ...baseline, modules: ['csv', 'context-engine'] }), 'verluma.lock')
-  expect(read('--tables', 'none')).toMatchObject({
-    legacy: false,
-    previous: ['csv'],
-    removed: ['csv'],
-  })
+it('拒绝已退役的表格选择命令，不改动原工程锁', () => {
+  const lock = readFileSync(join(adopter, 'verluma.lock'))
+  const result = spawnSync(process.execPath, [cli, 'tables'], { cwd: adopter, encoding: 'utf8' })
+  expect(result.status).toBe(1)
+  expect(result.stderr).toContain('pnpm verluma diff')
+  expect(readFileSync(join(adopter, 'verluma.lock'))).toEqual(lock)
 })
 
 it('基线记录精确提交、树及模块，保留非标签和脏工作树的来源', () => {
@@ -265,28 +242,37 @@ it('带连字符的项目名保持注册表和 Redis 命令的 TypeScript 标识
   }
 })
 
-it('导入导出包随项目改名，Go 命令路径与 Cargo 产物仍匹配源码', () => {
+// module:excelize
+it('Excelize 包随项目改名，Go 命令路径仍匹配源码', () => {
   const read = renameProject([
     'Dockerfile',
     'libs/excelize/package.json',
     'libs/excelize/scripts/build.mjs',
     'libs/excelize/src/process.ts',
     'libs/excelize/go/cmd/verluma-excelize/main.go',
-    'libs/csv/package.json',
-    'libs/csv/scripts/build.mjs',
-    'libs/csv/rust/Cargo.toml',
   ])
-  for (const pkg of ['excelize', 'csv']) {
-    expect(JSON.parse(read('libs/' + pkg + '/package.json')).name).toBe('@acme-cloud/' + pkg)
-  }
-  expect(read('Dockerfile')).toContain('--filter @acme-cloud/csv build')
+  expect(JSON.parse(read('libs/excelize/package.json')).name).toBe('@acme-cloud/excelize')
   expect(read('Dockerfile')).toContain('./cmd/verluma-excelize')
   expect(read('libs/excelize/scripts/build.mjs')).toContain('./cmd/verluma-excelize')
   expect(read('libs/excelize/src/process.ts')).toContain("'verluma-excelize.exe'")
   expect(read('libs/excelize/go/cmd/verluma-excelize/main.go')).toContain('verluma.local/excelize')
+})
+// endmodule
+
+// module:csv
+it('CSV 包随项目改名，Cargo 产物仍匹配源码', () => {
+  const read = renameProject([
+    'Dockerfile',
+    'libs/csv/package.json',
+    'libs/csv/scripts/build.mjs',
+    'libs/csv/rust/Cargo.toml',
+  ])
+  expect(JSON.parse(read('libs/csv/package.json')).name).toBe('@acme-cloud/csv')
+  expect(read('Dockerfile')).toContain('--filter @acme-cloud/csv build')
   expect(read('libs/csv/rust/Cargo.toml')).toContain('name = "verluma-csv"')
   expect(read('libs/csv/scripts/build.mjs')).toContain('release/verluma_csv.wasm')
 })
+// endmodule
 
 it('带连字符的项目名使 Compose、连接 URL 和数据库初始化授权保持一致', async () => {
   const sql = 'scripts/docker/postgres/init-roles.sql'
@@ -356,22 +342,39 @@ it('改名后复验说明、客户端和服务端使用相同的请求头', () =
   expect(read(context)).toContain(`'${header}'`)
 })
 
-it('改名后仍按上游包名裁剪修复中的可选依赖', () => {
-  renameProject(['scripts/dev/template-project.ts'])
-  const script = `
-    import { readFileSync } from 'node:fs'
-    import { projectTemplateFile } from './scripts/dev/template-project.ts'
-    process.stdout.write(projectTemplateFile('apps/api/package.json', readFileSync(0), new Set()))
-  `
-  const projected = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
-    cwd: adopter,
-    input: readFileSync(join(import.meta.dirname, '../../apps/api/package.json')),
-  })
-  const dependencies = Object.keys(JSON.parse(projected).dependencies)
-  expect(dependencies).toContain('@verluma/db')
-  for (const name of ['@verluma/csv', '@verluma/excelize', '@verluma/typst']) {
-    expect(dependencies).not.toContain(name)
+it('改名后的升级工具按上游包名识别修复中的可选依赖', () => {
+  renameProject(['scripts/upgrade/upgrade-source.ts', 'scripts/upgrade/verluma.ts'])
+  const file = 'apps/api/package.json'
+  mkdirSync(dirname(join(template, file)), { recursive: true })
+  // 完整上游的依赖与本地所装引擎相互独立。
+  const upstream = {
+    dependencies: {
+      '@verluma/db': 'workspace:*',
+      '@verluma/csv': 'workspace:*',
+      '@verluma/excelize': 'workspace:*',
+      '@verluma/typst': 'workspace:*',
+    },
+    imports: { '#ai-capabilities': './src/composition/ai-capabilities.gen.ts' },
+    scripts: { build: 'vp pack && node dist/printing-check.js' },
   }
+  put(template, JSON.stringify(upstream), file)
+  commit(template, 'add api manifest')
+  const script = `
+    import { fixSources } from './scripts/upgrade/upgrade-source.ts'
+    const file = { path: 'apps/api/package.json', before: null, after: { kind: 'source', modules: [] } }
+    const { upstream } = fixSources(process.argv[1], 'HEAD', file, new Set(['csv']))
+    process.stdout.write(upstream.data)
+  `
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', script, template], {
+    cwd: adopter,
+  })
+  const pkg = JSON.parse(result)
+  expect(pkg.dependencies).toHaveProperty('@verluma/db')
+  expect(pkg.dependencies).toHaveProperty('@verluma/csv')
+  expect(pkg.dependencies).not.toHaveProperty('@verluma/excelize')
+  expect(pkg.dependencies).not.toHaveProperty('@verluma/typst')
+  expect(pkg.imports).not.toHaveProperty('#ai-capabilities')
+  expect(pkg.scripts.build).not.toContain('printing-check')
 })
 
 it('改名后工具入口、基线文件和上游定位保持可用，lint 插件随工作区解析', () => {

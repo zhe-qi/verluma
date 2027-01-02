@@ -1,5 +1,5 @@
 import { orpc, orpcClient } from '@/lib/orpc'
-import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { useQuery, type QueryClient, type QueryKey } from '@tanstack/react-query'
 
 import type { ApprovalDefinition } from '@verluma/contract'
 
@@ -26,10 +26,14 @@ export function useApprovalCounts(enabled: boolean) {
   return useQuery({ ...orpc.approvals.counts.queryOptions({ input: {} }), enabled })
 }
 
+function approvalInstanceKeys() {
+  return [orpc.approvals.list.key(), orpc.approvals.detail.key(), orpc.approvals.counts.key()]
+}
+
 export function invalidateApprovalInstances(queryClient: QueryClient) {
-  void queryClient.invalidateQueries({ queryKey: orpc.approvals.list.key() })
-  void queryClient.invalidateQueries({ queryKey: orpc.approvals.detail.key() })
-  void queryClient.invalidateQueries({ queryKey: orpc.approvals.counts.key() })
+  for (const queryKey of approvalInstanceKeys()) {
+    void queryClient.invalidateQueries({ queryKey })
+  }
 }
 
 export function invalidateApprovalNotifications(queryClient: QueryClient) {
@@ -37,11 +41,11 @@ export function invalidateApprovalNotifications(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: orpc.approvals.counts.key() })
 }
 
-export function subscribeApprovalEvents(source: EventTarget, queryClient: QueryClient) {
-  const onChange = () => {
-    invalidateApprovalInstances(queryClient)
-    void queryClient.invalidateQueries({ queryKey: orpc.approvals.listNotifications.key() })
-  }
+export function subscribeApprovalEvents(
+  source: EventTarget,
+  refresh: (...keys: QueryKey[]) => void,
+) {
+  const onChange = () => refresh(...approvalInstanceKeys(), orpc.approvals.listNotifications.key())
   source.addEventListener('approval.changed', onChange)
   return () => source.removeEventListener('approval.changed', onChange)
 }

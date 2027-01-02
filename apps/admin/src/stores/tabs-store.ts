@@ -7,8 +7,8 @@ import { sidebarData } from '@/components/layout/data/sidebar-data'
 import { filterNavGroups, flattenNavLeaves, normalizeNavPath } from '@/components/layout/navigation'
 import { getHomePath } from '@/lib/home-path'
 import { getStoredValue, removeStoredValue, setStoredValue } from '@/lib/storage'
+import { createObjectStore } from '@/stores/object-store'
 import { z } from 'zod'
-import { create } from 'zustand'
 
 import { useAuthStore } from './auth-store'
 
@@ -44,6 +44,7 @@ interface TabsState {
   readonly closeLeftTabs: (key: string) => void
   readonly closeRightTabs: (key: string) => void
   readonly closeAllTabs: () => string
+  readonly moveTab: (key: string, targetKey: string) => void
   readonly togglePinTab: (key: string) => void
   readonly refreshTab: (key: string) => void
   readonly reset: () => void
@@ -83,7 +84,7 @@ function readTabCache() {
   return TabCache.safeParse(data).data
 }
 
-export const useTabsStore = create<TabsState>()((set, get) => ({
+export const useTabsStore = createObjectStore<TabsState>((set, get) => ({
   tabs: [homeTab()],
   activeKey: getHomePath(),
   cacheEnabled: getStoredValue(TAB_CACHE_ENABLED_KEY) === 'true',
@@ -248,6 +249,24 @@ export const useTabsStore = create<TabsState>()((set, get) => ({
     set({ tabs: nextTabs, activeKey: target.key })
     return target.href
   },
+
+  moveTab: (key, targetKey) =>
+    set((state) => {
+      const from = state.tabs.findIndex((tab) => tab.key === key)
+      const to = state.tabs.findIndex((tab) => tab.key === targetKey)
+      if (
+        from <= 0 ||
+        to <= 0 ||
+        from === to ||
+        state.tabs[from].pinned !== state.tabs[to].pinned
+      ) {
+        return state
+      }
+      const tabs = [...state.tabs]
+      tabs.splice(from, 1)
+      tabs.splice(to, 0, state.tabs[from])
+      return { tabs }
+    }),
 
   togglePinTab: (key) =>
     set((state) => {

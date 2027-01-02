@@ -1,6 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import process from 'node:process'
@@ -9,9 +8,8 @@ import { beforeAll, expect, it } from 'vitest'
 
 import { readDomainIndex } from '@verluma/registry-plugin'
 
-import { projectedFiles, projectTemplateFile } from '../dev/template-project.ts'
 import { trustReport } from '../dev/toolchain.ts'
-import { planTemplateMatrix, selectTemplateFiles } from '../template/modules.mjs'
+import { planTestScopes, requiredModules } from '../template/modules.mjs'
 import { selectScopeTests } from '../template/test-scopes.mjs'
 import { checkDocumentLinks, checkRootGuide } from '../verify/agent-check.ts'
 import { readUnitSummary } from '../verify/verify-report.ts'
@@ -193,7 +191,7 @@ it('按文件解释交付、夹具和实际验证计划，解释模式不会执�
   expect(routes.generatedWithSource).toBe(true)
   expect(routes.rerun).toContain(files[0])
   expect(routes.delivery.kind).toBe('routes')
-  expect(guide.delivery.projected).toBe(true)
+  expect(guide.delivery.kind).toBe('source')
 })
 
 it('真实依赖对照只读，不改变执行计划或把未记录测试列为漏项', () => {
@@ -234,7 +232,13 @@ it('真实依赖对照只读，不改变执行计划或把未记录测试列为�
 it('本地和 PR 单独改动业务代码时，均选中目录或逻辑层之外的实际消费者', () => {
   const cases = [
     ['exports/tasks', 'http/app', 'features/slices'],
-    ['exports/service', 'http/app', 'features/slices'],
+    [
+      'exports/service',
+      'http/app',
+      'features/slices',
+      'features/approvals/adapters.exports',
+      'features/departments/user-authz-escalation.exports',
+    ],
     ['users/service', 'features/slices', 'features/roles/service', 'features/system-closed-loop'],
     ['notices/service', 'features/notifications/notice-visibility'],
     ['params/logic', 'features/params/service'],
@@ -253,9 +257,7 @@ it('本地和 PR 单独改动业务代码时，均选中目录或逻辑层之外
     const consumers = cases[i].slice(1).map((file) => 'apps/api/src/' + file + '.test.ts')
     expect.soft(report.explanations[i].extraTests, path).toEqual(expect.arrayContaining(consumers))
     expect.soft(plan(path).steps.flat(), path).toEqual(expect.arrayContaining(consumers))
-    expect
-      .soft(selectScopeTests(consumers, planTemplateMatrix([path]).testScopes), path)
-      .toEqual(consumers)
+    expect.soft(selectScopeTests(consumers, planTestScopes([path])), path).toEqual(consumers)
   }
 })
 
@@ -266,7 +268,8 @@ it('补选业务回归不改变夹具交付，也不扩大无关纯逻辑的测�
     'apps/api/src/features/params/service.test.ts',
   ]
   const loop = 'apps/api/src/features/system-closed-loop.test.ts'
-  expect(selectTemplateFiles([...tests, loop], new Set())).toEqual(tests)
+  expect(tests.map(requiredModules)).toEqual([[], [], []])
+  expect(requiredModules(loop)).toEqual(['departments', 'exports'])
   const logic = plan('apps/api/src/features/users/logic.ts')
   expect(logic.steps.find(([cmd]) => cmd === 'test')).toEqual([
     'test',
@@ -286,9 +289,7 @@ it('表格适配器和助手状态变化时，本地与 PR 都覆盖直接调用
   ]
   for (const [source, ...tests] of cases) {
     expect.soft(plan(source).steps.flat(), source).toEqual(expect.arrayContaining(tests))
-    expect
-      .soft(selectScopeTests(tests, planTemplateMatrix([source]).testScopes), source)
-      .toEqual(tests)
+    expect.soft(selectScopeTests(tests, planTestScopes([source])), source).toEqual(tests)
   }
 })
 
@@ -324,7 +325,7 @@ it('Go、Rust 和协议变更在本地和 PR 均复跑适配器与业务闭环',
   }
   for (const path of [...go, ...csv, 'libs/excelize/src/protocol.ts']) {
     expect(plan(path).steps.flat()).toEqual(expect.arrayContaining(tests))
-    expect(selectScopeTests(tests, planTemplateMatrix([path]).testScopes)).toEqual(tests)
+    expect(selectScopeTests(tests, planTestScopes([path]))).toEqual(tests)
   }
 })
 
@@ -334,13 +335,11 @@ it('可选模块表定义变更时，本地与 PR 都对照真实迁移和注释
   for (const module of ['ai', 'approvals', 'imports', 'exports']) {
     const file = 'libs/db/src/schema/' + module + '.ts'
     expect(plan(file).steps.flat()).toContain(db)
-    expect(selectScopeTests([db, transfer], planTemplateMatrix([file]).testScopes)).toEqual(
+    expect(selectScopeTests([db, transfer], planTestScopes([file]))).toEqual(
       ['imports', 'exports'].includes(module) ? [db, transfer] : [db],
     )
   }
-  expect(
-    selectScopeTests([db, transfer], planTemplateMatrix(['libs/db/src/seed.ts']).testScopes),
-  ).toEqual([db])
+  expect(selectScopeTests([db, transfer], planTestScopes(['libs/db/src/seed.ts']))).toEqual([db])
 })
 
 it('独立选择登录动效、公开字典组件及浏览器配置对应的测试', () => {
@@ -607,25 +606,6 @@ it('工具链报告核对精确版本，只保留依赖来源主机', () => {
   ])
 })
 
-it('相同模块清单再次投影时，已交付的内容逐字节不变', () => {
-  for (const path of [...projectedFiles, 'pnpm-workspace.yaml']) {
-    const original = readFileSync(join(root, path))
-    for (const ids of [
-      [],
-      ['ai'],
-      ['approvals'],
-      ['imports', 'exports'],
-      ['ai', 'approvals', 'departments', 'exports', 'imports', 'ops'],
-    ]) {
-      const selected = new Set(ids)
-      const first = projectTemplateFile(path, original, selected)
-      expect(projectTemplateFile(path, first, selected).equals(first)).toBe(true)
-      const checkout = Buffer.from(original.toString().replaceAll(/\r?\n/g, '\r\n'))
-      expect(projectTemplateFile(path, checkout, selected)).toEqual(first)
-    }
-  }
-})
-
 it('领域索引包含权限、真实测试与共用任务中心，支持路由键', () => {
   const users = run('context', 'users')
   expect(users.permissions).toContain('user:write')
@@ -652,10 +632,8 @@ it('领域索引和模板按安装模块提供知识库与导入导出指南', (
   }
   const context = '.agents/skills/context-engine/SKILL.md'
   const transfer = '.agents/skills/data-transfer/SKILL.md'
-  const files = [context, transfer]
-  expect(selectTemplateFiles(files, new Set(['ai']))).toEqual([])
-  expect(selectTemplateFiles(files, new Set(['context-engine']))).toEqual([context])
-  expect(selectTemplateFiles(files, new Set(['imports', 'exports', 'csv']))).toEqual([transfer])
+  expect(requiredModules(context)).toEqual(['context-engine'])
+  expect(requiredModules(transfer)).toEqual(['exports'])
 })
 
 it('计划按纯逻辑、契约和前端入口选择测试，文档变更仅运行指引检查', () => {
@@ -795,10 +773,9 @@ it('跨领域 AI 扩展与装配变更不能只检查业务目录', () => {
   expect(manifest.steps.flat()).toEqual(
     expect.arrayContaining(['gen:check', 'authz:validate', 'apps/api/src/features/slices.test.ts']),
   )
-  expect(manifest.steps.flat()).not.toContain('template:check')
+  expect(manifest.steps.flat()).not.toContain('test:tools')
   const assembly = plan('scripts/template/modules.mjs')
-  expect(assembly.steps.flat()).toContain('template:check')
-  expect(assembly.steps.flat()).not.toContain('scripts/template/verify-matrix.ts')
+  expect(assembly.steps.flat()).toContain('test:tools')
 })
 
 it('业务源文件随附的生成产物保留校验，不扩大到全仓测试', () => {
@@ -823,7 +800,7 @@ it('业务源文件随附的生成产物保留校验，不扩大到全仓测试'
   )
   expect(result.steps).not.toContainEqual(['test'])
   expect(result.steps.flat()).not.toContain('test:browser')
-  expect(result.steps.flat()).not.toContain('template:check')
+  expect(result.steps.flat()).not.toContain('test:tools')
   const remote = planVerification(
     [source, 'apps/admin/src/app/modules/approvals.gen.ts'].map((path) => ({ path, status: 'M' })),
     domainIndex,
@@ -843,50 +820,4 @@ it('业务源文件随附的生成产物保留校验，不扩大到全仓测试'
       domainIndex,
     ).fallbackPaths,
   ).toContain(generated)
-})
-
-it('裁剪技能、指引和包依赖时保留开发工具和非 catalog 配置', async () => {
-  const selected = new Set()
-  const project = async (file) =>
-    projectTemplateFile(file, await readFile(join(root, file)), selected).toString()
-  expect(
-    selectTemplateFiles(
-      ['.agents/skills/extend-ai-capability/SKILL.md', '.agents/skills/debug-runtime/SKILL.md'],
-      selected,
-    ),
-  ).toEqual(['.agents/skills/debug-runtime/SKILL.md'])
-  expect(await project('docs/ai-workflow.md')).not.toMatch(/extend-ai-capability|pnpm ai:eval/)
-  expect(await project('README.md')).not.toContain('**AI 助手**')
-  const scripts = JSON.parse(await project('package.json')).scripts
-  checkRootGuide(await project('AGENTS.md'), scripts)
-  expect(await project('README.md')).toContain('### 选择性采纳上游修复')
-  expect(scripts['agent:check']).toBeTruthy()
-  expect(scripts['ai:eval']).toBeUndefined()
-  expect(JSON.parse(await project('apps/admin/package.json')).dependencies).not.toHaveProperty(
-    '@xyflow/react',
-  )
-  const api = JSON.parse(await project('apps/api/package.json')).dependencies
-  expect(api).not.toHaveProperty('@better-auth/mcp')
-  expect(api).not.toHaveProperty('@better-auth/oauth-provider')
-  expect(JSON.parse(await project('apps/admin/package.json')).dependencies).not.toHaveProperty(
-    '@better-auth/oauth-provider',
-  )
-  expect(await project('apps/admin/messages/zh-CN.json')).not.toContain('oauth_title')
-  const workspace = await readFile(join(root, 'pnpm-workspace.yaml'))
-  expect(projectTemplateFile('pnpm-workspace.yaml', workspace, selected).toString()).not.toMatch(
-    /@better-auth\/(?:mcp|oauth-provider)/,
-  )
-  expect(
-    projectTemplateFile('pnpm-workspace.yaml', workspace, new Set(['external'])).toString(),
-  ).toContain('@better-auth/mcp')
-  expect(projectTemplateFile('pnpm-workspace.yaml', workspace, selected).toString()).not.toContain(
-    '@vercel/oidc@',
-  )
-  expect(
-    projectTemplateFile('pnpm-workspace.yaml', workspace, new Set(['ai'])).toString(),
-  ).toContain('@vercel/oidc@')
-  const yaml = 'catalog:\n  ai: 1\noverrides:\n  ai: 2\n'
-  expect(projectTemplateFile('pnpm-workspace.yaml', Buffer.from(yaml), selected).toString()).toBe(
-    'catalog:\noverrides:\n  ai: 2\n',
-  )
 })

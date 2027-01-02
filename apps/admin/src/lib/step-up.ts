@@ -1,10 +1,12 @@
+import { createObjectStore } from '@/stores/object-store'
 import { ORPCError } from '@orpc/client'
-import { create } from 'zustand'
 
 import { StepUpChallengeSchema, type StepUpChallenge } from '@verluma/contract/errors'
 
 export type StepUpRequest = StepUpChallenge & { finish: (proof?: string) => void }
-export const useStepUp = create<{ pending: StepUpRequest | null }>(() => ({ pending: null }))
+export const useStepUp = createObjectStore<{ pending: StepUpRequest | null }>(() => ({
+  pending: null,
+}))
 const proofs = new Map<string, { proof: string; until: number }>()
 
 export function clearStepUp() {

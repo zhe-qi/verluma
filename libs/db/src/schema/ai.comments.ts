@@ -1,7 +1,21 @@
-import { describeTable } from '@verluma/db-comments'
+import {
+  AiConversationStatusSchema,
+  AiMessageRoleSchema,
+  AiMessageFinishReasonSchema,
+  AiToolRiskTierSchema,
+  AiApprovalStatusSchema,
+  AiToolExecutionStatusSchema,
+} from '@verluma/contract/enums'
+import { describeEnum, extractSchemaComment, describeTable } from '@verluma/db-comments'
 
 import { baseColumnComments, softDeleteColumnComments } from '../columns.ts'
 import {
+  aiConversationStatusEnum,
+  aiMessageRoleEnum,
+  aiMessageFinishReasonEnum,
+  aiToolRiskTierEnum,
+  aiApprovalStatusEnum,
+  aiToolExecutionStatusEnum,
   aiConversations,
   aiMessages,
   aiRuns,
@@ -12,6 +26,12 @@ import {
 const { id, createdAt, updatedAt } = baseColumnComments
 
 export const aiComments = [
+  describeEnum(aiConversationStatusEnum, extractSchemaComment(AiConversationStatusSchema)),
+  describeEnum(aiMessageRoleEnum, extractSchemaComment(AiMessageRoleSchema)),
+  describeEnum(aiMessageFinishReasonEnum, extractSchemaComment(AiMessageFinishReasonSchema)),
+  describeEnum(aiToolRiskTierEnum, extractSchemaComment(AiToolRiskTierSchema)),
+  describeEnum(aiApprovalStatusEnum, extractSchemaComment(AiApprovalStatusSchema)),
+  describeEnum(aiToolExecutionStatusEnum, extractSchemaComment(AiToolExecutionStatusSchema)),
   describeTable(aiRuns, {
     table: 'AI 助手独立页面任务及只读执行摘要',
     columns: {

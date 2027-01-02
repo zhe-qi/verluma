@@ -230,11 +230,15 @@
 .tab-bar-list {
   background: linear-gradient(
       to right,
-      var(--border) 0 var(--tab-start, 0px),
-      transparent var(--tab-start, 0px) var(--tab-end, 0px),
-      var(--border) var(--tab-end, 0px) 100%
+      var(--border) 0 calc(var(--tab-start, 0px) + var(--tab-shift, 0px)),
+      transparent calc(var(--tab-start, 0px) + var(--tab-shift, 0px))
+        calc(var(--tab-end, 0px) + var(--tab-shift, 0px)),
+      var(--border) calc(var(--tab-end, 0px) + var(--tab-shift, 0px)) 100%
     )
     left bottom / 100% 1px no-repeat local;
+}
+.tab-bar-list > svg {
+  translate: var(--tab-shift, 0px);
 }
 /* 极简圆角风格保留完整底线，不挖空选中标签下方的线段；
    用 inset 阴影绘制，避免 1px 背景图落在 overflow-clip 边界时被裁掉。 */

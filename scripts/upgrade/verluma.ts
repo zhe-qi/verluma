@@ -272,10 +272,7 @@ function diff() {
 if (import.meta.main) {
   const args = process.argv.slice(2)
   const run = async () => {
-    if (args[0] === 'tables') {
-      const { tableUpgrade } = await import('./tables.ts')
-      tableUpgrade(args.slice(1))
-    } else if (args[0] === 'updates' || args[0] === 'patch') {
+    if (args[0] === 'updates' || args[0] === 'patch') {
       const { runUpgrade } = await import('./upgrade.ts')
       await runUpgrade(args)
     } else {

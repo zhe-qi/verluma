@@ -6,6 +6,7 @@ import {
   index,
   integer,
   jsonb,
+  pgEnum,
   pgTable,
   text,
   uniqueIndex,
@@ -18,11 +19,13 @@ import {
   type ImportStage,
   type ImportReportStatus,
 } from '@verluma/contract'
+import { IMPORT_JOB_STATUSES } from '@verluma/contract/enums'
 
 import { baseColumns, pgInstant } from '../columns.ts'
 import { users } from './auth.ts'
-import { importJobStatusEnum } from './enums.ts'
 import { resources } from './resources.ts'
+
+export const importJobStatusEnum = pgEnum('import_job_status', IMPORT_JOB_STATUSES)
 
 type ImportSnapshot = {
   readonly columnOrder?: number[]

@@ -3,9 +3,16 @@ import { Effect } from 'effect'
 
 import { DbService } from '#infra/db.layer'
 import { currentInstant } from '#shared/current-instant'
-import { userDepartment } from '#shared/data-scope/strategy'
+import { userDepartment, userDepartmentIds } from '#shared/data-scope/strategy'
 import { instantToDate } from '@verluma/db/columns'
-import { accounts, users, twoFactors, passkeys, toDomainUser } from '@verluma/db/schema'
+import {
+  accounts,
+  users,
+  twoFactors,
+  passkeys,
+  toDomainUser,
+  storageDeleteQueue,
+} from '@verluma/db/schema'
 
 /** 凭据登录账号的固定 Provider 标识（与 Better Auth 约定一致） */
 const CREDENTIAL_PROVIDER_ID = 'credential'
@@ -38,6 +45,7 @@ export const lockProfileSnapshotRepo = Effect.fnUntraced(function* (id: string) 
     d
       .select({
         snapshot: { name: users.name, email: users.email },
+        image: users.image,
         status: users.status,
         mustChangePassword: users.mustChangePassword,
         twoFactorEnabled: users.twoFactorEnabled,
@@ -52,7 +60,7 @@ export const lockProfileSnapshotRepo = Effect.fnUntraced(function* (id: string) 
 /** 更新当前用户资料，返回实际写入后的用户。 */
 export const updateAuthProfileRepo = Effect.fnUntraced(function* (
   userId: string,
-  patch: { readonly name?: string; readonly email?: string | null },
+  patch: { readonly name?: string; readonly email?: string | null; readonly image?: string | null },
   updatedAt: Temporal.Instant,
 ) {
   const db = yield* DbService
@@ -186,4 +194,55 @@ export const advancePasskeyRepo = Effect.fnUntraced(function* (
       .returning({ id: passkeys.id }),
   )
   return Boolean(row)
+})
+
+// 上传前登记超时回收。只有在绑定头像的事务内才能撤销，进程中断或事务回滚时保留记录。
+export const queueAvatarDeleteRepo = Effect.fnUntraced(function* (
+  objectKey: string,
+  pending = false,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  const nextRetryAt = pending ? now.add({ minutes: 30 }) : now
+  yield* db.use((d) =>
+    d
+      .insert(storageDeleteQueue)
+      .values({ objectKey, reason: pending ? 'avatar_pending' : 'avatar_replaced', nextRetryAt }),
+  )
+  return nextRetryAt
+})
+
+export const bindAvatarRepo = Effect.fnUntraced(function* (
+  key: string,
+  expiresAt: Temporal.Instant,
+) {
+  const db = yield* DbService
+  const now = yield* currentInstant
+  if (Temporal.Instant.compare(now, expiresAt) >= 0) {
+    return false
+  }
+  const rows = yield* db.use((d) =>
+    d
+      .delete(storageDeleteQueue)
+      .where(
+        and(
+          eq(storageDeleteQueue.objectKey, key),
+          eq(storageDeleteQueue.reason, 'avatar_pending'),
+          eq(storageDeleteQueue.nextRetryAt, expiresAt),
+        ),
+      )
+      .returning({ id: storageDeleteQueue.id }),
+  )
+  return rows.length === 1
+})
+
+export const currentAvatarRepo = Effect.fnUntraced(function* (userId: string) {
+  const db = yield* DbService
+  const [user] = yield* db.use((d) =>
+    d
+      .select({ image: users.image, departmentIds: userDepartmentIds })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.status, 'active'), isNull(users.deletedAt))),
+  )
+  return user
 })

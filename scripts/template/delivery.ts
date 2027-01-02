@@ -1,18 +1,17 @@
 import { basename } from 'node:path'
 
 import { isDeploymentFile } from '../deploy/selection.mjs'
-import { projectedFiles } from '../dev/template-project.ts'
 import {
   anyOfModules,
   fixtureModules,
   generatedFileKind,
-  moduleScenario,
+  moduleClosure,
   optionalOwners,
   requiredModules,
   testModulesForPath,
 } from './modules.mjs'
 
-export const adminComponentManifest = 'apps/admin/component-manifest.json'
+const adminComponentManifest = 'apps/admin/component-manifest.json'
 const rootFiles = new Set([
   '.github/workflows/ci.yml',
   '.dockerignore',
@@ -41,7 +40,7 @@ const rootFiles = new Set([
   'vite.config.ts',
   'vitest.config.ts',
 ])
-export const adminLocaleFiles = new Set([
+const adminLocaleFiles = new Set([
   'apps/admin/messages/en.json',
   'apps/admin/messages/zh-CN.json',
   'apps/admin/project.inlang/paraglide.config.ts',
@@ -50,7 +49,7 @@ export const adminLocaleFiles = new Set([
   'apps/admin/vitest.setup.ts',
 ])
 
-// 两包的已跟踪和未跟踪文件使用同一白名单。实验、编译产物与本地样本不交付。
+// 发布清单只纳入两包的源码，排除实验、编译产物与本地样本。
 export function isTransferSource(file: string) {
   if (/(?:^|\/)(?:target|dist|node_modules|experiment|bin|\.[^/]*)\//.test(file)) {
     return false
@@ -67,7 +66,7 @@ export function isTransferSource(file: string) {
   )
 }
 
-export function isContextEngineSource(file: string) {
+function isContextEngineSource(file: string) {
   return (
     /^apps\/api\/src\/infra\/context-engine\/(?:Cargo\.(?:toml|lock)|[\w.-]+\.ts|embed(?:_test)?\.py|embeddings\.(?:in|lock)|src\/lib\.rs)$/.test(
       file,
@@ -124,6 +123,8 @@ export function isProjectFile(file: string) {
     file.startsWith('libs/dev-console/') ||
     file.startsWith('scripts/deploy/') ||
     file.startsWith('scripts/template/') ||
+    file === 'scripts/verify/initialization.mjs' ||
+    file.startsWith('.agents/skills/initialize-verluma/') ||
     file.startsWith('scripts/tests/') ||
     file.startsWith('scripts/temp/') ||
     // 审查正文引用原仓库的证据和源码快照，不能只交付其中的 Markdown。
@@ -198,8 +199,7 @@ export function explainTemplateFile(file: string) {
     owners: optionalOwners(file),
     ...(anyOfModules(file).length ? { anyOf: anyOfModules(file) } : {}),
     fixtures: fixtureModules(file),
-    required: moduleScenario(rule?.modules ?? []).selected,
-    projected: projectedFiles.includes(file) || file === 'pnpm-workspace.yaml',
+    required: moduleClosure(rule?.modules ?? []),
     testModules: testModulesForPath(file),
   }
 }
