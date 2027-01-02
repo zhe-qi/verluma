@@ -5,7 +5,7 @@ import { Effect, Exit } from 'effect'
 
 import { CurrentTx, DbService, type TransactionOptions } from '#infra/db.layer'
 
-import { createPgliteTemplate, TEST_APP_ROLE } from './pglite-harness-template.ts'
+import { loadPgliteTemplate, TEST_APP_ROLE } from './pglite-harness-template.ts'
 
 let templateSnapshotPromise: Promise<Blob> | undefined
 
@@ -41,7 +41,7 @@ export async function createPgliteTestHarness(options?: {
   readonly rollbackIsolationLevel?: TransactionOptions['isolationLevel']
   readonly defaultLocalRole?: string
 }): Promise<PgliteTestHarness> {
-  const snapshot = await (templateSnapshotPromise ??= createPgliteTemplate())
+  const snapshot = await (templateSnapshotPromise ??= loadPgliteTemplate())
   const pg = await PGlite.create({ extensions: { btree_gist, pg_trgm }, loadDataDir: snapshot })
   const defaultLocalRole = options?.defaultLocalRole ?? TEST_APP_ROLE
   const dbLayer = DbService.layerPglite(pg, { defaultLocalRole })

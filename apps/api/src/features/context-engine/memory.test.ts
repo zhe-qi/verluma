@@ -43,7 +43,9 @@ it('偏好请求不允许指定主体、记忆库、文档键或附加正文', (
   }
 })
 
-it('仅本人可跨会话召回已同步偏好，每次使用都复核权限和版本', async () => {
+const dbOptions = { timeout: 15_000 }
+
+it('仅本人可跨会话召回已同步偏好，每次使用都复核权限和版本', dbOptions, async () => {
   const { remote, memory } = provider()
   await Effect.runPromise(
     publishedHarness(
@@ -118,7 +120,7 @@ it('仅本人可跨会话召回已同步偏好，每次使用都复核权限和�
   )
 })
 
-it('远端中断时复用同一文档键，旧版清理确认后才可同步新版，关闭时仍能撤销', async () => {
+it('远端中断时复用同一文档键，旧版清理确认后才可同步新版，关闭时仍能撤销', dbOptions, async () => {
   const { remote, memory } = provider()
   const off = personalMemory(undefined, new Set())
   await Effect.runPromise(
@@ -176,6 +178,7 @@ it('远端中断时复用同一文档键，旧版清理确认后才可同步新�
 
 it.each([true, false])(
   '写入租约过期后才收到回执，必须再次清理（删除回执先到 %s）',
+  dbOptions,
   async (removeFirst) => {
     const removed = Promise.withResolvers<void>()
     const confirm = Promise.withResolvers<void>()

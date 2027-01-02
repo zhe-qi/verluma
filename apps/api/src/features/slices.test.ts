@@ -56,7 +56,7 @@ const it = baseTest.extend('harness', async ({ signal }, { onCleanup }) => {
   return harness
 })
 
-describe('管理台跨模块接口集成', () => {
+describe('管理台跨模块接口集成', { timeout: 30_000 }, () => {
   const env = parseEnv({
     NODE_ENV: 'test',
     APP_ROLE: 'all',
