@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { parseEnv } from 'node:util'
 
 import { verifyPassword } from 'better-auth/crypto'
 import { and, eq, sql } from 'drizzle-orm'
@@ -8,12 +10,15 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { AuthService } from '#infra/auth.layer'
 import { AuthzService } from '#infra/authz.layer'
+import { EnvService } from '#infra/env'
+import { IdempotencyService } from '#infra/idempotency.layer'
 import { RedisService } from '#infra/redis.layer'
 import { SessionStoreService } from '#infra/session-store'
 import { StorageService } from '#infra/storage.layer'
 import { CsvService } from '#infra/table-capabilities'
 import { transferPolicy } from '#infra/transfer-policy'
 import { readSpreadsheet, writeSpreadsheet } from '#infra/transfer-sheet'
+import { WebhookService } from '#infra/webhook.layer'
 import { resolveDataScope } from '#shared/data-scope/plan'
 import { createModuleRegistry, ModuleRegistry } from '#shared/module-manifest'
 import { loadPrincipalFromDb } from '#shared/principal-loader'
@@ -23,6 +28,7 @@ import {
   type AuthenticatedUser,
 } from '#shared/request-context'
 import { SseHubService } from '#shared/sse-hub'
+import { resolveWorkspacePath } from '#shared/workspace-path'
 import { createPgliteTestHarness, type PgliteTestHarness } from '#testing/pglite-harness'
 import {
   auditLayerStub,
@@ -105,6 +111,12 @@ const adminActor: AuthenticatedUser = {
 
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 const CROSS_DEPT_CUSTOM_ROLE_CODE = 'cross_dept_custom_role'
+const defaults = parseEnv(await readFile(resolveWorkspacePath('.env.example'), 'utf8'))
+const envLayer = EnvService.layer({
+  ...defaults,
+  NODE_ENV: 'test',
+  ADMIN_ORIGIN: 'http://localhost:3000',
+})
 const IMPORT_PASSWORD = 'ImportPass#1234'
 
 describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实种子 + Cedar WASM）', () => {
@@ -227,15 +239,19 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   })
 
   function buildTestLayer(actor: AuthenticatedUser = adminActor, sessionId: string = randomUUID()) {
+    const hatchetLayer = hatchetLayerStub()
     return Layer.mergeAll(
       harness.dbLayer,
+      envLayer,
+      IdempotencyService.layer.pipe(Layer.provide(harness.dbLayer)),
+      WebhookService.layer().pipe(Layer.provide([harness.dbLayer, hatchetLayer])),
       csvLayer,
       auditLayerStub(),
       AuthzService.layer.pipe(Layer.provide(redisLayer)),
       redisLayer,
       sessionStoreLayer,
       storageLayer,
-      hatchetLayerStub(),
+      hatchetLayer,
       SseHubService.layer({ subscribeBroadcast: false }),
       Layer.succeed(ModuleRegistry, moduleRegistry),
       Layer.succeed(CurrentActor, actor),
@@ -251,13 +267,11 @@ describe('系统域全链路闭环集成测试（PGlite + 真实迁移 + 真实�
   }
 
   function runWithLayer<A, E>(
-    effect: Effect.Effect<A, E, unknown>,
+    effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof buildTestLayer>>>,
     actor: AuthenticatedUser = adminActor,
     sessionId?: string,
   ): Promise<A> {
-    return Effect.runPromise(
-      effect.pipe(Effect.provide(buildTestLayer(actor, sessionId))) as Effect.Effect<A, E, never>,
-    )
+    return Effect.runPromise(effect.pipe(Effect.provide(buildTestLayer(actor, sessionId))))
   }
 
   function buildImportCsv(rows: readonly string[]): string {
